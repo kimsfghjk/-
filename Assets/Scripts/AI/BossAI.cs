@@ -1,0 +1,822 @@
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.AI;
+
+namespace Nyangrak
+{
+    /// <summary>
+    /// 최종 보스 '뚱호'.
+    /// 전투 패턴 3종(묵직한 펀치 / 배치기 돌진 / 도핑 츄르 폭주)을 순환하는 상태머신.
+    /// NavMeshAgent가 없거나 NavMesh 밖이면 Transform 직접 이동으로 폴백한다.
+    /// </summary>
+    public class BossAI : MonoBehaviour, IDamageable
+    {
+        [Header("기획서 스펙")]
+        public string bossName = "뚱호";
+        public float maxHP = 500f;
+
+        [Header("전투 수치")]
+        public float moveSpeed = 4.2f;
+        public float turnSpeed = 7f;
+        public float punchRange = 2.5f;
+        public float punchDamage = 22f;
+        public float punchDamagePhase2 = 28f;
+        public float chargeDamage = 28f;
+        public float chargeDistance = 9f;
+        public float chargeSpeed = 13f;
+        public float chargeWidth = 1.4f;
+        public float windupDuration = 0.7f;
+        public float chargeTelegraphDuration = 0.85f;
+        public float restDuration = 1.0f;
+        public float phase2Multiplier = 1.3f;
+
+        [Header("넉백 / 경직")]
+        public float knockbackScale = 0.4f;
+        public float knockbackDrag = 6f;
+        public float maxKnockbackSpeed = 12f;
+        public float staggerDuration = 0.35f;
+
+        [Header("참조")]
+        public CatProceduralAnimator animator;
+        public Component worldHealthBar;
+
+        [Header("경고 표시 색상")]
+        public Color dangerColor = new Color(1f, 0.15f, 0.1f, 0.55f);
+
+        private NavMeshAgent _agent;
+        private Collider[] _colliders;
+        private Transform _player;
+        private IDamageable _playerDamageable;
+        private WorldHealthBarBridge _healthBar;
+
+        private LineRenderer _chargeLine;
+        private Material _dangerMaterial;
+        private LineRenderer _warningRing;
+
+        private Coroutine _combatRoutine;
+        private float _stunTimer;
+        private float _staggerTimer;
+        private Vector3 _knockbackVelocity;
+        private bool _dead;
+        private bool _aborted;
+        private int _patternIndex;
+
+        public bool IsPhase2 { get; private set; }
+        public bool IsActive { get; private set; }
+        public float CurrentHP { get; private set; }
+        public float MaxHP => maxHP;
+        public bool IsAlive => !_dead && CurrentHP > 0f;
+        public Transform Transform => transform;
+
+        private float SpeedMult => IsPhase2 ? phase2Multiplier : 1f;
+        private bool AgentReady => _agent != null && _agent.enabled && _agent.isOnNavMesh;
+
+        private void Awake()
+        {
+            CurrentHP = Mathf.Max(1f, maxHP);
+
+            if (animator == null) animator = GetComponentInChildren<CatProceduralAnimator>(true);
+            _agent = GetComponent<NavMeshAgent>();
+            _colliders = GetComponentsInChildren<Collider>(true);
+
+            if (_agent != null)
+            {
+                _agent.updateRotation = false;
+                _agent.speed = moveSpeed;
+                _agent.stoppingDistance = 1.6f;
+            }
+
+            CreateWarningVisuals();
+        }
+
+        private void Start()
+        {
+            _healthBar = WorldHealthBarBridge.Resolve(worldHealthBar, this);
+            RefreshHealthBar();
+        }
+
+        private void OnDisable()
+        {
+            HideWarningVisuals();
+        }
+
+        #region 활성화 / 상태
+
+        public void ActivateBoss()
+        {
+            if (IsActive || !IsAlive) return;
+
+            IsActive = true;
+            _patternIndex = 0;
+            _aborted = false;
+
+            RefreshHealthBar();
+            NotifyHealth();
+
+            if (_combatRoutine != null) StopCoroutine(_combatRoutine);
+            _combatRoutine = StartCoroutine(CombatLoop());
+        }
+
+        public void DeactivateBoss()
+        {
+            IsActive = false;
+            if (_combatRoutine != null)
+            {
+                StopCoroutine(_combatRoutine);
+                _combatRoutine = null;
+            }
+            StopMoving();
+            HideWarningVisuals();
+        }
+
+        #endregion
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+
+            ApplyKnockback(dt);
+            UpdateTimers(dt);
+            PulseWarningVisuals();
+
+            if (!IsActive || _dead) return;
+
+            if (_stunTimer > 0f || _staggerTimer > 0f || !IsGameplayActive())
+            {
+                StopMoving();
+                UpdateLocomotionAnim();
+            }
+        }
+
+        #region 전투 패턴 루프
+
+        private IEnumerator CombatLoop()
+        {
+            // 패턴 진입 직전 한 박자 쉬어간다.
+            yield return new WaitForSeconds(0.4f);
+
+            while (IsActive && IsAlive)
+            {
+                if (!IsGameplayActive())
+                {
+                    StopMoving();
+                    yield return null;
+                    continue;
+                }
+
+                if (_stunTimer > 0f || _staggerTimer > 0f)
+                {
+                    StopMoving();
+                    yield return null;
+                    continue;
+                }
+
+                EnsurePlayer();
+                if (_player == null)
+                {
+                    yield return null;
+                    continue;
+                }
+
+                int pattern = _patternIndex % 2;
+                _patternIndex++;
+                _aborted = false;
+
+                if (pattern == 0) yield return PunchPattern();
+                else yield return ChargePattern();
+
+                if (!IsActive || _dead) yield break;
+
+                yield return RestPattern();
+            }
+        }
+
+        /// <summary>패턴 1: 묵직한 펀치 — 접근 후 전조(0.7초/speedMult) → 강타.</summary>
+        private IEnumerator PunchPattern()
+        {
+            // 1) 사거리까지 접근 (최대 4초)
+            float approachTimer = 0f;
+            while (IsActive && IsAlive && FlatDistanceToPlayer() > punchRange && approachTimer < 4f)
+            {
+                if (IsInterrupted())
+                {
+                    StopMoving();
+                    yield break;
+                }
+
+                EnsurePlayer();
+                if (_player == null) yield break;
+
+                FaceDirection(FlatDirectionToPlayer(), Time.deltaTime);
+                MoveTowards(_player.position, moveSpeed * SpeedMult);
+                UpdateLocomotionAnim();
+                approachTimer += Time.deltaTime;
+                yield return null;
+            }
+
+            if (IsInterrupted()) yield break;
+
+            StopMoving();
+            UpdateLocomotionAnim();
+
+            // 2) 전조 동작
+            animator?.SetLoopAction(CatAnimationAction.BossWindup);
+            ShowWarningRing(transform.position, punchRange);
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.8f, "묵직한 펀치!", new Color(1f, 0.3f, 0.2f));
+            SoundManager.Instance?.PlayBossRoar();
+
+            float windup = windupDuration / Mathf.Max(0.01f, SpeedMult);
+            yield return TimedWait(windup);
+
+            ClearTelegraphAction();
+            HideWarningRing();
+
+            if (_aborted || IsInterrupted())
+            {
+                yield break;
+            }
+
+            // 3) 강타
+            EnsurePlayer();
+            if (_player != null)
+            {
+                FaceDirection(FlatDirectionToPlayer(), 1f);
+                animator?.PlayAction(CatAnimationAction.Punch3, 0.45f);
+                SoundManager.Instance?.PlayBellySlam();
+
+                if (FlatDistanceToPlayer() <= punchRange * 1.45f)
+                {
+                    float damage = IsPhase2 ? punchDamagePhase2 : punchDamage;
+                    Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
+                    Vector3 knockback = FlatDirectionToPlayer() * 9f;
+                    _playerDamageable?.TakeDamage(damage, hitPoint, knockback, 0.15f, true);
+
+                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 16);
+                    VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.35f, 0.2f), 3.2f);
+                    VFXHelper.SpawnFloatingText(hitPoint + Vector3.up * 1.2f, $"-{(int)damage}", new Color(1f, 0.5f, 0.4f));
+                    SoundManager.Instance?.PlayHit();
+                }
+                else
+                {
+                    VFXHelper.SpawnDustPuff(transform.position + transform.forward * 1.4f);
+                }
+
+                GameManager.Instance?.cameraController?.Shake(0.35f, 0.28f);
+            }
+
+            yield return new WaitForSeconds(0.35f);
+        }
+
+        /// <summary>패턴 2: 배치기 돌진 — 경고선 0.85초/speedMult → 고속 돌진.</summary>
+        private IEnumerator ChargePattern()
+        {
+            EnsurePlayer();
+            if (_player == null) yield break;
+
+            StopMoving();
+            UpdateLocomotionAnim();
+
+            Vector3 dir = FlatDirectionToPlayer();
+            FaceDirection(dir, 1f);
+
+            // 1) 경고선 표시
+            animator?.SetLoopAction(CatAnimationAction.BossWindup);
+            ShowChargeLine(dir);
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.8f, "배치기 돌진!", new Color(1f, 0.3f, 0.2f));
+            SoundManager.Instance?.PlayBossRoar();
+
+            float telegraph = chargeTelegraphDuration / Mathf.Max(0.01f, SpeedMult);
+            yield return TimedWait(telegraph);
+
+            ClearTelegraphAction();
+            if (_aborted || IsInterrupted())
+            {
+                HideChargeLine();
+                yield break;
+            }
+
+            // 2) 돌진
+            animator?.SetLoopAction(CatAnimationAction.BossCharge);
+            SoundManager.Instance?.PlayBellySlam();
+
+            float dashSpeed = chargeSpeed * SpeedMult;
+            float traveled = 0f;
+            bool hitPlayer = false;
+
+            while (IsActive && IsAlive && traveled < chargeDistance)
+            {
+                if (IsInterrupted())
+                {
+                    break;
+                }
+
+                EnsurePlayer();
+                if (_player == null) break;
+
+                float step = dashSpeed * Time.deltaTime;
+                MoveStep(dir * step);
+                traveled += step;
+
+                Vector3 toPlayer = _player.position - transform.position;
+                toPlayer.y = 0f;
+                if (!hitPlayer && toPlayer.magnitude <= 1.9f)
+                {
+                    hitPlayer = true;
+                    Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
+                    _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
+
+                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.25f, 0.15f), 20);
+                    VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
+                    VFXHelper.SpawnFloatingText(hitPoint + Vector3.up * 1.2f, $"-{(int)chargeDamage}", new Color(1f, 0.45f, 0.35f));
+                    SoundManager.Instance?.PlayHit();
+                    GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
+                    break;
+                }
+
+                UpdateLocomotionAnim();
+                yield return null;
+            }
+
+            HideChargeLine();
+            ClearTelegraphAction();
+            StopMoving();
+            animator?.PlayAction(CatAnimationAction.Hit, 0.35f);
+            VFXHelper.SpawnDustPuff(transform.position);
+
+            yield return new WaitForSeconds(0.45f);
+        }
+
+        /// <summary>패턴 사이 숨고르기 + 느린 추적 (1초).</summary>
+        private IEnumerator RestPattern()
+        {
+            float t = 0f;
+            while (t < restDuration)
+            {
+                if (!IsActive || !IsAlive || IsInterrupted())
+                {
+                    StopMoving();
+                    yield break;
+                }
+
+                EnsurePlayer();
+                if (_player != null)
+                {
+                    FaceDirection(FlatDirectionToPlayer(), Time.deltaTime);
+                    if (FlatDistanceToPlayer() > punchRange * 0.9f)
+                    {
+                        MoveTowards(_player.position, moveSpeed * 0.55f);
+                    }
+                    else
+                    {
+                        StopMoving();
+                    }
+                }
+
+                UpdateLocomotionAnim();
+                t += Time.deltaTime;
+                yield return null;
+            }
+
+            StopMoving();
+            UpdateLocomotionAnim();
+        }
+
+        #endregion
+
+        #region 피격 / 사망
+
+        public void TakeDamage(float amount, Vector3 hitPoint, Vector3 knockbackForce = default, float stunDuration = 0f, bool isStagger = false)
+        {
+            if (_dead || amount <= 0f) return;
+
+            CurrentHP = Mathf.Max(0f, CurrentHP - amount);
+
+            animator?.FlashHit();
+            SoundManager.Instance?.PlayHit();
+            VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 12);
+            VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, $"-{(int)amount}", Color.white);
+
+            Vector3 knockback = knockbackForce;
+            if (knockback.sqrMagnitude < 0.01f)
+            {
+                Vector3 away = transform.position - hitPoint;
+                away.y = 0f;
+                if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * 2.5f;
+            }
+            _knockbackVelocity = Vector3.ClampMagnitude(
+                _knockbackVelocity + knockback * knockbackScale,
+                maxKnockbackSpeed);
+
+            if (stunDuration > 0f)
+            {
+                _stunTimer = Mathf.Max(_stunTimer, stunDuration);
+                animator?.SetLoopAction(CatAnimationAction.Stunned);
+            }
+            else if (isStagger)
+            {
+                _staggerTimer = Mathf.Max(_staggerTimer, staggerDuration);
+                animator?.PlayAction(CatAnimationAction.Hit, staggerDuration);
+            }
+
+            RefreshHealthBar();
+            NotifyHealth();
+
+            if (!IsPhase2 && CurrentHP <= MaxHP * 0.5f && CurrentHP > 0f)
+            {
+                EnterPhase2();
+            }
+
+            if (CurrentHP <= 0f) Die();
+        }
+
+        /// <summary>도핑 츄르 폭주 (Phase 2).</summary>
+        private void EnterPhase2()
+        {
+            if (IsPhase2) return;
+            IsPhase2 = true;
+
+            animator?.SetFuryMode(true);
+            animator?.PlayAction(CatAnimationAction.BossWindup, 0.6f);
+
+            SoundManager.Instance?.PlayBossRoar();
+            VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.2f, 0.1f), 4.5f);
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3f, "도핑 츄르 폭주!!", new Color(1f, 0.25f, 0.15f));
+            GameManager.Instance?.ShowBanner("뚱호가 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!", 3.2f);
+            GameManager.Instance?.cameraController?.Shake(0.45f, 0.35f);
+
+            if (_agent != null) _agent.speed = moveSpeed * SpeedMult;
+
+            NotifyHealth();
+        }
+
+        private void Die()
+        {
+            if (_dead) return;
+            _dead = true;
+            CurrentHP = 0f;
+            IsActive = false;
+
+            if (_combatRoutine != null)
+            {
+                StopCoroutine(_combatRoutine);
+                _combatRoutine = null;
+            }
+            StopAllCoroutines();
+
+            HideWarningVisuals();
+
+            _knockbackVelocity = Vector3.zero;
+            if (_agent != null)
+            {
+                if (_agent.enabled && _agent.isOnNavMesh)
+                {
+                    _agent.isStopped = true;
+                    _agent.ResetPath();
+                }
+                _agent.enabled = false;
+            }
+
+            if (_colliders != null)
+            {
+                foreach (var col in _colliders)
+                {
+                    if (col != null) col.enabled = false;
+                }
+            }
+
+            if (animator != null)
+            {
+                animator.SetMoveSpeed(0f);
+                animator.ClearLoopAction();
+                animator.SetLoopAction(CatAnimationAction.Surrender);
+            }
+
+            VFXHelper.SpawnDustPuff(transform.position);
+            VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.85f, 0.3f), 3.5f);
+
+            RefreshHealthBar();
+            NotifyHealth();
+            GameManager.Instance?.NotifyBossDefeated();
+        }
+
+        private void UpdateTimers(float dt)
+        {
+            if (_stunTimer > 0f)
+            {
+                _stunTimer -= dt;
+                if (_stunTimer <= 0f && !_dead)
+                {
+                    animator?.ClearLoopAction();
+                }
+            }
+
+            if (_staggerTimer > 0f) _staggerTimer -= dt;
+        }
+
+        #endregion
+
+        #region 이동 / 애니메이션
+
+        private void MoveTowards(Vector3 destination, float speed)
+        {
+            if (_player == null) return;
+
+            if (AgentReady)
+            {
+                _agent.isStopped = false;
+                _agent.speed = speed;
+                _agent.SetDestination(destination);
+            }
+            else
+            {
+                Vector3 dir = destination - transform.position;
+                dir.y = 0f;
+                if (dir.sqrMagnitude > 0.0001f)
+                {
+                    float step = speed * Time.deltaTime;
+                    transform.position += dir.normalized * Mathf.Min(step, dir.magnitude);
+                }
+            }
+        }
+
+        private void StopMoving()
+        {
+            if (AgentReady)
+            {
+                _agent.isStopped = true;
+                _agent.ResetPath();
+            }
+        }
+
+        private void MoveStep(Vector3 delta)
+        {
+            if (delta.sqrMagnitude < 1e-8f) return;
+
+            if (AgentReady)
+            {
+                _agent.isStopped = false;
+                _agent.Move(delta);
+            }
+            else
+            {
+                transform.position += delta;
+            }
+        }
+
+        private void ApplyKnockback(float dt)
+        {
+            if (_knockbackVelocity.sqrMagnitude < 0.0001f) return;
+
+            MoveStep(_knockbackVelocity * dt);
+            _knockbackVelocity = Vector3.MoveTowards(
+                _knockbackVelocity,
+                Vector3.zero,
+                knockbackDrag * dt * Mathf.Max(1f, _knockbackVelocity.magnitude));
+        }
+
+        private void FaceDirection(Vector3 dir, float dt)
+        {
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.0001f) return;
+            Quaternion target = Quaternion.LookRotation(dir);
+            transform.rotation = Quaternion.Slerp(transform.rotation, target, Mathf.Clamp01(turnSpeed * dt));
+        }
+
+        private void UpdateLocomotionAnim()
+        {
+            if (animator == null) return;
+
+            float norm = AgentReady
+                ? Mathf.Clamp01(_agent.velocity.magnitude / Mathf.Max(0.01f, moveSpeed * SpeedMult))
+                : 0f;
+            animator.SetMoveSpeed(norm);
+        }
+
+        #endregion
+
+        #region 경고 연출 (LineRenderer)
+
+        private void CreateWarningVisuals()
+        {
+            _dangerMaterial = CreateDangerMaterial();
+
+            // 돌진 경고선
+            GameObject lineGo = new GameObject("BossChargeWarningLine");
+            lineGo.transform.SetParent(transform, false);
+            _chargeLine = lineGo.AddComponent<LineRenderer>();
+            ConfigureLine(_chargeLine, _dangerMaterial, chargeWidth, true);
+            _chargeLine.positionCount = 2;
+            _chargeLine.useWorldSpace = true;
+            lineGo.SetActive(false);
+
+            // 바닥 경고 링
+            GameObject ringGo = new GameObject("BossPunchWarningRing");
+            ringGo.transform.SetParent(transform, false);
+            _warningRing = ringGo.AddComponent<LineRenderer>();
+            ConfigureLine(_warningRing, _dangerMaterial, 0.12f, false);
+            _warningRing.useWorldSpace = true;
+            _warningRing.loop = true;
+            _warningRing.positionCount = 48;
+            ringGo.SetActive(false);
+        }
+
+        private static void ConfigureLine(LineRenderer line, Material mat, float width, bool stretch)
+        {
+            line.material = mat;
+            line.widthMultiplier = width;
+            line.numCapVertices = 2;
+            line.numCornerVertices = 2;
+            line.textureMode = stretch ? LineTextureMode.Stretch : LineTextureMode.Tile;
+            line.alignment = LineAlignment.View;
+            line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            line.receiveShadows = false;
+            line.startColor = Color.white;
+            line.endColor = Color.white;
+        }
+
+        private static Material CreateDangerMaterial()
+        {
+            Material mat = VFXHelper.CreateUrpUnlitMaterial(new Color(1f, 0.12f, 0.08f, 0.55f));
+            if (mat == null) return null;
+
+            try
+            {
+                if (mat.HasProperty("_Surface"))
+                {
+                    mat.SetFloat("_Surface", 1f); // Transparent
+                    mat.SetFloat("_Blend", 0f);   // Alpha
+                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+                }
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", new Color(1f, 0.12f, 0.08f, 0.55f));
+                if (mat.HasProperty("_Color")) mat.SetColor("_Color", new Color(1f, 0.12f, 0.08f, 0.55f));
+                if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            }
+            catch
+            {
+                // 셰이더 속성이 없으면 기본 불투명 머티리얼로도 충분히 경고 역할을 한다.
+            }
+
+            return mat;
+        }
+
+        private void ShowChargeLine(Vector3 dir)
+        {
+            if (_chargeLine == null) return;
+
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.0001f) dir = transform.forward;
+
+            Vector3 start = transform.position + Vector3.up * 0.16f + dir.normalized * 0.6f;
+            Vector3 end = transform.position + Vector3.up * 0.16f + dir.normalized * chargeDistance;
+
+            _chargeLine.SetPosition(0, start);
+            _chargeLine.SetPosition(1, end);
+            _chargeLine.widthMultiplier = chargeWidth;
+            _chargeLine.gameObject.SetActive(true);
+        }
+
+        private void HideChargeLine()
+        {
+            if (_chargeLine != null) _chargeLine.gameObject.SetActive(false);
+        }
+
+        private void ShowWarningRing(Vector3 center, float radius)
+        {
+            if (_warningRing == null) return;
+
+            _warningRing.gameObject.SetActive(true);
+            Vector3 c = center;
+            c.y = transform.position.y + 0.05f;
+
+            for (int i = 0; i < _warningRing.positionCount; i++)
+            {
+                float angle = (i / (float)_warningRing.positionCount) * Mathf.PI * 2f;
+                _warningRing.SetPosition(i, c + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius));
+            }
+        }
+
+        private void HideWarningRing()
+        {
+            if (_warningRing != null) _warningRing.gameObject.SetActive(false);
+        }
+
+        private void HideWarningVisuals()
+        {
+            HideChargeLine();
+            HideWarningRing();
+        }
+
+        private void PulseWarningVisuals()
+        {
+            if (_warningRing != null && _warningRing.gameObject.activeSelf)
+            {
+                _warningRing.widthMultiplier = 0.1f + Mathf.Abs(Mathf.Sin(Time.time * 8f)) * 0.08f;
+            }
+
+            if (_chargeLine != null && _chargeLine.gameObject.activeSelf)
+            {
+                _chargeLine.widthMultiplier = chargeWidth + Mathf.Sin(Time.time * 12f) * 0.12f;
+            }
+        }
+
+        #endregion
+
+        #region 헬퍼
+
+        private bool IsInterrupted()
+        {
+            return _stunTimer > 0f || _staggerTimer > 0f || !IsActive || !IsAlive || !IsGameplayActive();
+        }
+
+        /// <summary>
+        /// 전조용 루프 애니메이션만 해제한다.
+        /// 기절 중이면 기절 루프를 유지해야 별/스턴 연출이 끊기지 않는다.
+        /// </summary>
+        private void ClearTelegraphAction()
+        {
+            if (_stunTimer > 0f) return;
+            animator?.ClearLoopAction();
+        }
+
+        /// <summary>
+        /// duration 동안 대기하되, 중단 조건이 생기면 _aborted를 세우고 즉시 빠져나온다.
+        /// _aborted는 호출하는 패턴 쪽에서 판정하므로 여기서 다시 초기화하지 않는다.
+        /// </summary>
+        private IEnumerator TimedWait(float duration)
+        {
+            float t = 0f;
+            while (t < duration)
+            {
+                if (IsInterrupted())
+                {
+                    _aborted = true;
+                    yield break;
+                }
+                t += Time.deltaTime;
+                yield return null;
+            }
+        }
+
+        private static bool IsGameplayActive()
+        {
+            return GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
+        }
+
+        private void EnsurePlayer()
+        {
+            if (_player != null) return;
+
+            GameManager gm = GameManager.Instance;
+            if (gm != null && gm.player != null) _player = gm.player.transform;
+
+            if (_player == null)
+            {
+                PlayerController found = FindAnyObjectByType<PlayerController>();
+                if (found != null) _player = found.transform;
+            }
+
+            if (_player != null && _playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+        }
+
+        private float FlatDistanceToPlayer()
+        {
+            if (_player == null) return float.MaxValue;
+            Vector3 d = _player.position - transform.position;
+            d.y = 0f;
+            return d.magnitude;
+        }
+
+        private Vector3 FlatDirectionToPlayer()
+        {
+            if (_player == null) return transform.forward;
+            Vector3 d = _player.position - transform.position;
+            d.y = 0f;
+            return d.sqrMagnitude > 0.0001f ? d.normalized : transform.forward;
+        }
+
+        private void NotifyHealth()
+        {
+            GameManager.Instance?.NotifyBossHealthChanged(bossName, CurrentHP, MaxHP, IsPhase2);
+        }
+
+        private void RefreshHealthBar()
+        {
+            if (_healthBar == null)
+            {
+                _healthBar = WorldHealthBarBridge.Resolve(worldHealthBar, this);
+            }
+            _healthBar?.Refresh(CurrentHP, MaxHP);
+        }
+
+        #endregion
+
+        private void OnDrawGizmosSelected()
+        {
+            Gizmos.color = new Color(1f, 0.2f, 0.15f, 0.9f);
+            Gizmos.DrawWireSphere(transform.position, punchRange);
+            Gizmos.DrawRay(transform.position + Vector3.up * 0.2f, transform.forward * chargeDistance);
+        }
+    }
+}

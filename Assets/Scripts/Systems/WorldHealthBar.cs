@@ -1,0 +1,200 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Nyangrak
+{
+    /// <summary>
+    /// 적 머리 위에 표시되는 3D 월드 HP 바.
+    /// 인스펙터 연결 없이 Awake에서 배경/채움 Quad를 자동 생성하고,
+    /// LateUpdate에서 Camera.main을 바라보게 만든다.
+    /// WorldHealthBarBridge가 리플렉션으로 SetHealth(float, float)를 호출한다.
+    /// </summary>
+    [DisallowMultipleComponent]
+    public class WorldHealthBar : MonoBehaviour
+    {
+        [Header("크기 / 위치")]
+        public float barWidth = 1.1f;
+        public float barHeight = 0.14f;
+        public float framePadding = 0.06f;
+        public float fillDepth = 0.01f;
+
+        [Header("색상")]
+        public Color backgroundColor = new Color(0.05f, 0.03f, 0.04f, 1f);
+        public Color highHealthColor = new Color(0.25f, 0.95f, 0.35f, 1f);
+        public Color midHealthColor = new Color(1f, 0.8f, 0.15f, 1f);
+        public Color lowHealthColor = new Color(1f, 0.22f, 0.18f, 1f);
+
+        [Header("빌보드")]
+        public bool faceCamera = true;
+
+        private Transform _fill;
+        private Renderer _backgroundRenderer;
+        private Renderer _fillRenderer;
+
+        private Material _backgroundMaterial;
+        private Material _highMaterial;
+        private Material _midMaterial;
+        private Material _lowMaterial;
+
+        private Camera _camera;
+        private int _lastTier = -1;
+        private bool _built;
+        private bool _visible = true;
+
+        private void Awake()
+        {
+            _camera = Camera.main;
+            EnsureBuilt();
+        }
+
+        private void OnEnable()
+        {
+            _camera = Camera.main;
+        }
+
+        private void OnDestroy()
+        {
+            DestroyMaterial(_backgroundMaterial);
+            DestroyMaterial(_highMaterial);
+            DestroyMaterial(_midMaterial);
+            DestroyMaterial(_lowMaterial);
+        }
+
+        private void LateUpdate()
+        {
+            if (!faceCamera) return;
+
+            if (_camera == null)
+            {
+                _camera = Camera.main;
+                if (_camera == null) return;
+            }
+
+            transform.rotation = _camera.transform.rotation;
+        }
+
+        /// <summary>현재 체력 / 최대 체력으로 바를 갱신한다.</summary>
+        public void SetHealth(float current, float max)
+        {
+            EnsureBuilt();
+
+            float safeMax = Mathf.Max(0.0001f, max);
+            float ratio = Mathf.Clamp01(Mathf.Clamp(current, 0f, safeMax) / safeMax);
+
+            if (_fill != null)
+            {
+                float fillWidth = Mathf.Max(0.001f, barWidth * ratio);
+                _fill.localScale = new Vector3(fillWidth, barHeight, 1f);
+                _fill.localPosition = new Vector3(-(barWidth - fillWidth) * 0.5f, 0f, -fillDepth);
+            }
+
+            ApplyTierColor(ratio);
+            ApplyVisibility(_visible && ratio > 0.001f);
+        }
+
+        /// <summary>연출용으로 바 전체를 켜고 끈다.</summary>
+        public void SetVisible(bool visible)
+        {
+            EnsureBuilt();
+            _visible = visible;
+            ApplyVisibility(visible);
+        }
+
+        private void ApplyVisibility(bool visible)
+        {
+            if (_backgroundRenderer != null) _backgroundRenderer.enabled = visible;
+            if (_fillRenderer != null) _fillRenderer.enabled = visible;
+        }
+
+        private void EnsureBuilt()
+        {
+            if (_built || !Application.isPlaying) return;
+            _built = true;
+
+            _backgroundMaterial = CreateBarMaterial(backgroundColor);
+            _highMaterial = CreateBarMaterial(highHealthColor);
+            _midMaterial = CreateBarMaterial(midHealthColor);
+            _lowMaterial = CreateBarMaterial(lowHealthColor);
+
+            GameObject background = CreateQuad(
+                "HPBar_Background",
+                _backgroundMaterial,
+                new Vector3(barWidth + framePadding, barHeight + framePadding, 1f),
+                new Vector3(0f, 0f, 0f));
+
+            GameObject fill = CreateQuad(
+                "HPBar_Fill",
+                _highMaterial,
+                new Vector3(barWidth, barHeight, 1f),
+                new Vector3(0f, 0f, -fillDepth));
+
+            _fill = fill.transform;
+            _backgroundRenderer = background.GetComponent<Renderer>();
+            _fillRenderer = fill.GetComponent<Renderer>();
+
+            _lastTier = 0;
+            SetVisible(_visible);
+        }
+
+        private GameObject CreateQuad(string quadName, Material material, Vector3 localScale, Vector3 localPosition)
+        {
+            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            quad.name = quadName;
+            quad.layer = gameObject.layer;
+            quad.transform.SetParent(transform, false);
+            quad.transform.localPosition = localPosition;
+            quad.transform.localRotation = Quaternion.identity;
+            quad.transform.localScale = localScale;
+            quad.isStatic = false;
+
+            Collider quadCollider = quad.GetComponent<Collider>();
+            if (quadCollider != null)
+            {
+                quadCollider.enabled = false;
+                Destroy(quadCollider);
+            }
+
+            MeshRenderer meshRenderer = quad.GetComponent<MeshRenderer>();
+            if (meshRenderer != null)
+            {
+                meshRenderer.sharedMaterial = material;
+                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                meshRenderer.receiveShadows = false;
+                meshRenderer.lightProbeUsage = LightProbeUsage.Off;
+                meshRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                meshRenderer.allowOcclusionWhenDynamic = false;
+            }
+
+            return quad;
+        }
+
+        private void ApplyTierColor(float ratio)
+        {
+            if (_fillRenderer == null) return;
+
+            int tier = ratio > 0.55f ? 0 : (ratio > 0.25f ? 1 : 2);
+            if (tier == _lastTier) return;
+
+            _lastTier = tier;
+            _fillRenderer.sharedMaterial = tier == 0 ? _highMaterial : (tier == 1 ? _midMaterial : _lowMaterial);
+        }
+
+        private static Material CreateBarMaterial(Color color)
+        {
+            Material material = VFXHelper.CreateUrpUnlitMaterial(color);
+
+            // 어느 쪽에서 바라봐도 보이도록 양면 렌더링 (Quad 앞/뒷면 이슈 방지).
+            if (material.HasProperty("_Cull")) material.SetFloat("_Cull", (float)CullMode.Off);
+            if (material.HasProperty("_CullMode")) material.SetFloat("_CullMode", (float)CullMode.Off);
+            if (material.HasProperty("_CullModeForward")) material.SetFloat("_CullModeForward", (float)CullMode.Off);
+
+            return material;
+        }
+
+        private static void DestroyMaterial(Material material)
+        {
+            if (material == null || !Application.isPlaying) return;
+            Destroy(material);
+        }
+    }
+}
