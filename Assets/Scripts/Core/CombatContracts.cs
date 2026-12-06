@@ -41,7 +41,14 @@ namespace Nyangrak
         Dead,
         BossWindup,
         BossCharge,
-        Surrender
+        Surrender,
+        KungFuSpinKick,
+        KungFuPalm,
+        KungFuCraneKick,
+        KungFuSweepKick,
+        KungFuAirDiveKick,
+        KungFuParryStance,
+        KungFuHurricaneKick
     }
 
     public interface IDamageable

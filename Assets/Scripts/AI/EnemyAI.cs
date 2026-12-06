@@ -37,11 +37,15 @@ namespace Nyangrak
         private Collider[] _colliders;
         private Transform _player;
         private IDamageable _playerDamageable;
+        private PlayerController _playerController;
         private WorldHealthBarBridge _healthBar;
 
         private float _nextAttackTime;
         private float _stunTimer;
         private float _staggerTimer;
+        private float _strafeTimer;
+        private float _strafeSign = 1f;
+        private bool _strafing;
         private Vector3 _knockbackVelocity;
         private bool _dead;
         private bool _attacking;
@@ -129,7 +133,14 @@ namespace Nyangrak
                 FaceDirection(toPlayer, dt);
                 StopMoving();
                 _nextAttackTime = Time.time + attackInterval;
+                _strafeTimer = 0f;
                 StartCoroutine(AttackRoutine());
+            }
+            else if (_strafeTimer > 0f && dist <= attackRange * 2.2f)
+            {
+                // 공격 직후 좌우 스텝으로 자리를 바꿔 여러 마리가 한 점에 겹치지 않게 한다.
+                FaceDirection(toPlayer, dt);
+                StrafeAroundPlayer(dt);
             }
             else if (dist <= detectRange)
             {
@@ -179,6 +190,20 @@ namespace Nyangrak
             }
         }
 
+        /// <summary>플레이어를 바라본 채 좌우 측면으로 스텝 이동한다(패싸움식 대치).</summary>
+        private void StrafeAroundPlayer(float dt)
+        {
+            if (_player == null) return;
+
+            Vector3 toPlayer = _player.position - transform.position;
+            toPlayer.y = 0f;
+            if (toPlayer.sqrMagnitude < 0.0001f) return;
+
+            Vector3 sideDir = Vector3.Cross(Vector3.up, toPlayer.normalized) * _strafeSign;
+            MoveStep(sideDir * moveSpeed * 0.52f * dt);
+            _strafing = true;
+        }
+
         private void FaceDirection(Vector3 dir, float dt)
         {
             dir.y = 0f;
@@ -222,8 +247,12 @@ namespace Nyangrak
             if (AgentReady) norm = Mathf.Clamp01(_agent.velocity.magnitude / Mathf.Max(0.01f, moveSpeed));
             else norm = _fallbackMoving ? 1f : 0f;
 
+            // agent.Move는 velocity에 반영되지 않으므로 스트레이핑 중에는 직접 보정한다.
+            if (_strafing) norm = Mathf.Max(norm, 0.55f);
+
             animator.SetMoveSpeed(norm);
             _fallbackMoving = false;
+            _strafing = false;
         }
 
         #endregion
@@ -233,11 +262,15 @@ namespace Nyangrak
         private IEnumerator AttackRoutine()
         {
             _attacking = true;
-            animator?.PlayAction(CatAnimationAction.Punch1, 0.42f);
-            SoundManager.Instance?.PlayPunch();
+
+            // 1) 명확한 전조: 뒤로 웅크리며 기 모으기.
+            animator?.PlayAction(CatAnimationAction.BossWindup, 0.36f);
+            VFXHelper.SpawnTelegraphFlash(
+                transform.position + Vector3.up * 1.95f,
+                new Color(1f, 0.25f, 0.15f));
 
             float t = 0f;
-            const float Windup = 0.18f;
+            const float Windup = 0.36f;
             while (t < Windup)
             {
                 if (_dead || _stunTimer > 0f || _staggerTimer > 0f)
@@ -249,16 +282,37 @@ namespace Nyangrak
                 yield return null;
             }
 
+            // 2) 전조 완료 순간 실제 타격.
+            animator?.PlayAction(CatAnimationAction.Punch1, 0.32f);
+            VFXHelper.SpawnSlashArc(
+                transform.position + Vector3.up * 1.05f + transform.forward * 0.9f,
+                transform.rotation,
+                new Color(1f, 0.35f, 0.25f),
+                1.0f,
+                -20f,
+                3);
+            SoundManager.Instance?.PlayPunch();
+
             if (_player != null && IsPlayerAlive() && FlatDistance(_player.position) <= attackRange * 1.4f)
             {
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                 Vector3 knockback = FlatDirectionToPlayer() * 3.5f;
+
+                // 무적 회피 중이면 PlayerController가 "회피!"만 띄우고 데미지를 무시한다.
+                // 데미지 텍스트는 PlayerController.TakeDamage가 출력하므로 여기서는 띄우지 않는다.
+                bool wasInvulnerable = _playerController != null && _playerController.IsInvulnerable;
                 _playerDamageable?.TakeDamage(attackDamage, hitPoint, knockback, 0f, false);
 
-                VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.3f), 8);
-                VFXHelper.SpawnFloatingText(hitPoint + Vector3.up * 1.1f, $"-{(int)attackDamage}", new Color(1f, 0.62f, 0.55f));
-                SoundManager.Instance?.PlayHit();
+                if (!wasInvulnerable)
+                {
+                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.3f), 8);
+                    SoundManager.Instance?.PlayHit();
+                }
             }
+
+            // 3) 공격 후 좌우 스트레이핑으로 자리 재배치.
+            _strafeTimer = Random.Range(0.55f, 0.95f);
+            _strafeSign = Random.value < 0.5f ? -1f : 1f;
 
             _attacking = false;
         }
@@ -273,6 +327,12 @@ namespace Nyangrak
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.4f, 0.28f), 10);
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, $"-{(int)amount}", Color.white);
+
+            // 큰 데미지나 넉백을 받으면 먼지를 일으켜 타격감을 강화한다.
+            if (amount >= 25f || knockbackForce.sqrMagnitude > 0.01f)
+            {
+                VFXHelper.SpawnDustPuff(transform.position);
+            }
 
             Vector3 knockback = knockbackForce;
             if (knockback.sqrMagnitude < 0.01f)
@@ -312,6 +372,7 @@ namespace Nyangrak
             }
 
             if (_staggerTimer > 0f) _staggerTimer -= dt;
+            if (_strafeTimer > 0f) _strafeTimer -= dt;
         }
 
         private void Die()
@@ -382,7 +443,11 @@ namespace Nyangrak
                 if (found != null) _player = found.transform;
             }
 
-            if (_player != null && _playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+            if (_player != null)
+            {
+                if (_playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+                if (_playerController == null) _playerController = _player.GetComponent<PlayerController>();
+            }
         }
 
         private bool IsPlayerAlive()

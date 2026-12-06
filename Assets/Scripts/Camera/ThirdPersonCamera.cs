@@ -23,10 +23,20 @@ namespace Nyangrak
         private float _shakeTimer;
         private float _shakeMagnitude;
 
+        private Camera _cam;
+        private float _baseFov = 58f;
+        private float _fovOffset;
+        private float _fovTarget;
+        private float _fovTimer;
+        private Vector3 _kickOffset;
+
         public float Yaw => _yaw;
 
         private void Start()
         {
+            _cam = GetComponent<Camera>();
+            if (_cam != null) _baseFov = _cam.fieldOfView;
+
             if (target != null)
             {
                 _yaw = target.eulerAngles.y;
@@ -53,8 +63,23 @@ namespace Nyangrak
             _yaw = yaw;
         }
 
+        /// <summary>Punches the field of view; it eases back to the base value on its own.</summary>
+        public void PulseFov(float deltaFov, float duration = 0.22f)
+        {
+            _fovTarget = Mathf.Clamp(deltaFov, -12f, 16f);
+            _fovTimer = Mathf.Max(_fovTimer, duration);
+        }
+
+        /// <summary>Adds a clamped positional camera kick (world space), used by heavy hits.</summary>
+        public void AddKick(Vector3 worldOffset)
+        {
+            _kickOffset = Vector3.ClampMagnitude(_kickOffset + worldOffset, 0.7f);
+        }
+
         private void LateUpdate()
         {
+            UpdateFovAndKick();
+
             if (target == null) return;
 
             bool canRotate = GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
@@ -96,8 +121,35 @@ namespace Nyangrak
                 if (_shakeTimer <= 0f) _shakeMagnitude = 0f;
             }
 
-            transform.position = Vector3.Lerp(transform.position, desiredPos, 1f - Mathf.Exp(-followSmooth * Time.unscaledDeltaTime)) + shakeOffset;
+            transform.position = Vector3.Lerp(transform.position, desiredPos, 1f - Mathf.Exp(-followSmooth * Time.unscaledDeltaTime)) + shakeOffset + _kickOffset;
             transform.LookAt(pivot + Vector3.up * 0.15f);
+        }
+
+        /// <summary>Applies and decays the FOV punch and positional kick using unscaled time.</summary>
+        private void UpdateFovAndKick()
+        {
+            float dt = Time.unscaledDeltaTime;
+
+            if (_fovTimer > 0f)
+            {
+                _fovTimer -= dt;
+                // Fast attack: snap most of the way to the target in the first frames.
+                _fovOffset = Mathf.Lerp(_fovOffset, _fovTarget, 1f - Mathf.Exp(-26f * dt));
+            }
+            else
+            {
+                // Smooth spring back to the neutral FOV.
+                _fovOffset = Mathf.Lerp(_fovOffset, 0f, 1f - Mathf.Exp(-9f * dt));
+                if (Mathf.Abs(_fovOffset) < 0.01f) _fovOffset = 0f;
+            }
+
+            if (_cam != null)
+            {
+                _cam.fieldOfView = _baseFov + _fovOffset;
+            }
+
+            _kickOffset = Vector3.Lerp(_kickOffset, Vector3.zero, 1f - Mathf.Exp(-14f * dt));
+            if (_kickOffset.sqrMagnitude < 0.000001f) _kickOffset = Vector3.zero;
         }
     }
 }

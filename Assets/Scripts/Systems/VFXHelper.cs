@@ -336,10 +336,261 @@ namespace Nyangrak
         }
 
         // ------------------------------------------------------------------
+        // Fast impact burst ring
+        // ------------------------------------------------------------------
+
+        public static void SpawnHitRing(Vector3 pos, Color color, float maxRadius = 1.6f)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            go.name = "VFX_HitRing";
+            go.transform.position = pos;
+
+            Collider quadCollider = go.GetComponent<Collider>();
+            if (quadCollider != null)
+            {
+                quadCollider.enabled = false;
+                Object.Destroy(quadCollider);
+            }
+
+            MeshRenderer meshRenderer = go.GetComponent<MeshRenderer>();
+            if (meshRenderer != null)
+            {
+                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                meshRenderer.receiveShadows = false;
+            }
+
+            Material material = CreateTransparentMaterial(Color.white, true, GetRingTexture());
+            SetMaterialColor(material, color);
+            if (meshRenderer != null) meshRenderer.sharedMaterial = material;
+
+            VfxImpactRingRunner runner = go.AddComponent<VfxImpactRingRunner>();
+            runner.Initialize(meshRenderer, material, color, 0.22f, Mathf.Clamp(maxRadius, 0.2f, 50f));
+        }
+
+        // ------------------------------------------------------------------
+        // Kung Fu chi wave (장풍)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 수직 에너지 링 3장이 전방으로 퍼져 나가는 쿵푸 장풍 연출.
+        /// </summary>
+        public static void SpawnChiWave(Vector3 origin, Vector3 forward, Color color, float range = 4.5f)
+        {
+            Vector3 direction = forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.forward;
+            float travelRange = Mathf.Clamp(range, 0.5f, 30f);
+            if (color.a <= 0.01f) color.a = 1f;
+
+            // 정수직 방향에서 LookRotation의 up 벡터가 평행해지지 않도록 보정한다.
+            Vector3 up = Mathf.Abs(Vector3.Dot(direction, Vector3.up)) > 0.999f
+                ? Vector3.forward
+                : Vector3.up;
+
+            GameObject root = new GameObject("VFX_ChiWave");
+            root.transform.position = origin;
+            root.transform.rotation = Quaternion.LookRotation(direction, up);
+
+            const int ringCount = 3;
+            const float duration = 0.34f;
+            Transform[] rings = new Transform[ringCount];
+            Material[] materials = new Material[ringCount];
+            float[] delays = new float[ringCount];
+
+            for (int i = 0; i < ringCount; i++)
+            {
+                GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                ring.name = $"ChiRing_{i}";
+                ring.transform.SetParent(root.transform, false);
+                ring.transform.localPosition = Vector3.zero;
+                ring.transform.localRotation = Quaternion.identity;
+                ring.transform.localScale = new Vector3(0.55f, 0.55f, 1f);
+
+                Collider quadCollider = ring.GetComponent<Collider>();
+                if (quadCollider != null)
+                {
+                    quadCollider.enabled = false;
+                    Object.Destroy(quadCollider);
+                }
+
+                MeshRenderer meshRenderer = ring.GetComponent<MeshRenderer>();
+                if (meshRenderer != null)
+                {
+                    meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                    meshRenderer.receiveShadows = false;
+                }
+
+                Material material = CreateTransparentMaterial(Color.white, true, GetRingTexture());
+                SetMaterialColor(material, color);
+                if (meshRenderer != null) meshRenderer.sharedMaterial = material;
+
+                rings[i] = ring.transform;
+                materials[i] = material;
+                delays[i] = i * 0.055f;
+            }
+
+            VfxChiWaveRunner runner = root.AddComponent<VfxChiWaveRunner>();
+            runner.Initialize(rings, materials, color, travelRange, duration, delays);
+
+            SpawnHitSpark(origin, color, 12);
+        }
+
+        // ------------------------------------------------------------------
+        // Kung Fu parry aura (태극 반격)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 몸을 감싸며 반대 방향으로 회전하는 두 장의 링 오라. 반격 성공/발동 순간에 사용.
+        /// </summary>
+        public static void SpawnParryAura(Vector3 pos, Color color, float duration = 0.65f)
+        {
+            float life = Mathf.Clamp(duration, 0.15f, 4f);
+            if (color.a <= 0.01f) color.a = 1f;
+
+            GameObject root = new GameObject("VFX_ParryAura");
+            root.transform.position = pos + Vector3.up * 0.95f;
+
+            // 발밑의 (거의) 수평 링 + 허리 높이에서 38° 기울어진 링.
+            // 두 링은 플레이어의 수직 축을 중심으로 서로 반대로 선회하며 돌아간다.
+            Transform ringLow = CreateAuraRing(root.transform, "AuraRing_Low",
+                new Vector3(0f, -0.82f, 0f), Quaternion.Euler(80f, 0f, 0f), color,
+                out Material lowMaterial);
+
+            Transform ringTilt = CreateAuraRing(root.transform, "AuraRing_Tilt",
+                new Vector3(0f, 0.02f, 0f), Quaternion.Euler(38f, 0f, 0f), color,
+                out Material tiltMaterial);
+
+            VfxParryAuraRunner runner = root.AddComponent<VfxParryAuraRunner>();
+            runner.Initialize(ringLow, ringTilt, lowMaterial, tiltMaterial, color, life);
+        }
+
+        // ------------------------------------------------------------------
+        // Dodge / dash afterimage
+        // ------------------------------------------------------------------
+
+        public static void SpawnAfterimage(Vector3 pos, Quaternion rot, Color color)
+        {
+            if (color.a <= 0.001f) color.a = 1f;
+
+            GameObject root = new GameObject("VFX_Afterimage");
+            root.transform.position = pos;
+            root.transform.rotation = rot;
+
+            GameObject capsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            capsule.name = "SpeedySilhouette";
+            capsule.transform.SetParent(root.transform, false);
+            capsule.transform.localPosition = new Vector3(0f, 0.85f, 0f);
+            capsule.transform.localRotation = Quaternion.identity;
+            capsule.transform.localScale = new Vector3(0.66f, 0.9f, 0.66f);
+
+            Collider capsuleCollider = capsule.GetComponent<Collider>();
+            if (capsuleCollider != null)
+            {
+                capsuleCollider.enabled = false;
+                Object.Destroy(capsuleCollider);
+            }
+
+            Color bodyColor = color;
+            bodyColor.a = 0.42f;
+
+            Material bodyMaterial = CreateTransparentMaterial(bodyColor, false, null);
+            MeshRenderer capsuleRenderer = capsule.GetComponent<MeshRenderer>();
+            if (capsuleRenderer != null)
+            {
+                capsuleRenderer.sharedMaterial = bodyMaterial;
+                capsuleRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                capsuleRenderer.receiveShadows = false;
+            }
+
+            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            ring.name = "SpeedRing";
+            ring.transform.SetParent(root.transform, false);
+            ring.transform.localPosition = new Vector3(0f, 0.05f, 0f);
+
+            Collider ringCollider = ring.GetComponent<Collider>();
+            if (ringCollider != null)
+            {
+                ringCollider.enabled = false;
+                Object.Destroy(ringCollider);
+            }
+
+            Color ringColor = color;
+            ringColor.a = 0.8f;
+            Material ringMaterial = CreateTransparentMaterial(Color.white, true, GetRingTexture());
+            SetMaterialColor(ringMaterial, ringColor);
+
+            MeshRenderer ringRenderer = ring.GetComponent<MeshRenderer>();
+            if (ringRenderer != null)
+            {
+                ringRenderer.sharedMaterial = ringMaterial;
+                ringRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                ringRenderer.receiveShadows = false;
+            }
+
+            VfxAfterimageRunner runner = root.AddComponent<VfxAfterimageRunner>();
+            runner.Initialize(bodyMaterial, bodyColor, ring.transform, ringMaterial, ringColor, 0.25f);
+        }
+
+        // ------------------------------------------------------------------
+        // Enemy / boss attack telegraph flash
+        // ------------------------------------------------------------------
+
+        public static void SpawnTelegraphFlash(Vector3 pos, Color color)
+        {
+            GameObject root = new GameObject("VFX_TelegraphFlash");
+            root.transform.position = pos + Vector3.up * 0.05f;
+
+            Camera cam = Camera.main;
+            if (cam != null) root.transform.rotation = cam.transform.rotation;
+
+            Material material = CreateTransparentMaterial(Color.white, true, null);
+            SetMaterialColor(material, color);
+
+            LineRenderer[] lines = new LineRenderer[2];
+            for (int i = 0; i < 2; i++)
+            {
+                GameObject lineObj = new GameObject($"Cross_{i}");
+                lineObj.transform.SetParent(root.transform, false);
+
+                LineRenderer lr = lineObj.AddComponent<LineRenderer>();
+                lr.useWorldSpace = false;
+                lr.positionCount = 2;
+                lr.material = material;
+                lr.startWidth = 0.055f;
+                lr.endWidth = 0.055f;
+                lr.numCapVertices = 2;
+                lr.shadowCastingMode = ShadowCastingMode.Off;
+                lr.receiveShadows = false;
+                lr.startColor = color;
+                lr.endColor = new Color(color.r, color.g, color.b, 0.4f);
+
+                float angle = i == 0 ? 45f : -45f;
+                Quaternion lineRot = Quaternion.Euler(0f, 0f, angle);
+                lr.SetPosition(0, lineRot * new Vector3(0f, -0.26f, 0f));
+                lr.SetPosition(1, lineRot * new Vector3(0f, 0.26f, 0f));
+                lines[i] = lr;
+            }
+
+            Light pulse = root.AddComponent<Light>();
+            pulse.type = LightType.Point;
+            pulse.color = color;
+            pulse.intensity = 4.2f;
+            pulse.range = 2.4f;
+            pulse.shadows = LightShadows.None;
+
+            VfxTelegraphFlashRunner runner = root.AddComponent<VfxTelegraphFlashRunner>();
+            runner.Initialize(lines, material, color, pulse, 0.3f);
+
+            SpawnFloatingText(pos + Vector3.up * 0.42f, "!",
+                Color.Lerp(color, Color.white, 0.15f), 1.45f);
+        }
+
+        // ------------------------------------------------------------------
         // Floating 3D text (Korean-safe dynamic OS font)
         // ------------------------------------------------------------------
 
         public static void SpawnFloatingText(Vector3 worldPos, string text, Color color)
+            => SpawnFloatingText(worldPos, text, color, 1f);
+
+        public static void SpawnFloatingText(Vector3 worldPos, string text, Color color, float scale)
         {
             Font font = GetFloatingFont();
             if (font == null || string.IsNullOrEmpty(text)) return;
@@ -353,7 +604,8 @@ namespace Nyangrak
             TextMesh mainText = CreateTextMesh(root.transform, "Text", font, text, color, 51, Vector3.zero);
 
             VfxFloatingTextAnimator animator = root.AddComponent<VfxFloatingTextAnimator>();
-            animator.Initialize(mainText, shadow, color, worldPos, 0.9f, 0.9f);
+            animator.Initialize(mainText, shadow, color, worldPos, 0.9f, 0.9f,
+                Mathf.Clamp(scale, 0.1f, 6f));
         }
 
         // ------------------------------------------------------------------
@@ -380,6 +632,38 @@ namespace Nyangrak
             psr.sortingOrder = 20;
             psr.shadowCastingMode = ShadowCastingMode.Off;
             psr.receiveShadows = false;
+        }
+
+        /// <summary>링 텍스처 쿼드 한 장을 만들어 부모 아래에 배치하고 머티리얼을 반환한다.</summary>
+        private static Transform CreateAuraRing(Transform parent, string ringName, Vector3 localPos,
+            Quaternion localRot, Color color, out Material material)
+        {
+            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            ring.name = ringName;
+            ring.transform.SetParent(parent, false);
+            ring.transform.localPosition = localPos;
+            ring.transform.localRotation = localRot;
+            ring.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
+
+            Collider quadCollider = ring.GetComponent<Collider>();
+            if (quadCollider != null)
+            {
+                quadCollider.enabled = false;
+                Object.Destroy(quadCollider);
+            }
+
+            MeshRenderer meshRenderer = ring.GetComponent<MeshRenderer>();
+            if (meshRenderer != null)
+            {
+                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                meshRenderer.receiveShadows = false;
+            }
+
+            material = CreateTransparentMaterial(Color.white, true, GetRingTexture());
+            SetMaterialColor(material, color);
+            if (meshRenderer != null) meshRenderer.sharedMaterial = material;
+
+            return ring.transform;
         }
 
         private static void AddFlashLight(GameObject go, Color color, float intensity, float range)
@@ -673,11 +957,12 @@ namespace Nyangrak
         private Vector3 _startPosition;
         private float _lifetime = 0.9f;
         private float _riseHeight = 0.9f;
+        private float _baseScale = 1f;
         private float _age;
         private Camera _camera;
 
         public void Initialize(TextMesh text, TextMesh shadow, Color color,
-            Vector3 startPosition, float lifetime, float riseHeight)
+            Vector3 startPosition, float lifetime, float riseHeight, float baseScale = 1f)
         {
             _text = text;
             _shadow = shadow;
@@ -685,6 +970,7 @@ namespace Nyangrak
             _startPosition = startPosition;
             _lifetime = Mathf.Max(0.15f, lifetime);
             _riseHeight = riseHeight;
+            _baseScale = Mathf.Max(0.01f, baseScale);
             _age = 0f;
             _camera = Camera.main;
 
@@ -724,7 +1010,7 @@ namespace Nyangrak
             float pop = Mathf.Clamp01(_age / 0.12f);
             float popScale = Mathf.Lerp(0.5f, 1f, 1f - Mathf.Pow(1f - pop, 3f));
             float endShrink = Mathf.Lerp(1f, 0.9f, Mathf.Clamp01((progress - 0.7f) / 0.3f));
-            transform.localScale = Vector3.one * (popScale * endShrink);
+            transform.localScale = Vector3.one * (popScale * endShrink * _baseScale);
 
             float fade = progress < 0.5f
                 ? 1f
@@ -737,6 +1023,189 @@ namespace Nyangrak
             if (_shadow != null)
             {
                 _shadow.color = new Color(0f, 0f, 0f, 0.55f * _color.a * fade);
+            }
+        }
+    }
+
+    /// <summary>Fast impact burst ring: pops from 0.15 to maxRadius, billboards to the camera, then fades.</summary>
+    public sealed class VfxImpactRingRunner : MonoBehaviour
+    {
+        private MeshRenderer _renderer;
+        private Material _material;
+        private Color _color = Color.white;
+        private float _duration = 0.22f;
+        private float _maxRadius = 1.6f;
+        private float _age;
+
+        public void Initialize(MeshRenderer ringRenderer, Material ringMaterial, Color color,
+            float duration, float maxRadius)
+        {
+            _renderer = ringRenderer;
+            _material = ringMaterial;
+            _color = color;
+            _duration = Mathf.Max(0.05f, duration);
+            _maxRadius = Mathf.Max(0.15f, maxRadius);
+            _age = 0f;
+
+            transform.localScale = new Vector3(0.15f, 0.15f, 1f);
+            VFXHelper.SetMaterialColor(_material, _color);
+
+            FaceCamera();
+        }
+
+        private void FaceCamera()
+        {
+            Camera cam = Camera.main;
+            if (cam != null) transform.rotation = cam.transform.rotation;
+        }
+
+        private void LateUpdate()
+        {
+            _age += Time.unscaledDeltaTime;
+            float progress = Mathf.Clamp01(_age / _duration);
+
+            // Snap outward hard at the start, then settle — reads as an impact.
+            float eased = 1f - Mathf.Pow(1f - progress, 4f);
+            float diameter = Mathf.Lerp(0.15f, _maxRadius * 2f, eased);
+            transform.localScale = new Vector3(diameter, diameter, 1f);
+
+            FaceCamera();
+
+            Color faded = _color;
+            faded.a *= 1f - progress * progress;
+            VFXHelper.SetMaterialColor(_material, faded);
+
+            if (progress >= 1f)
+            {
+                if (_material != null) Destroy(_material);
+                Destroy(gameObject);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_renderer != null) _renderer = null;
+        }
+    }
+
+    /// <summary>Fading dodge silhouette plus an expanding speed ring.</summary>
+    public sealed class VfxAfterimageRunner : MonoBehaviour
+    {
+        private Material _bodyMaterial;
+        private Color _bodyColor = Color.white;
+        private Transform _ring;
+        private Material _ringMaterial;
+        private Color _ringColor = Color.white;
+        private float _duration = 0.25f;
+        private float _age;
+
+        public void Initialize(Material bodyMaterial, Color bodyColor,
+            Transform ring, Material ringMaterial, Color ringColor, float duration)
+        {
+            _bodyMaterial = bodyMaterial;
+            _bodyColor = bodyColor;
+            _ring = ring;
+            _ringMaterial = ringMaterial;
+            _ringColor = ringColor;
+            _duration = Mathf.Max(0.05f, duration);
+            _age = 0f;
+
+            if (_ring != null) _ring.localScale = new Vector3(0.4f, 0.4f, 1f);
+        }
+
+        private void LateUpdate()
+        {
+            _age += Time.unscaledDeltaTime;
+            float progress = Mathf.Clamp01(_age / _duration);
+
+            float fade = 1f - progress;
+
+            Color body = _bodyColor;
+            body.a = _bodyColor.a * fade;
+            VFXHelper.SetMaterialColor(_bodyMaterial, body);
+
+            if (_ring != null)
+            {
+                float ringScale = Mathf.Lerp(0.4f, 2.6f, 1f - Mathf.Pow(1f - progress, 3f));
+                _ring.localScale = new Vector3(ringScale, ringScale, 1f);
+
+                Color ringColor = _ringColor;
+                ringColor.a = _ringColor.a * fade * fade;
+                VFXHelper.SetMaterialColor(_ringMaterial, ringColor);
+
+                Camera cam = Camera.main;
+                if (cam != null) _ring.rotation = cam.transform.rotation;
+            }
+
+            if (progress >= 1f)
+            {
+                if (_bodyMaterial != null) Destroy(_bodyMaterial);
+                if (_ringMaterial != null) Destroy(_ringMaterial);
+                Destroy(gameObject);
+            }
+        }
+    }
+
+    /// <summary>Cross flash + light pulse marking an incoming attack.</summary>
+    public sealed class VfxTelegraphFlashRunner : MonoBehaviour
+    {
+        private LineRenderer[] _lines;
+        private Material _material;
+        private Color _color = Color.white;
+        private Light _light;
+        private float _startIntensity;
+        private float _duration = 0.3f;
+        private float _age;
+
+        public void Initialize(LineRenderer[] lines, Material material, Color color,
+            Light pulse, float duration)
+        {
+            _lines = lines;
+            _material = material;
+            _color = color;
+            _light = pulse;
+            _startIntensity = pulse != null ? pulse.intensity : 0f;
+            _duration = Mathf.Max(0.05f, duration);
+            _age = 0f;
+        }
+
+        private void LateUpdate()
+        {
+            _age += Time.unscaledDeltaTime;
+            float progress = Mathf.Clamp01(_age / _duration);
+
+            // Two quick flickers so it reads as a warning, not a steady glow.
+            float flicker = Mathf.Abs(Mathf.Sin(progress * Mathf.PI * 4f));
+            float pump = Mathf.Lerp(1f, 1.35f, flicker);
+            transform.localScale = Vector3.one * pump;
+
+            Camera cam = Camera.main;
+            if (cam != null) transform.rotation = cam.transform.rotation;
+
+            float fade = 1f - progress;
+            if (_lines != null)
+            {
+                foreach (var lr in _lines)
+                {
+                    if (lr == null) continue;
+                    Color cStart = _color;
+                    cStart.a = _color.a * fade * (0.55f + 0.45f * flicker);
+                    Color cEnd = cStart;
+                    cEnd.a *= 0.35f;
+                    lr.startColor = cStart;
+                    lr.endColor = cEnd;
+                }
+            }
+
+            if (_light != null)
+            {
+                _light.intensity = _startIntensity * fade * (0.4f + 0.6f * flicker);
+            }
+
+            if (progress >= 1f)
+            {
+                if (_material != null) Destroy(_material);
+                Destroy(gameObject);
             }
         }
     }
@@ -817,6 +1286,201 @@ namespace Nyangrak
             {
                 if (_material != null) Object.Destroy(_material);
                 Object.Destroy(gameObject);
+            }
+        }
+    }
+
+    /// <summary>전방으로 흐르며 커지고 사라지는 장풍 링 3장을 구동한다.</summary>
+    public sealed class VfxChiWaveRunner : MonoBehaviour
+    {
+        private Transform[] _rings;
+        private Material[] _materials;
+        private float[] _delays;
+        private Color _color = Color.white;
+        private float _range = 4.5f;
+        private float _duration = 0.34f;
+        private float _age;
+        private bool _cleanedUp;
+
+        public void Initialize(Transform[] rings, Material[] materials, Color color,
+            float range, float duration, float[] delays)
+        {
+            _rings = rings;
+            _materials = materials;
+            _delays = delays;
+            _color = color;
+            _range = Mathf.Max(0.5f, range);
+            _duration = Mathf.Max(0.05f, duration);
+            _age = 0f;
+            _cleanedUp = false;
+        }
+
+        private void Update()
+        {
+            _age += Time.unscaledDeltaTime;
+
+            float lastDelay = 0f;
+            if (_delays != null && _delays.Length > 0) lastDelay = _delays[_delays.Length - 1];
+
+            if (_rings != null)
+            {
+                for (int i = 0; i < _rings.Length; i++)
+                {
+                    Transform ring = _rings[i];
+                    if (ring == null) continue;
+
+                    float delay = _delays != null && i < _delays.Length ? _delays[i] : 0f;
+                    float localAge = _age - delay;
+
+                    // 아직 순서가 오지 않은 링은 겹쳐 보이지 않도록 감춰 둔다.
+                    if (localAge < 0f)
+                    {
+                        ring.localScale = Vector3.zero;
+                        continue;
+                    }
+
+                    float progress = Mathf.Clamp01(localAge / _duration);
+
+                    float eased = 1f - Mathf.Pow(1f - progress, 2f);
+                    float diameter = Mathf.Lerp(0.55f, 2.2f, eased);
+
+                    ring.localPosition = new Vector3(0f, 0f, _range * progress);
+                    ring.localScale = new Vector3(diameter, diameter, 1f);
+
+                    Material material = _materials != null && i < _materials.Length ? _materials[i] : null;
+                    if (material != null)
+                    {
+                        Color faded = _color;
+                        faded.a = _color.a * (1f - progress) * (1f - progress);
+                        VFXHelper.SetMaterialColor(material, faded);
+                    }
+                }
+            }
+
+            if (!_cleanedUp && _age >= lastDelay + _duration)
+            {
+                Cleanup();
+            }
+        }
+
+        private void Cleanup()
+        {
+            _cleanedUp = true;
+
+            if (_materials != null)
+            {
+                for (int i = 0; i < _materials.Length; i++)
+                {
+                    if (_materials[i] != null) Destroy(_materials[i]);
+                }
+            }
+
+            Destroy(gameObject);
+        }
+
+        private void OnDestroy()
+        {
+            // 안전망: 파괴 경로가 겹쳐도 머티리얼이 누수되지 않도록 한다.
+            if (!_cleanedUp && _materials != null)
+            {
+                for (int i = 0; i < _materials.Length; i++)
+                {
+                    if (_materials[i] != null) Destroy(_materials[i]);
+                }
+            }
+        }
+    }
+
+    /// <summary>반격 오라: 두 링이 서로 반대로 선회하며 부드럽게 맥동하다 사라진다.</summary>
+    public sealed class VfxParryAuraRunner : MonoBehaviour
+    {
+        private Transform _ringLow;
+        private Transform _ringTilt;
+        private Material _lowMaterial;
+        private Material _tiltMaterial;
+        private Color _color = Color.white;
+        private float _duration = 0.65f;
+        private Vector3 _lowOffset = new Vector3(0.2f, -0.82f, 0f);
+        private float _lowYaw;
+        private float _tiltYaw;
+        private float _age;
+
+        public void Initialize(Transform ringLow, Transform ringTilt, Material lowMaterial,
+            Material tiltMaterial, Color color, float duration)
+        {
+            _ringLow = ringLow;
+            _ringTilt = ringTilt;
+            _lowMaterial = lowMaterial;
+            _tiltMaterial = tiltMaterial;
+            _color = color;
+            _duration = Mathf.Max(0.05f, duration);
+            _lowYaw = 0f;
+            _tiltYaw = 0f;
+            _age = 0f;
+
+            if (_ringLow != null)
+            {
+                _lowOffset = new Vector3(0.2f, _ringLow.localPosition.y, 0f);
+            }
+        }
+
+        private void Update()
+        {
+            _age += Time.unscaledDeltaTime;
+            float progress = Mathf.Clamp01(_age / _duration);
+
+            // 살짝 부풀었다가 가라앉는 맥동 + 마지막에 확산.
+            float pulse = 1f + 0.12f * Mathf.Sin(progress * Mathf.PI * 3f);
+            float expand = Mathf.Lerp(1f, 1.45f, progress * progress);
+            float scale = pulse * expand;
+
+            float fadeIn = Mathf.Clamp01(_age / 0.08f);
+            float fade = fadeIn * (1f - progress * progress);
+
+            // 링은 방사 대칭이라 제자리 자전이 보이지 않는다.
+            // 수직 축을 중심으로 서로 반대 방향으로 선회시켜 회전이 읽히게 한다.
+            float spin = 360f * Time.unscaledDeltaTime;
+            _lowYaw = Mathf.Repeat(_lowYaw + spin, 360f);
+            _tiltYaw = Mathf.Repeat(_tiltYaw - spin, 360f);
+
+            Quaternion lowYawRot = Quaternion.AngleAxis(_lowYaw, Vector3.up);
+            Quaternion tiltYawRot = Quaternion.AngleAxis(_tiltYaw, Vector3.up);
+
+            if (_ringLow != null)
+            {
+                _ringLow.localScale = new Vector3(1.5f * scale, 1.5f * scale, 1f);
+                _ringLow.localPosition = lowYawRot * _lowOffset;
+                _ringLow.localRotation = lowYawRot * Quaternion.Euler(80f, 0f, 0f);
+            }
+
+            if (_ringTilt != null)
+            {
+                _ringTilt.localScale = new Vector3(1.35f * scale, 1.35f * scale, 1f);
+
+                // 기울기를 천천히 흔들어 태극 문양처럼 일렁이게 한다.
+                float tiltX = 38f + Mathf.Sin(progress * Mathf.PI * 2f) * 8f;
+                _ringTilt.localRotation = tiltYawRot * Quaternion.Euler(tiltX, 0f, 0f);
+            }
+
+            if (_lowMaterial != null)
+            {
+                Color low = _color;
+                low.a = _color.a * fade * 0.85f;
+                VFXHelper.SetMaterialColor(_lowMaterial, low);
+            }
+
+            if (_tiltMaterial != null)
+            {
+                Color tilt = Color.Lerp(_color, Color.white, 0.25f);
+                tilt.a = _color.a * fade;
+                VFXHelper.SetMaterialColor(_tiltMaterial, tilt);
+            }
+
+            if (progress >= 1f)
+            {
+                if (_lowMaterial != null) Destroy(_lowMaterial);
+                if (_tiltMaterial != null) Destroy(_tiltMaterial);
+                Destroy(gameObject);
             }
         }
     }

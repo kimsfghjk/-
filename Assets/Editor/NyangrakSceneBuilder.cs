@@ -65,7 +65,12 @@ namespace Nyangrak.EditorTools
             // 2. Managers & Camera (with URP Post-Processing enabled)
             GameObject managersRoot = new GameObject("--- MANAGERS ---");
             GameManager gm = managersRoot.AddComponent<GameManager>();
-            managersRoot.AddComponent<SoundManager>();
+
+            // Keep the audio singleton on its own root: SoundManager calls
+            // DontDestroyOnLoad(gameObject), which would otherwise keep the
+            // GameManager (and its stale scene references) alive across restarts.
+            GameObject soundObj = new GameObject("SoundManager");
+            soundObj.AddComponent<SoundManager>();
 
             GameObject camObj = new GameObject("Main Camera");
             camObj.tag = "MainCamera";
@@ -1955,6 +1960,8 @@ namespace Nyangrak.EditorTools
             t.alignment = align;
             t.horizontalOverflow = HorizontalWrapMode.Wrap;
             t.verticalOverflow = VerticalWrapMode.Overflow;
+            // Labels are display-only; never let a wide stats block swallow button clicks.
+            t.raycastTarget = false;
             return t;
         }
 

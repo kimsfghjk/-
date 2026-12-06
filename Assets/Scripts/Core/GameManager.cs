@@ -46,6 +46,7 @@ namespace Nyangrak
         public event Action<bool> OnBossBarVisibilityChanged;
 
         private bool _bossIntroTriggered;
+        private static bool _autoStartOnLoad;
 
         private void Awake()
         {
@@ -76,6 +77,17 @@ namespace Nyangrak
             SetState(GameState.Title);
             OnResourcesChanged?.Invoke();
             OnBossBarVisibilityChanged?.Invoke(false);
+
+            if (_autoStartOnLoad)
+            {
+                _autoStartOnLoad = false;
+                StartGame();
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this) Instance = null;
         }
 
         private void Update()
@@ -118,8 +130,18 @@ namespace Nyangrak
             Time.timeScale = 1f;
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
+
+            // The reloaded scene should boot straight into a fresh Zone 1 run,
+            // not linger on the title screen after a restart.
+            _autoStartOnLoad = true;
+
+            // Drop the static handle so the new scene's GameManager wins the
+            // singleton check instead of dying as a duplicate.
+            if (Instance == this) Instance = null;
+
             Scene current = SceneManager.GetActiveScene();
-            SceneManager.LoadScene(current.buildIndex);
+            if (current.buildIndex >= 0) SceneManager.LoadScene(current.buildIndex);
+            else SceneManager.LoadScene(current.name);
         }
 
         public void OpenShop()

@@ -30,6 +30,8 @@ namespace Nyangrak
         public float chargeTelegraphDuration = 0.85f;
         public float restDuration = 1.0f;
         public float phase2Multiplier = 1.3f;
+        public float slamDamage = 26f;
+        public float slamRadius = 4.2f;
 
         [Header("넉백 / 경직")]
         public float knockbackScale = 0.4f;
@@ -48,6 +50,7 @@ namespace Nyangrak
         private Collider[] _colliders;
         private Transform _player;
         private IDamageable _playerDamageable;
+        private PlayerController _playerController;
         private WorldHealthBarBridge _healthBar;
 
         private LineRenderer _chargeLine;
@@ -179,12 +182,13 @@ namespace Nyangrak
                     continue;
                 }
 
-                int pattern = _patternIndex % 2;
+                int pattern = IsPhase2 ? _patternIndex % 3 : _patternIndex % 2;
                 _patternIndex++;
                 _aborted = false;
 
                 if (pattern == 0) yield return PunchPattern();
-                else yield return ChargePattern();
+                else if (pattern == 1) yield return ChargePattern();
+                else yield return SlamPattern();
 
                 if (!IsActive || _dead) yield break;
 
@@ -223,6 +227,7 @@ namespace Nyangrak
             // 2) 전조 동작
             animator?.SetLoopAction(CatAnimationAction.BossWindup);
             ShowWarningRing(transform.position, punchRange);
+            VFXHelper.SpawnTelegraphFlash(transform.position + Vector3.up * 2.9f, new Color(1f, 0.2f, 0.1f));
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.8f, "묵직한 펀치!", new Color(1f, 0.3f, 0.2f));
             SoundManager.Instance?.PlayBossRoar();
 
@@ -245,17 +250,30 @@ namespace Nyangrak
                 animator?.PlayAction(CatAnimationAction.Punch3, 0.45f);
                 SoundManager.Instance?.PlayBellySlam();
 
+                VFXHelper.SpawnSlashArc(
+                    transform.position + Vector3.up * 1.3f + transform.forward * 1.4f,
+                    transform.rotation,
+                    new Color(1f, 0.35f, 0.12f),
+                    2.1f,
+                    -15f,
+                    3);
+
                 if (FlatDistanceToPlayer() <= punchRange * 1.45f)
                 {
                     float damage = IsPhase2 ? punchDamagePhase2 : punchDamage;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                     Vector3 knockback = FlatDirectionToPlayer() * 9f;
+                    bool dodged = _playerController != null && _playerController.IsInvulnerable;
+
+                    // 데미지 텍스트/피격 연출은 PlayerController.TakeDamage가 담당한다(중복 방지).
                     _playerDamageable?.TakeDamage(damage, hitPoint, knockback, 0.15f, true);
 
-                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 16);
-                    VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.35f, 0.2f), 3.2f);
-                    VFXHelper.SpawnFloatingText(hitPoint + Vector3.up * 1.2f, $"-{(int)damage}", new Color(1f, 0.5f, 0.4f));
-                    SoundManager.Instance?.PlayHit();
+                    if (!dodged)
+                    {
+                        VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 16);
+                        VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.35f, 0.2f), 3.2f);
+                        SoundManager.Instance?.PlayHit();
+                    }
                 }
                 else
                 {
@@ -283,6 +301,7 @@ namespace Nyangrak
             // 1) 경고선 표시
             animator?.SetLoopAction(CatAnimationAction.BossWindup);
             ShowChargeLine(dir);
+            VFXHelper.SpawnTelegraphFlash(transform.position + Vector3.up * 2.9f, new Color(1f, 0.6f, 0.1f));
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.8f, "배치기 돌진!", new Color(1f, 0.3f, 0.2f));
             SoundManager.Instance?.PlayBossRoar();
 
@@ -303,6 +322,8 @@ namespace Nyangrak
             float dashSpeed = chargeSpeed * SpeedMult;
             float traveled = 0f;
             bool hitPlayer = false;
+            bool wallSlam = false;
+            float afterimageTimer = 0f;
 
             while (IsActive && IsAlive && traveled < chargeDistance)
             {
@@ -315,6 +336,43 @@ namespace Nyangrak
                 if (_player == null) break;
 
                 float step = dashSpeed * Time.deltaTime;
+
+                // 0.1초 간격으로 잔상을 남겨 돌진 속도감을 강조한다.
+                afterimageTimer -= Time.deltaTime;
+                if (afterimageTimer <= 0f)
+                {
+                    afterimageTimer = 0.10f;
+                    VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(1f, 0.3f, 0.1f, 0.65f));
+                }
+
+                // 전방에 벽/장애물이 있으면 스스로 들이받아 기절한다.
+                if (Physics.SphereCast(
+                        transform.position + Vector3.up * 1.0f,
+                        0.75f,
+                        dir,
+                        out RaycastHit wallHit,
+                        step + 0.65f,
+                        ~0,
+                        QueryTriggerInteraction.Ignore)
+                    && wallHit.transform != null
+                    && !wallHit.transform.IsChildOf(transform)
+                    && wallHit.collider.GetComponentInParent<IDamageable>() == null)
+                {
+                    wallSlam = true;
+
+                    _stunTimer = Mathf.Max(_stunTimer, 1.8f);
+                    animator?.SetLoopAction(CatAnimationAction.Stunned);
+                    SoundManager.Instance?.PlayBellySlam();
+
+                    VFXHelper.SpawnShockwaveRing(wallHit.point + Vector3.up * 0.15f, new Color(1f, 0.75f, 0.2f), 4.2f);
+                    VFXHelper.SpawnDustPuff(wallHit.point);
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3.1f, "쿵!! 벽 충돌 기절!", new Color(1f, 0.92f, 0.2f), 1.45f);
+                    GameManager.Instance?.cameraController?.Shake(0.45f, 0.40f);
+                    GameManager.Instance?.cameraController?.PulseFov(-6f, 0.28f);
+
+                    break;
+                }
+
                 MoveStep(dir * step);
                 traveled += step;
 
@@ -322,13 +380,21 @@ namespace Nyangrak
                 toPlayer.y = 0f;
                 if (!hitPlayer && toPlayer.magnitude <= 1.9f)
                 {
+                    bool dodged = _playerController != null && _playerController.IsInvulnerable;
+                    if (dodged)
+                    {
+                        // 무적 회피 중에는 피해 없이 그대로 스쳐 지나간다(저스트 회피 보상).
+                        UpdateLocomotionAnim();
+                        yield return null;
+                        continue;
+                    }
+
                     hitPlayer = true;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                     _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
 
                     VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.25f, 0.15f), 20);
                     VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
-                    VFXHelper.SpawnFloatingText(hitPoint + Vector3.up * 1.2f, $"-{(int)chargeDamage}", new Color(1f, 0.45f, 0.35f));
                     SoundManager.Instance?.PlayHit();
                     GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
                     break;
@@ -341,10 +407,72 @@ namespace Nyangrak
             HideChargeLine();
             ClearTelegraphAction();
             StopMoving();
-            animator?.PlayAction(CatAnimationAction.Hit, 0.35f);
-            VFXHelper.SpawnDustPuff(transform.position);
+            if (!wallSlam)
+            {
+                animator?.PlayAction(CatAnimationAction.Hit, 0.35f);
+                VFXHelper.SpawnDustPuff(transform.position);
+            }
 
-            yield return new WaitForSeconds(0.45f);
+            yield return new WaitForSeconds(wallSlam ? 0.1f : 0.45f);
+        }
+
+        /// <summary>패턴 3 (Phase 2 전용): 광역 점프 내려찍기 — 0.75초 바닥 경고 후 반경 4.2m 충격파.</summary>
+        private IEnumerator SlamPattern()
+        {
+            EnsurePlayer();
+            if (_player == null) yield break;
+
+            StopMoving();
+            UpdateLocomotionAnim();
+            FaceDirection(FlatDirectionToPlayer(), 1f);
+
+            // 1) 전조: 바닥 경고 링 + 텔레그래프 플래시.
+            animator?.SetLoopAction(CatAnimationAction.BossWindup);
+            Vector3 slamCenter = transform.position;
+            ShowWarningRing(slamCenter, slamRadius);
+            VFXHelper.SpawnTelegraphFlash(transform.position + Vector3.up * 2.9f, new Color(1f, 0.55f, 0.1f));
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3.0f, "지진 배치기!!", new Color(1f, 0.6f, 0.15f));
+            SoundManager.Instance?.PlayBossRoar();
+
+            float telegraph = 0.75f;
+            yield return TimedWait(telegraph);
+
+            ClearTelegraphAction();
+            HideWarningRing();
+
+            if (_aborted || IsInterrupted())
+            {
+                yield break;
+            }
+
+            // 2) 점프 강타.
+            EnsurePlayer();
+            FaceDirection(FlatDirectionToPlayer(), 1f);
+            animator?.PlayAction(CatAnimationAction.Punch3, 0.6f);
+            SoundManager.Instance?.PlayBellySlam();
+
+            VFXHelper.SpawnShockwaveRing(slamCenter + Vector3.up * 0.1f, new Color(1f, 0.6f, 0.15f), slamRadius);
+            VFXHelper.SpawnDustPuff(slamCenter);
+            GameManager.Instance?.cameraController?.Shake(0.6f, 0.5f);
+            GameManager.Instance?.cameraController?.PulseFov(-7f, 0.25f);
+
+            // 3) 반경 내 광역 피해.
+            if (_player != null && FlatDistanceToPlayer() <= slamRadius)
+            {
+                Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
+                Vector3 knockback = FlatDirectionToPlayer() * 13f;
+                bool dodged = _playerController != null && _playerController.IsInvulnerable;
+
+                _playerDamageable?.TakeDamage(slamDamage, hitPoint, knockback, 0.25f, true);
+
+                if (!dodged)
+                {
+                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.2f), 18);
+                    SoundManager.Instance?.PlayHit();
+                }
+            }
+
+            yield return new WaitForSeconds(0.5f);
         }
 
         /// <summary>패턴 사이 숨고르기 + 느린 추적 (1초).</summary>
@@ -444,6 +572,7 @@ namespace Nyangrak
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3f, "도핑 츄르 폭주!!", new Color(1f, 0.25f, 0.15f));
             GameManager.Instance?.ShowBanner("뚱호가 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!", 3.2f);
             GameManager.Instance?.cameraController?.Shake(0.45f, 0.35f);
+            GameManager.Instance?.cameraController?.PulseFov(-8f, 0.35f);
 
             if (_agent != null) _agent.speed = moveSpeed * SpeedMult;
 
@@ -777,7 +906,11 @@ namespace Nyangrak
                 if (found != null) _player = found.transform;
             }
 
-            if (_player != null && _playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+            if (_player != null)
+            {
+                if (_playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+                if (_playerController == null) _playerController = _player.GetComponent<PlayerController>();
+            }
         }
 
         private float FlatDistanceToPlayer()

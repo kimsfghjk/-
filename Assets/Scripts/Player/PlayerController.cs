@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -31,8 +32,19 @@ namespace Nyangrak
         public PlayerState CurrentState { get; private set; } = PlayerState.Idle;
         public bool IsAlive => CurrentHP > 0f && CurrentState != PlayerState.Dead;
         public bool IsInvulnerable => _invulnTimer > 0f;
+        public bool IsGrounded => _cc != null && _cc.isGrounded;
+        public bool IsParryActive => _parryTimer > 0f;
         public Transform Transform => transform;
         public CatProceduralAnimator Animator { get; private set; }
+
+        /// <summary>저스트 회피(Perfect Dodge)가 성공했을 때 발동.</summary>
+        public event System.Action OnPerfectDodge;
+        /// <summary>태극 반격 자세 중 적의 공격을 받아내는 데 성공했을 때 발동.</summary>
+        public event System.Action OnParrySuccess;
+        /// <summary>실제로 피해를 입었을 때 발동 (무적 회피 제외).</summary>
+        public event System.Action OnPlayerDamaged;
+        /// <summary>공격 중이더라도 회피로 캔슬 가능한 상태인지.</summary>
+        public bool CanCancelIntoDodge => IsAlive && (CurrentState == PlayerState.Attack || CurrentState == PlayerState.Idle || CurrentState == PlayerState.Move);
 
         private CharacterController _cc;
         private Vector3 _velocity;
@@ -44,7 +56,11 @@ namespace Nyangrak
         private float _dodgeTimer;
         private Vector3 _dodgeDir;
         private float _invulnTimer;
+        private float _parryTimer;
         private float _staminaDelayTimer;
+        private float _perfectDodgeWindow;
+        private bool _perfectDodgeTriggered;
+        private bool _bulletTimeActive;
 
         private void Awake()
         {
@@ -63,6 +79,8 @@ namespace Nyangrak
             }
 
             if (_invulnTimer > 0f) _invulnTimer -= Time.deltaTime;
+            if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - Time.deltaTime);
+            if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= Time.deltaTime;
             if (_staminaDelayTimer > 0f) _staminaDelayTimer -= Time.deltaTime;
             else if (CurrentStamina < maxStamina)
             {
@@ -110,6 +128,17 @@ namespace Nyangrak
             // Action lock (Attack / Skill / Hit)
             if (_actionLockTimer > 0f)
             {
+                // Dodge-cancel: Shift during an attack instantly cancels the attack into a dodge.
+                if (CurrentState == PlayerState.Attack
+                    && Keyboard.current != null
+                    && Keyboard.current.leftShiftKey.wasPressedThisFrame
+                    && CurrentStamina >= dodgeStaminaCost
+                    && CanCancelIntoDodge)
+                {
+                    CancelActionForDodge();
+                    return;
+                }
+
                 _actionLockTimer -= Time.deltaTime;
                 if (_allowSlowMoveDuringLock)
                 {
@@ -222,9 +251,63 @@ namespace Nyangrak
             _invulnTimer = Mathf.Max(_invulnTimer, dodgeInvulnDuration);
             CurrentState = PlayerState.Dodge;
 
+            _perfectDodgeWindow = 0.24f;
+            _perfectDodgeTriggered = false;
+
             Animator?.PlayAction(CatAnimationAction.Dodge, dodgeDuration);
             SoundManager.Instance?.PlayDodge();
             VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.2f);
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.4f, 0.9f, 1f, 0.7f));
+            GameManager.Instance?.cameraController?.PulseFov(8f, 0.26f);
+        }
+
+        /// <summary>Stamina restore used by the perfect-dodge reward and pickups. Clamped to 0..maxStamina.</summary>
+        public void RestoreStamina(float amount)
+        {
+            if (amount <= 0f) return;
+            CurrentStamina = Mathf.Clamp(CurrentStamina + amount, 0f, maxStamina);
+        }
+
+        /// <summary>Snaps facing to a horizontal direction immediately (soft lock-on).</summary>
+        public void FaceDirectionImmediate(Vector3 dir)
+        {
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.0001f) return;
+            transform.rotation = Quaternion.LookRotation(dir.normalized);
+        }
+
+        /// <summary>Cancels the current attack action lock and rolls straight into a dodge.</summary>
+        public void CancelActionForDodge()
+        {
+            _actionLockTimer = 0f;
+            _allowSlowMoveDuringLock = false;
+            _parryTimer = 0f;
+            StartDodge();
+        }
+
+        /// <summary>태극 반격 판정 창을 연다. 이미 열려 있으면 더 긴 쪽을 유지한다.</summary>
+        public void StartParryWindow(float duration)
+        {
+            _parryTimer = Mathf.Max(_parryTimer, duration);
+        }
+
+        /// <summary>태극 반격 판정 창을 즉시 닫는다.</summary>
+        public void ClearParryWindow()
+        {
+            _parryTimer = 0f;
+        }
+
+        /// <summary>수직 속도를 직접 설정한다 (학권 도약 / 천강 급강하).</summary>
+        public void SetVerticalVelocity(float vy)
+        {
+            _velocity.y = vy;
+        }
+
+        /// <summary>액션 잠금을 즉시 해제한다 (패링 성공 → 반격장 전환).</summary>
+        public void ClearActionLock()
+        {
+            _actionLockTimer = 0f;
+            _allowSlowMoveDuringLock = false;
         }
 
         private void ApplyGravityOnly()
@@ -268,9 +351,45 @@ namespace Nyangrak
         public void TakeDamage(float amount, Vector3 hitPoint, Vector3 knockbackForce = default, float stunDuration = 0f, bool isStagger = false)
         {
             if (!IsAlive) return;
+
+            // ---- 태극 반격 (Parry) ----
+            // 무적 판정보다 먼저 검사해야 반격 창 동안 들어온 공격이 회피로 새지 않는다.
+            if (_parryTimer > 0f)
+            {
+                _parryTimer = 0f;
+                _invulnTimer = Mathf.Max(_invulnTimer, 0.60f);
+                RestoreStamina(40f);
+                SoundManager.Instance?.PlayKungFuParry();
+                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(0.25f, 1f, 0.82f), 4.4f);
+                VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.15f, new Color(1f, 0.92f, 0.38f), 2.8f);
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.4f, "태극 반격!!", new Color(0.3f, 1f, 0.84f), 1.55f);
+                GameManager.Instance?.cameraController?.PulseFov(-8f, 0.30f);
+                GameManager.Instance?.cameraController?.Shake(0.22f, 0.24f);
+                StartCoroutine(PerfectDodgeBulletTimeRoutine());
+                OnParrySuccess?.Invoke();
+                return;
+            }
+
             if (IsInvulnerable)
             {
-                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "회피!", new Color(0.4f, 0.9f, 1f));
+                if (_perfectDodgeWindow > 0f && !_perfectDodgeTriggered)
+                {
+                    // ---- 저스트 회피!! (Perfect Dodge) ----
+                    _perfectDodgeTriggered = true;
+                    RestoreStamina(35f);
+                    SoundManager.Instance?.PlayPerfectDodge();
+                    VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.88f, 0.2f), 3.6f);
+                    VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.1f, new Color(1f, 0.92f, 0.35f), 2.2f);
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.3f, "저스트 회피!!", new Color(1f, 0.92f, 0.25f), 1.45f);
+                    GameManager.Instance?.cameraController?.PulseFov(-7f, 0.28f);
+                    GameManager.Instance?.cameraController?.Shake(0.14f, 0.14f);
+                    StartCoroutine(PerfectDodgeBulletTimeRoutine());
+                    OnPerfectDodge?.Invoke();
+                }
+                else
+                {
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "회피!", new Color(0.4f, 0.9f, 1f));
+                }
                 return;
             }
 
@@ -282,6 +401,8 @@ namespace Nyangrak
             VFXHelper.SpawnHitSpark(hitPoint == default ? transform.position + Vector3.up : hitPoint, new Color(1f, 0.3f, 0.2f), 10);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.1f, $"-{(int)amount}", new Color(1f, 0.35f, 0.25f));
             GameManager.Instance?.cameraController?.Shake(0.22f, 0.2f);
+
+            OnPlayerDamaged?.Invoke();
 
             if (knockbackForce.sqrMagnitude > 0.01f)
             {
@@ -301,6 +422,20 @@ namespace Nyangrak
                 ApplyActionLock(PlayerState.Hit, lockDur, false);
                 Animator?.PlayAction(CatAnimationAction.Hit, lockDur);
             }
+        }
+
+        /// <summary>Brief bullet-time on a perfect dodge. Guarded so it never stacks.</summary>
+        private IEnumerator PerfectDodgeBulletTimeRoutine()
+        {
+            if (_bulletTimeActive) yield break;
+            _bulletTimeActive = true;
+            Time.timeScale = 0.25f;
+            yield return new WaitForSecondsRealtime(0.26f);
+            if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Victory)
+            {
+                Time.timeScale = 1f;
+            }
+            _bulletTimeActive = false;
         }
     }
 }
