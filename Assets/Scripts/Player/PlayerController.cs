@@ -10,8 +10,8 @@ namespace Nyangrak
         [Header("Stats")]
         [SerializeField] private float maxHP = 100f;
         [SerializeField] private float maxStamina = 100f;
-        [SerializeField] private float moveSpeed = 6f;
-        [SerializeField] private float jumpForce = 7.2f;
+        [SerializeField] private float moveSpeed = 6.8f;
+        [SerializeField] private float jumpForce = 8.2f;
         [SerializeField] private float gravity = -20f;
         [SerializeField] private float turnSmoothSpeed = 14f;
 
@@ -25,6 +25,24 @@ namespace Nyangrak
         [SerializeField] private float staminaRegenRate = 24f;
         [SerializeField] private float staminaRegenDelay = 0.6f;
 
+        [Header("Control Feel")]
+        [SerializeField] private float coyoteTime = 0.13f;
+        [SerializeField] private float jumpBufferTime = 0.14f;
+        [SerializeField] private float dodgeBufferTime = 0.15f;
+        [SerializeField] private float groundAcceleration = 28f;
+        [SerializeField] private float groundDeceleration = 24f;
+        [SerializeField] private float airAcceleration = 14f;
+
+        [Header("Wall Run")]
+        [SerializeField] private float wallRunSpeed = 9.4f;
+        [SerializeField] private float maxWallRunDuration = 1.65f;
+        [SerializeField] private float wallCheckDistance = 0.88f;
+        [SerializeField] private float wallJumpUpForce = 8.4f;
+        [SerializeField] private float wallJumpAwaySpeed = 7.0f;
+        [SerializeField] private float wallJumpForwardSpeed = 6.2f;
+        [SerializeField] private float wallRunCameraRoll = 11f;
+        [SerializeField] private float wallRunFovBoost = 6f;
+
         public float MaxHP => maxHP;
         public float CurrentHP { get; private set; }
         public float MaxStamina => maxStamina;
@@ -37,17 +55,32 @@ namespace Nyangrak
         public Transform Transform => transform;
         public CatProceduralAnimator Animator { get; private set; }
 
+        /// <summary>True while the player is running along a wall.</summary>
+        public bool IsWallRunning { get; private set; }
+        /// <summary>-1 = wall on the left, +1 = wall on the right, 0 = no wall run.</summary>
+        public int WallRunSide { get; private set; }
+        /// <summary>Horizontal normal of the wall currently being run (world space).</summary>
+        public Vector3 WallNormal { get; private set; }
+        /// <summary>1 at wall-run start, easing to 0 as the run expires.</summary>
+        public float WallRunStaminaRatio { get; private set; }
+
         /// <summary>저스트 회피(Perfect Dodge)가 성공했을 때 발동.</summary>
         public event System.Action OnPerfectDodge;
         /// <summary>태극 반격 자세 중 적의 공격을 받아내는 데 성공했을 때 발동.</summary>
         public event System.Action OnParrySuccess;
         /// <summary>실제로 피해를 입었을 때 발동 (무적 회피 제외).</summary>
         public event System.Action OnPlayerDamaged;
+        /// <summary>벽 달리기를 시작할 때 발동.</summary>
+        public event System.Action OnWallRunStart;
+        /// <summary>벽 점프를 발동할 때 발동.</summary>
+        public event System.Action OnWallJump;
+
         /// <summary>공격 중이더라도 회피로 캔슬 가능한 상태인지.</summary>
-        public bool CanCancelIntoDodge => IsAlive && (CurrentState == PlayerState.Attack || CurrentState == PlayerState.Idle || CurrentState == PlayerState.Move);
+        public bool CanCancelIntoDodge => IsAlive && (CurrentState == PlayerState.Attack || CurrentState == PlayerState.Idle || CurrentState == PlayerState.Move || CurrentState == PlayerState.WallRun || CurrentState == PlayerState.Jump);
 
         private CharacterController _cc;
         private Vector3 _velocity;
+        private Vector3 _horizontalVelocity;
         private Vector3 _externalImpulse;
         private float _externalImpulseTimer;
 
@@ -62,61 +95,138 @@ namespace Nyangrak
         private bool _perfectDodgeTriggered;
         private bool _bulletTimeActive;
 
+        // Jump / dodge input feel
+        private float _coyoteTimer;
+        private float _jumpBufferTimer;
+        private float _dodgeBufferTimer;
+
+        // Wall run state
+        private float _wallRunTimer;
+        private Vector3 _wallRunDir;
+        private float _wallRunAttachCooldown;
+        private float _wallLostGrace;
+        private float _wallInputReleaseTimer;
+        private Vector3 _lastWallNormal;
+        private float _sameWallBlockTimer;
+        private float _wallRunFxTimer;
+        private float _wallRunAfterimageTimer;
+        private float _wallRunSpeedLineTimer;
+        private float _wallRunTextCooldown;
+
+        // Wall-run corner chaining (inner concave / outer convex 90° corners)
+        private const float CornerBlendDuration = 0.14f;
+        private Vector3 _wallTargetNormal;
+        private Vector3 _wallTargetDir;
+        private float _cornerBlendTimer;
+        private float _cornerTransitionCooldown;
+        private float _cornerBonusCooldown;
+        private float _cornerCameraAssistTimer;
+        private bool _cornerBlendOuter;
+
+        // Landing / footsteps
+        private bool _wasGrounded;
+        private float _minAirVelY;
+        private float _footstepTimer;
+        private float _dustTimer;
+
         private void Awake()
         {
             _cc = GetComponent<CharacterController>();
             Animator = GetComponent<CatProceduralAnimator>();
             CurrentHP = maxHP;
             CurrentStamina = maxStamina;
+            _wasGrounded = _cc != null && _cc.isGrounded;
         }
 
         private void Update()
         {
             if (!IsAlive)
             {
+                _horizontalVelocity = Vector3.zero;
                 ApplyGravityOnly();
                 return;
             }
 
-            if (_invulnTimer > 0f) _invulnTimer -= Time.deltaTime;
-            if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - Time.deltaTime);
-            if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= Time.deltaTime;
-            if (_staminaDelayTimer > 0f) _staminaDelayTimer -= Time.deltaTime;
+            float dt = Time.deltaTime;
+
+            if (_invulnTimer > 0f) _invulnTimer -= dt;
+            if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - dt);
+            if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= dt;
+            if (_staminaDelayTimer > 0f) _staminaDelayTimer -= dt;
             else if (CurrentStamina < maxStamina)
             {
-                CurrentStamina = Mathf.Min(maxStamina, CurrentStamina + staminaRegenRate * Time.deltaTime);
+                CurrentStamina = Mathf.Min(maxStamina, CurrentStamina + staminaRegenRate * dt);
             }
+
+            if (_jumpBufferTimer > 0f) _jumpBufferTimer -= dt;
+            if (_dodgeBufferTimer > 0f) _dodgeBufferTimer -= dt;
+            if (_wallRunAttachCooldown > 0f) _wallRunAttachCooldown -= dt;
+            if (_sameWallBlockTimer > 0f) _sameWallBlockTimer -= dt;
+            if (_wallRunTextCooldown > 0f) _wallRunTextCooldown -= dt;
 
             bool canControl = GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
             if (!canControl)
             {
+                if (IsWallRunning) StopWallRun();
+                _horizontalVelocity = Vector3.zero;
                 Animator?.SetMoveSpeed(0f);
                 ApplyGravityOnly();
+                _wasGrounded = _cc.isGrounded;
                 return;
             }
 
-            // Key 1: Use Tuna Can
-            if (Keyboard.current != null && Keyboard.current.digit1Key.wasPressedThisFrame)
+            // ---- Grounded / coyote / landing tracking ----
+            bool grounded = _cc.isGrounded;
+            if (grounded)
             {
-                GameManager.Instance?.TryUseTunaCan();
+                if (!_wasGrounded) HandleLanding();
+                _coyoteTimer = coyoteTime;
+                _minAirVelY = 0f;
+            }
+            else
+            {
+                _coyoteTimer = Mathf.Max(0f, _coyoteTimer - dt);
+                _minAirVelY = Mathf.Min(_minAirVelY, _velocity.y);
+            }
+            _wasGrounded = grounded;
+
+            // ---- Buffered inputs ----
+            Keyboard kb = Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.spaceKey.wasPressedThisFrame) _jumpBufferTimer = jumpBufferTime;
+                if (kb.leftShiftKey.wasPressedThisFrame) _dodgeBufferTimer = dodgeBufferTime;
+
+                // Key 1: Use Tuna Can
+                if (kb.digit1Key.wasPressedThisFrame)
+                {
+                    GameManager.Instance?.TryUseTunaCan();
+                }
             }
 
             // External impulse (Belly Slam lunge or knockback)
             if (_externalImpulseTimer > 0f)
             {
-                _externalImpulseTimer -= Time.deltaTime;
-                _cc.Move(_externalImpulse * Time.deltaTime);
-                _externalImpulse = Vector3.Lerp(_externalImpulse, Vector3.zero, 4f * Time.deltaTime);
+                _externalImpulseTimer -= dt;
+                _cc.Move(_externalImpulse * dt);
+                _externalImpulse = Vector3.Lerp(_externalImpulse, Vector3.zero, 4f * dt);
+            }
+
+            // ---- Wall run active ----
+            if (IsWallRunning)
+            {
+                UpdateWallRun();
+                return;
             }
 
             // Dodge active
             if (_dodgeTimer > 0f)
             {
-                _dodgeTimer -= Time.deltaTime;
+                _dodgeTimer -= dt;
                 Vector3 move = _dodgeDir * dodgeSpeed;
-                _velocity.y += gravity * Time.deltaTime;
+                _velocity.y += gravity * dt;
                 move.y = _velocity.y;
-                _cc.Move(move * Time.deltaTime);
+                _cc.Move(move * dt);
                 if (_dodgeTimer <= 0f)
                 {
                     CurrentState = PlayerState.Idle;
@@ -130,8 +240,8 @@ namespace Nyangrak
             {
                 // Dodge-cancel: Shift during an attack instantly cancels the attack into a dodge.
                 if (CurrentState == PlayerState.Attack
-                    && Keyboard.current != null
-                    && Keyboard.current.leftShiftKey.wasPressedThisFrame
+                    && kb != null
+                    && kb.leftShiftKey.wasPressedThisFrame
                     && CurrentStamina >= dodgeStaminaCost
                     && CanCancelIntoDodge)
                 {
@@ -139,7 +249,7 @@ namespace Nyangrak
                     return;
                 }
 
-                _actionLockTimer -= Time.deltaTime;
+                _actionLockTimer -= dt;
                 if (_allowSlowMoveDuringLock)
                 {
                     HandleMovement(0.32f, false);
@@ -157,9 +267,10 @@ namespace Nyangrak
                 return;
             }
 
-            // Try Dodge (Left Shift)
-            if (Keyboard.current != null && Keyboard.current.leftShiftKey.wasPressedThisFrame && CurrentStamina >= dodgeStaminaCost)
+            // Try Dodge (buffered Left Shift so rapid presses after a recovery never drop)
+            if (_dodgeBufferTimer > 0f && CurrentStamina >= dodgeStaminaCost)
             {
+                _dodgeBufferTimer = 0f;
                 StartDodge();
                 return;
             }
@@ -198,54 +309,697 @@ namespace Nyangrak
 
         private void HandleMovement(float speedMultiplier, bool allowJump)
         {
+            float dt = Time.deltaTime;
             Vector2 input = ReadMoveInput();
             Vector3 moveDir = GetCameraRelativeDirection(input);
+            bool grounded = _cc.isGrounded;
 
-            if (_cc.isGrounded && _velocity.y < 0f)
+            if (grounded && _velocity.y < 0f)
             {
                 _velocity.y = -2f;
             }
 
-            if (allowJump && _cc.isGrounded && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+            // Jump: input buffer + coyote time so late/early presses still feel responsive.
+            if (allowJump && _jumpBufferTimer > 0f && _coyoteTimer > 0f)
             {
+                _jumpBufferTimer = 0f;
+                _coyoteTimer = 0f;
+                _wallRunAttachCooldown = 0.09f;
                 _velocity.y = jumpForce;
                 CurrentState = PlayerState.Jump;
                 Animator?.PlayAction(CatAnimationAction.Jump, 0.35f);
                 VFXHelper.SpawnDustPuff(transform.position);
             }
 
-            _velocity.y += gravity * Time.deltaTime;
+            // Variable jump height: releasing Space early clips the rise for crisp short hops.
+            if (!grounded && !IsWallRunning && _velocity.y > 2.5f
+                && Keyboard.current != null && Keyboard.current.spaceKey.wasReleasedThisFrame)
+            {
+                _velocity.y *= 0.62f;
+            }
+
+            _velocity.y += gravity * dt;
+
+            // ---- Wall run attach ----
+            if (allowJump && !grounded && _wallRunAttachCooldown <= 0f && moveDir.sqrMagnitude > 0.05f
+                && TryDetectRunnableWall(out RaycastHit wallHit, out int wallSide))
+            {
+                // Don't latch when the player is actively steering away from the wall.
+                if (Vector3.Dot(moveDir, wallHit.normal) < 0.65f)
+                {
+                    StartWallRun(wallHit, wallSide, moveDir);
+                    return;
+                }
+            }
 
             if (moveDir.sqrMagnitude > 0.01f)
             {
                 Quaternion targetRot = Quaternion.LookRotation(moveDir);
-                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSmoothSpeed * Time.deltaTime);
-                if (allowJump && _cc.isGrounded)
+                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSmoothSpeed * dt);
+                if (allowJump && grounded)
                 {
                     CurrentState = PlayerState.Move;
                 }
             }
-            else if (allowJump && _cc.isGrounded)
+            else if (allowJump && grounded)
             {
                 CurrentState = PlayerState.Idle;
             }
 
-            Vector3 horizontal = moveDir * (moveSpeed * speedMultiplier);
-            _cc.Move((horizontal + Vector3.up * _velocity.y) * Time.deltaTime);
+            Vector3 targetHorizontal = moveDir * (moveSpeed * speedMultiplier);
+            ApplyHorizontalInertia(targetHorizontal, grounded, dt);
 
-            Animator?.SetMoveSpeed(moveDir.magnitude * speedMultiplier);
+            _cc.Move((_horizontalVelocity + Vector3.up * _velocity.y) * dt);
+
+            Animator?.SetMoveSpeed(Mathf.Clamp01(_horizontalVelocity.magnitude / Mathf.Max(0.01f, moveSpeed)));
             Animator?.SetGrounded(_cc.isGrounded);
+
+            if (allowJump) UpdateFootsteps(moveDir, _cc.isGrounded);
         }
 
-        private void StartDodge()
+        /// <summary>
+        /// Crisp accel/decel on the ground, limited air steering in the air. Air control never
+        /// scrubs momentum that already points along the input, so wall-jump speed survives the arc.
+        /// </summary>
+        private void ApplyHorizontalInertia(Vector3 targetVelocity, bool grounded, float dt)
         {
+            if (grounded)
+            {
+                float accel = targetVelocity.sqrMagnitude >= _horizontalVelocity.sqrMagnitude
+                    ? groundAcceleration
+                    : groundDeceleration;
+                _horizontalVelocity = Vector3.MoveTowards(_horizontalVelocity, targetVelocity, accel * dt);
+                return;
+            }
+
+            Vector3 delta = targetVelocity - _horizontalVelocity;
+            delta.y = 0f;
+
+            if (targetVelocity.sqrMagnitude > 0.01f
+                && _horizontalVelocity.sqrMagnitude > targetVelocity.sqrMagnitude + 0.05f)
+            {
+                Vector3 velDir = _horizontalVelocity.normalized;
+                if (Vector3.Dot(targetVelocity.normalized, velDir) > 0.25f)
+                {
+                    // Already flying faster than the walk target in (roughly) this direction:
+                    // keep the speed, steer sideways only.
+                    delta -= velDir * Mathf.Min(0f, Vector3.Dot(delta, velDir));
+                }
+            }
+
+            _horizontalVelocity += Vector3.ClampMagnitude(delta, airAcceleration * dt);
+        }
+
+        private void HandleLanding()
+        {
+            if (_minAirVelY < -5.5f)
+            {
+                VFXHelper.SpawnDustPuff(transform.position);
+                SoundManager.Instance?.PlayFootstep();
+            }
+            _minAirVelY = 0f;
+        }
+
+        private void UpdateFootsteps(Vector3 moveDir, bool grounded)
+        {
+            if (!grounded || moveDir.sqrMagnitude <= 0.25f)
+            {
+                _footstepTimer = 0f;
+                _dustTimer = 0f;
+                return;
+            }
+
+            float dt = Time.deltaTime;
+
+            _footstepTimer -= dt;
+            if (_footstepTimer <= 0f)
+            {
+                _footstepTimer = 0.28f;
+                SoundManager.Instance?.PlayFootstep();
+            }
+
+            _dustTimer -= dt;
+            if (_dustTimer <= 0f)
+            {
+                _dustTimer = 0.56f;
+                VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.05f);
+            }
+        }
+
+        // ==================== WALL RUN ====================
+
+        /// <summary>Casts the four side rays and returns the closest runnable wall.</summary>
+        private bool TryDetectRunnableWall(out RaycastHit bestHit, out int side)
+        {
+            bestHit = default;
+            side = 0;
+
+            Vector3 origin = transform.position + Vector3.up * 0.9f;
+            Vector3 right = transform.right;
+            Vector3 forward = transform.forward;
+
+            float bestDistance = float.MaxValue;
+            bool found = false;
+
+            found |= CastForWall(origin, -right, ref bestHit, ref bestDistance);
+            found |= CastForWall(origin, right, ref bestHit, ref bestDistance);
+            found |= CastForWall(origin, (-right + forward * 0.55f).normalized, ref bestHit, ref bestDistance);
+            found |= CastForWall(origin, (right + forward * 0.55f).normalized, ref bestHit, ref bestDistance);
+
+            if (!found) return false;
+
+            // +1 when the wall sits on the player's right, -1 when it sits on the left.
+            side = Vector3.Dot(transform.right, -bestHit.normal) >= 0f ? 1 : -1;
+            return true;
+        }
+
+        private bool CastForWall(Vector3 origin, Vector3 dir, ref RaycastHit bestHit, ref float bestDistance)
+        {
+            if (!Physics.Raycast(origin, dir, out RaycastHit hit, wallCheckDistance, ~0, QueryTriggerInteraction.Ignore))
+                return false;
+            if (!IsRunnableWall(hit)) return false;
+            if (hit.distance >= bestDistance) return false;
+
+            bestDistance = hit.distance;
+            bestHit = hit;
+            return true;
+        }
+
+        private bool IsRunnableWall(RaycastHit hit)
+        {
+            if (hit.transform.IsChildOf(transform)) return false;
+            if (Mathf.Abs(hit.normal.y) >= 0.22f) return false;
+            if (hit.collider.GetComponentInParent<IDamageable>() != null) return false;
+            if (hit.collider.GetComponentInParent<CharacterController>() != null) return false;
+            if (hit.collider.GetComponentInParent<ShopNPC>() != null) return false;
+            if (hit.collider.GetComponentInParent<BottleCapPickup>() != null) return false;
+            if (hit.collider.bounds.size.y < 2.0f) return false;
+
+            // Right after a wall jump: refuse the SAME wall briefly, but allow an opposite one
+            // so wall-to-wall chaining still works.
+            if (_sameWallBlockTimer > 0f && Vector3.Dot(hit.normal, _lastWallNormal) > 0.72f) return false;
+
+            return true;
+        }
+
+        private void StartWallRun(RaycastHit wallHit, int side, Vector3 desiredDir)
+        {
+            Vector3 wallForward = Vector3.Cross(wallHit.normal, Vector3.up).normalized;
+            if (wallForward.sqrMagnitude < 0.01f) return;
+            if (Vector3.Dot(wallForward, desiredDir) < 0f) wallForward = -wallForward;
+
+            // Compute wall side relative to the actual wall-run heading so the lean
+            // always tilts away from the brick regardless of approach angle.
+            Vector3 runRight = Vector3.Cross(Vector3.up, wallForward);
+            side = Vector3.Dot(runRight, -wallHit.normal) >= 0f ? 1 : -1;
+
+            IsWallRunning = true;
+            WallRunSide = side;
+            WallNormal = wallHit.normal;
+            _wallRunDir = wallForward;
+            _wallRunTimer = maxWallRunDuration;
+            WallRunStaminaRatio = 1f;
+            _wallLostGrace = 0f;
+            _wallInputReleaseTimer = 0f;
+            _wallRunFxTimer = 0f;
+            _wallRunAfterimageTimer = 0.10f;
+            _wallRunSpeedLineTimer = 0.12f;
+            CurrentState = PlayerState.WallRun;
+
+            // Fresh run: no corner blend, no pending transition or reward lockout.
+            _wallTargetNormal = wallHit.normal;
+            _wallTargetDir = wallForward;
+            _cornerBlendTimer = 0f;
+            _cornerTransitionCooldown = 0f;
+            _cornerBonusCooldown = 0f;
+            _cornerCameraAssistTimer = 0f;
+            _cornerBlendOuter = false;
+
+            // Smooth buoyant arc preserving upward jump momentum along the alley wall.
+            _velocity.y = Mathf.Max(_velocity.y * 0.45f, 1.85f);
+            _horizontalVelocity = wallForward * wallRunSpeed;
+
+            Animator?.SetLoopAction(side < 0 ? CatAnimationAction.WallRunLeft : CatAnimationAction.WallRunRight);
+            Animator?.SetMoveSpeed(1f);
+            Animator?.SetGrounded(false);
+
+            GameManager.Instance?.cameraController?.SetWallRunRoll(side * wallRunCameraRoll);
+            GameManager.Instance?.cameraController?.SetSpeedFov(wallRunFovBoost);
+
+            SoundManager.Instance?.PlayWallRunStep();
+            VFXHelper.SpawnWallRunSpark(wallHit.point, wallHit.normal);
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, wallForward, new Color(0.42f, 0.95f, 1f), 7);
+
+            if (_wallRunTextCooldown <= 0f)
+            {
+                _wallRunTextCooldown = 0.7f;
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "벽 달리기!", new Color(0.42f, 0.95f, 1f), 1.15f);
+            }
+
+            OnWallRunStart?.Invoke();
+        }
+
+        private void UpdateWallRun()
+        {
+            float dt = Time.deltaTime;
+            Keyboard kb = Keyboard.current;
+
+            // Touching the ground ends the run.
+            if (_cc.isGrounded)
+            {
+                StopWallRun();
+                return;
+            }
+
+            // Shift breaks out into a dodge, nudged away from the wall so we never roll into it.
+            if (kb != null && kb.leftShiftKey.wasPressedThisFrame && CurrentStamina >= dodgeStaminaCost)
+            {
+                Vector3 awayDir = (WallNormal * 1.1f + _wallRunDir * 0.65f).normalized;
+                StopWallRun();
+                StartDodge(awayDir);
+                return;
+            }
+
+            // Space (buffered) → wall jump.
+            if (_jumpBufferTimer > 0f)
+            {
+                ExecuteWallJump();
+                return;
+            }
+
+            // Corner timers: transition lockout, momentum reward lockout, camera assist window.
+            if (_cornerTransitionCooldown > 0f) _cornerTransitionCooldown -= dt;
+            if (_cornerBonusCooldown > 0f) _cornerBonusCooldown -= dt;
+            if (_cornerCameraAssistTimer > 0f) _cornerCameraAssistTimer -= dt;
+
+            // Smoothly slerp the visual/logical frame toward the corner target. The target normal is
+            // already authoritative for the wall hold below, so re-verification never lags a corner.
+            if (_cornerBlendTimer > 0f)
+            {
+                _cornerBlendTimer = Mathf.Max(0f, _cornerBlendTimer - dt);
+                float blend = 1f - Mathf.Exp(-18f * dt);
+                WallNormal = Vector3.Slerp(WallNormal, _wallTargetNormal, blend).normalized;
+                _wallRunDir = Vector3.Slerp(_wallRunDir, _wallTargetDir, blend).normalized;
+
+                if (_cornerBlendTimer <= 0f)
+                {
+                    WallNormal = _wallTargetNormal;
+                    _wallRunDir = _wallTargetDir;
+                    _cornerBlendOuter = false;
+                }
+            }
+            else
+            {
+                _wallTargetNormal = WallNormal;
+                _wallTargetDir = _wallRunDir;
+            }
+
+            // Re-verify the wall so curved walls and corners stay smooth. During a corner blend the
+            // hold ray immediately tests against the NEW wall normal, so the seam is never lost.
+            Vector3 rayOrigin = transform.position + Vector3.up * 0.9f;
+            Vector3 holdNormal = _cornerBlendTimer > 0f ? _wallTargetNormal : WallNormal;
+            float holdDistance = _cornerBlendTimer > 0f ? wallCheckDistance + 0.75f : wallCheckDistance + 0.25f;
+            bool wallHeld = Physics.Raycast(rayOrigin, -holdNormal, out RaycastHit wallHit, holdDistance, ~0, QueryTriggerInteraction.Ignore)
+                && IsRunnableWall(wallHit);
+
+            if (wallHeld)
+            {
+                _wallLostGrace = 0f;
+
+                if (_cornerBlendTimer <= 0f)
+                {
+                    WallNormal = wallHit.normal;
+                    Vector3 wallForward = Vector3.Cross(WallNormal, Vector3.up).normalized;
+                    if (Vector3.Dot(wallForward, _wallRunDir) < 0f) wallForward = -wallForward;
+                    _wallRunDir = wallForward;
+                    _wallTargetNormal = WallNormal;
+                    _wallTargetDir = _wallRunDir;
+                }
+
+                // ---- Inner (concave) corner: a genuinely different wall directly ahead. ----
+                if (_cornerTransitionCooldown <= 0f
+                    && TryDetectInnerCorner(out RaycastHit frontHit, out Vector3 innerForward))
+                {
+                    TransitionWallRunCorner(frontHit, innerForward, isOuterCorner: false);
+                }
+            }
+            else
+            {
+                // ---- Outer (convex) corner: wrap around the edge before losing the wall. ----
+                if (_cornerTransitionCooldown <= 0f
+                    && TryDetectOuterCorner(rayOrigin, out RaycastHit cornerHit, out Vector3 cornerForward))
+                {
+                    TransitionWallRunCorner(cornerHit, cornerForward, isOuterCorner: true);
+                }
+                else
+                {
+                    // A committed corner owns the short blend window: a one-frame seam at the
+                    // edge must never drop the run while the cat is still wrapping onto the face.
+                    if (_cornerBlendTimer > 0f)
+                    {
+                        _wallLostGrace = Mathf.Min(_wallLostGrace + dt, 0.10f);
+                    }
+                    else
+                    {
+                        _wallLostGrace += dt;
+                        if (_wallLostGrace > 0.11f)
+                        {
+                            StopWallRun();
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // Letting go of the movement keys for a beat drops the player off the wall.
+            Vector2 input = ReadMoveInput();
+            if (input.sqrMagnitude < 0.05f)
+            {
+                _wallInputReleaseTimer += dt;
+                if (_wallInputReleaseTimer > 0.16f)
+                {
+                    StopWallRun();
+                    return;
+                }
+            }
+            else
+            {
+                _wallInputReleaseTimer = 0f;
+            }
+
+            // Duration & stamina ratio.
+            _wallRunTimer -= dt;
+            WallRunStaminaRatio = Mathf.Clamp01(_wallRunTimer / Mathf.Max(0.01f, maxWallRunDuration));
+            if (_wallRunTimer <= 0f)
+            {
+                // Time's up: peel off the wall with a small outward push.
+                _lastWallNormal = WallNormal;
+                _sameWallBlockTimer = 0.18f;
+                _wallRunAttachCooldown = 0.15f;
+                Vector3 push = WallNormal * 2.5f + _wallRunDir * (wallRunSpeed * 0.55f);
+                StopWallRun();
+                _horizontalVelocity = new Vector3(push.x, 0f, push.z);
+                return;
+            }
+
+            // Buoyant arc: rise early, sink toward the end. A corner blend keeps the arc buoyant.
+            if (_cornerBlendTimer > 0f)
+            {
+                _velocity.y = Mathf.Lerp(_velocity.y, 0.95f, 1f - Mathf.Exp(-10f * dt));
+                _velocity.y = Mathf.Max(_velocity.y, 0.85f);
+            }
+            else
+            {
+                _velocity.y = Mathf.Lerp(-1.4f, 1.3f, WallRunStaminaRatio);
+            }
+
+            // Smooth camera yaw assist so the player automatically looks into the next alley.
+            ThirdPersonCamera wallCam = GameManager.Instance != null ? GameManager.Instance.cameraController : null;
+            if (wallCam != null)
+            {
+                if (_cornerCameraAssistTimer > 0f)
+                {
+                    // Corner sweep: swing the view smoothly around the 90° bend.
+                    wallCam.AssistYawTowards(_wallRunDir, 5.5f);
+                }
+                else if (wallCam.TimeSinceMouseMove > 1.2f)
+                {
+                    // Straight-wall comfort pass: only after the mouse has been idle for a while,
+                    // so the camera settles behind the run without ever fighting active aiming.
+                    wallCam.AssistYawTowards(_wallRunDir, 1.2f);
+                }
+            }
+
+            // Keep the stored momentum on the current tangent so curved walls release cleanly.
+            _horizontalVelocity = _wallRunDir * wallRunSpeed;
+
+            Vector3 stickNormal = _cornerBlendTimer > 0f ? _wallTargetNormal : WallNormal;
+            Vector3 wallMove = _wallRunDir * wallRunSpeed - stickNormal * 3.0f + Vector3.up * _velocity.y;
+            if (_cornerBlendTimer > 0f && _cornerBlendOuter)
+            {
+                // Gentle wrap pull toward the new face so the cat hugs around a convex corner.
+                Vector3 wrapPull = _wallTargetDir * 2.2f - _wallTargetNormal * 2.6f;
+                wrapPull.y = 0f;
+                wallMove += wrapPull;
+            }
+            _cc.Move(wallMove * dt);
+
+            Quaternion targetRot = Quaternion.LookRotation(_wallRunDir);
+            float rotSpeed = _cornerBlendTimer > 0f ? 16f : turnSmoothSpeed;
+            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotSpeed * dt);
+
+            Animator?.SetMoveSpeed(1f);
+            Animator?.SetGrounded(false);
+
+            // Paw sparks + SFX every 0.16s, afterimages every 0.26s, speed lines every 0.30s.
+            _wallRunFxTimer -= dt;
+            if (_wallRunFxTimer <= 0f)
+            {
+                _wallRunFxTimer = 0.16f;
+                Vector3 sparkPos = transform.position + Vector3.up * 0.55f - WallNormal * 0.18f;
+                VFXHelper.SpawnWallRunSpark(sparkPos, WallNormal);
+                SoundManager.Instance?.PlayWallRunStep();
+            }
+
+            _wallRunAfterimageTimer -= dt;
+            if (_wallRunAfterimageTimer <= 0f)
+            {
+                _wallRunAfterimageTimer = 0.26f;
+                VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.55f));
+            }
+
+            _wallRunSpeedLineTimer -= dt;
+            if (_wallRunSpeedLineTimer <= 0f)
+            {
+                _wallRunSpeedLineTimer = 0.30f;
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, _wallRunDir, new Color(0.42f, 0.95f, 1f), 4);
+            }
+        }
+
+        /// <summary>
+        /// Probes ahead along the current run direction for a perpendicular/angled runnable wall.
+        /// Returns a tangent on the new wall that turns AWAY from the old wall (into the open alley).
+        /// </summary>
+        private bool TryDetectInnerCorner(out RaycastHit cornerHit, out Vector3 newForward)
+        {
+            cornerHit = default;
+            newForward = Vector3.zero;
+
+            Vector3 origin = transform.position + Vector3.up * 0.9f;
+            bool found = Physics.Raycast(origin, _wallRunDir, out cornerHit, 1.05f, ~0, QueryTriggerInteraction.Ignore)
+                && IsRunnableWall(cornerHit)
+                && Vector3.Dot(cornerHit.normal, WallNormal) < 0.65f;
+
+            if (!found)
+            {
+                Vector3 diagonal = (_wallRunDir - WallNormal * 0.35f).normalized;
+                found = Physics.Raycast(origin, diagonal, out cornerHit, 1.05f, ~0, QueryTriggerInteraction.Ignore)
+                    && IsRunnableWall(cornerHit)
+                    && Vector3.Dot(cornerHit.normal, WallNormal) < 0.65f;
+            }
+
+            if (!found) return false;
+
+            newForward = Vector3.Cross(cornerHit.normal, Vector3.up).normalized;
+            if (newForward.sqrMagnitude < 0.01f) return false;
+            // Must turn away from the old wall, into the open alley.
+            if (Vector3.Dot(newForward, WallNormal) < 0f) newForward = -newForward;
+            // Never hand back a tangent that reverses the run: concave corners are left/right turns.
+            if (Vector3.Dot(newForward, _wallRunDir) < -0.15f) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Probes just past the current wall edge for the face that wraps around an outer corner.
+        /// Accepts only faces angled away from the old wall that point generally forward.
+        /// </summary>
+        private bool TryDetectOuterCorner(Vector3 rayOrigin, out RaycastHit cornerHit, out Vector3 newForward)
+        {
+            cornerHit = default;
+            newForward = Vector3.zero;
+
+            Vector3 probe1Origin = rayOrigin + _wallRunDir * 0.42f - WallNormal * 0.72f;
+            Vector3 probe2Origin = rayOrigin + _wallRunDir * 0.48f - WallNormal * 1.25f;
+            Vector3 diagonalDir = (-WallNormal * 0.75f - _wallRunDir * 0.66f).normalized;
+            Vector3 diagOrigin = rayOrigin + _wallRunDir * 0.30f;
+
+            bool found = ProbeOuterFace(probe1Origin, -_wallRunDir, 1.35f, ref cornerHit)
+                || ProbeOuterFace(probe2Origin, -_wallRunDir, 1.55f, ref cornerHit)
+                || ProbeOuterFace(diagOrigin, diagonalDir, 1.45f, ref cornerHit);
+            if (!found) return false;
+
+            newForward = Vector3.Cross(cornerHit.normal, Vector3.up).normalized;
+            if (newForward.sqrMagnitude < 0.01f) return false;
+            // Orient toward the old wall side so the cat wraps cleanly around the edge.
+            if (Vector3.Dot(newForward, -WallNormal) < 0f) newForward = -newForward;
+            if (Vector3.Dot(newForward, _wallRunDir) < -0.15f) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Fires one wrap probe, skipping degenerate hits that start inside geometry.
+        /// True when a runnable hit was stored in <paramref name="hit"/>.
+        /// </summary>
+        private bool ProbeOuterFace(Vector3 origin, Vector3 dir, float distance, ref RaycastHit hit)
+        {
+            // Never fire from inside a wall: the origin offset can land in the adjacent brick.
+            if (!IsProbeOriginClear(origin)) return false;
+            if (!Physics.Raycast(origin, dir, out RaycastHit probeHit, distance, ~0, QueryTriggerInteraction.Ignore))
+                return false;
+            if (probeHit.distance < 0.02f) return false;
+            if (!IsRunnableWall(probeHit)) return false;
+            if (Vector3.Dot(probeHit.normal, WallNormal) >= 0.65f) return false;
+            if (Vector3.Dot(probeHit.normal, _wallRunDir) <= 0.25f) return false;
+            hit = probeHit;
+            return true;
+        }
+
+        /// <summary>
+        /// True when no foreign geometry occupies the probe origin. The player's own colliders are
+        /// ignored: the diagonal probe origin sits inside the CharacterController capsule.
+        /// </summary>
+        private bool IsProbeOriginClear(Vector3 origin)
+        {
+            Collider[] overlaps = Physics.OverlapSphere(origin, 0.08f, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < overlaps.Length; i++)
+            {
+                Collider other = overlaps[i];
+                if (other == null) continue;
+                if (other.transform.IsChildOf(transform)) continue;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Chains a wall run around a 90° corner without snapping: adopts the new wall normal for the
+        /// hold, blends heading/rotation over ~0.14s, re-derives the lean side, and rewards momentum.
+        /// </summary>
+        private void TransitionWallRunCorner(RaycastHit newHit, Vector3 newForward, bool isOuterCorner)
+        {
+            if (newForward.sqrMagnitude < 0.01f) return;
+
+            _wallTargetNormal = newHit.normal;
+            _wallTargetDir = newForward.normalized;
+            _cornerBlendTimer = CornerBlendDuration;
+            _cornerTransitionCooldown = 0.22f;
+            _cornerCameraAssistTimer = 0.42f;
+            _cornerBlendOuter = isOuterCorner;
+            _wallLostGrace = 0f;
+
+            // Re-derive the lean side from the new heading/normal so the cat never leans the wrong way.
+            Vector3 runRight = Vector3.Cross(Vector3.up, _wallTargetDir);
+            int newSide = Vector3.Dot(runRight, -newHit.normal) >= 0f ? 1 : -1;
+            if (newSide != WallRunSide)
+            {
+                WallRunSide = newSide;
+                Animator?.SetLoopAction(newSide < 0 ? CatAnimationAction.WallRunLeft : CatAnimationAction.WallRunRight);
+                GameManager.Instance?.cameraController?.SetWallRunRoll(newSide * wallRunCameraRoll);
+            }
+
+            // Parkour momentum reward: chained corners extend the run, rate-limited so it can't be abused.
+            bool rewarded = _cornerBonusCooldown <= 0f;
+            if (rewarded)
+            {
+                _cornerBonusCooldown = 0.55f;
+                _wallRunTimer = Mathf.Min(maxWallRunDuration, _wallRunTimer + 0.55f);
+            }
+
+            _velocity.y = Mathf.Max(_velocity.y, 0.85f);
+
+            SoundManager.Instance?.PlayWallRunStep();
+            VFXHelper.SpawnWallRunSpark(newHit.point, newHit.normal);
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, newForward, new Color(0.42f, 0.95f, 1f), 6);
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.65f));
+            GameManager.Instance?.cameraController?.PulseFov(3.5f, 0.18f);
+
+            if (rewarded && _wallRunTextCooldown <= 0f)
+            {
+                _wallRunTextCooldown = 0.7f;
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "코너링!", new Color(0.42f, 0.95f, 1f), 1.05f);
+            }
+        }
+
+        private void ExecuteWallJump()
+        {
+            _jumpBufferTimer = 0f;
+
+            _lastWallNormal = WallNormal;
+            _sameWallBlockTimer = 0.34f;
+            _wallRunAttachCooldown = 0.10f;
+
+            Vector3 launch = WallNormal * wallJumpAwaySpeed + _wallRunDir * wallJumpForwardSpeed;
+            Vector3 contactPos = transform.position + Vector3.up * 0.9f - WallNormal * (wallCheckDistance * 0.55f);
+
+            StopWallRun(true);
+
+            _velocity.y = wallJumpUpForce;
+            _horizontalVelocity = new Vector3(launch.x, 0f, launch.z);
+            LaunchForwardImpulse(launch * 0.55f, 0.20f);
+            FaceDirectionImmediate(launch);
+            CurrentState = PlayerState.Jump;
+            _coyoteTimer = 0f;
+
+            RestoreStamina(10f);
+            Animator?.PlayAction(CatAnimationAction.WallJump, 0.42f);
+            SoundManager.Instance?.PlayWallJump();
+
+            VFXHelper.SpawnWallJumpBurst(contactPos, _lastWallNormal, new Color(0.38f, 0.96f, 1f));
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.72f));
+
+            GameManager.Instance?.cameraController?.PulseFov(7f, 0.24f);
+            GameManager.Instance?.cameraController?.Shake(0.10f, 0.08f);
+
+            OnWallJump?.Invoke();
+        }
+
+        /// <summary>Cleanly exits wall-run state and neutralizes wall-run camera/FOV offsets.</summary>
+        public void StopWallRun(bool clearLoopAnim = true)
+        {
+            IsWallRunning = false;
+            WallRunSide = 0;
+            WallRunStaminaRatio = 0f;
+
+            // Corner chaining state must not leak into the next run.
+            _cornerBlendTimer = 0f;
+            _cornerTransitionCooldown = 0f;
+            _cornerBonusCooldown = 0f;
+            _cornerCameraAssistTimer = 0f;
+            _cornerBlendOuter = false;
+            _wallTargetNormal = WallNormal;
+            _wallTargetDir = _wallRunDir;
+
+            GameManager.Instance?.cameraController?.SetWallRunRoll(0f);
+            GameManager.Instance?.cameraController?.SetSpeedFov(0f);
+
+            if (clearLoopAnim) Animator?.ClearLoopAction();
+
+            if (CurrentState == PlayerState.WallRun)
+            {
+                CurrentState = (_cc != null && _cc.isGrounded) ? PlayerState.Idle : PlayerState.Jump;
+            }
+        }
+
+        private void StartDodge(Vector3? overrideDir = null)
+        {
+            _dodgeBufferTimer = 0f;
+            if (IsWallRunning) StopWallRun();
+
             CurrentStamina = Mathf.Max(0f, CurrentStamina - dodgeStaminaCost);
             _staminaDelayTimer = staminaRegenDelay;
 
-            Vector2 input = ReadMoveInput();
-            _dodgeDir = GetCameraRelativeDirection(input);
-            if (_dodgeDir.sqrMagnitude < 0.01f) _dodgeDir = transform.forward;
+            if (overrideDir.HasValue && overrideDir.Value.sqrMagnitude > 0.01f)
+            {
+                _dodgeDir = overrideDir.Value.normalized;
+            }
+            else
+            {
+                Vector2 input = ReadMoveInput();
+                _dodgeDir = GetCameraRelativeDirection(input);
+                if (_dodgeDir.sqrMagnitude < 0.01f) _dodgeDir = transform.forward;
+            }
 
+            _horizontalVelocity = Vector3.zero;
             transform.rotation = Quaternion.LookRotation(_dodgeDir);
             _dodgeTimer = dodgeDuration;
             _invulnTimer = Mathf.Max(_invulnTimer, dodgeInvulnDuration);
@@ -258,6 +1012,7 @@ namespace Nyangrak
             SoundManager.Instance?.PlayDodge();
             VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.2f);
             VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.4f, 0.9f, 1f, 0.7f));
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, _dodgeDir, new Color(0.42f, 0.95f, 1f));
             GameManager.Instance?.cameraController?.PulseFov(8f, 0.26f);
         }
 
@@ -315,6 +1070,11 @@ namespace Nyangrak
             if (_cc.isGrounded && _velocity.y < 0f) _velocity.y = -2f;
             _velocity.y += gravity * Time.deltaTime;
             _cc.Move(Vector3.up * (_velocity.y * Time.deltaTime));
+
+            if (_cc.isGrounded)
+            {
+                _horizontalVelocity = Vector3.MoveTowards(_horizontalVelocity, Vector3.zero, groundDeceleration * Time.deltaTime);
+            }
         }
 
         public void FaceCameraForward()
@@ -331,6 +1091,7 @@ namespace Nyangrak
         public void ApplyActionLock(PlayerState state, float duration, bool allowSlowMove = false)
         {
             if (!IsAlive) return;
+            if (IsWallRunning) StopWallRun();
             CurrentState = state;
             _actionLockTimer = Mathf.Max(_actionLockTimer, duration);
             _allowSlowMoveDuringLock = allowSlowMove;
@@ -396,6 +1157,8 @@ namespace Nyangrak
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
             _invulnTimer = 0.25f;
 
+            if (IsWallRunning) StopWallRun();
+
             Animator?.FlashHit();
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint == default ? transform.position + Vector3.up : hitPoint, new Color(1f, 0.3f, 0.2f), 10);
@@ -412,6 +1175,7 @@ namespace Nyangrak
 
             if (CurrentHP <= 0f)
             {
+                _horizontalVelocity = Vector3.zero;
                 CurrentState = PlayerState.Dead;
                 Animator?.SetLoopAction(CatAnimationAction.Dead);
                 GameManager.Instance?.NotifyPlayerDead();

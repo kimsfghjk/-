@@ -5,10 +5,9 @@ using UnityEngine.UI;
 namespace Nyangrak
 {
     /// <summary>
-    /// 인게임 HUD.
-    /// 좌측 상단: HP / 스태미나 / 병뚜껑
-    /// 우측 하단: Q·E·R 쿨타임, F 게이지, 참치캔
-    /// 상단 중앙: 보스 HP 바 / 알림 배너, 하단 중앙: 상호작용 안내
+    /// Neo-Seoul Street-Comic HUD (Hi-Fi Rush / ZZZ / Street Fighter 6 / Persona 5 inspired).
+    /// Legacy flat panels are hidden once and replaced with runtime-built skewed comic widgets,
+    /// while every existing GameManager event and serialized Inspector binding keeps working.
     /// </summary>
     public class HUDController : MonoBehaviour
     {
@@ -62,7 +61,15 @@ namespace Nyangrak
         private PlayerController _player;
         private PlayerCombat _combat;
 
-        // 표시용 보간 값
+        // ── Build guard ──
+        private bool _hudBuilt;
+        private static readonly string[] LegacyPanelNames =
+        {
+            "StatusPanel", "SkillBar", "BossHPBar", "BannerPanel",
+            "InteractPrompt", "ComboPanel", "KungFuSkillBar", "WallRunIndicator"
+        };
+
+        // ── Display interpolation ──
         private float _displayHP;
         private float _displayHPmax = 100f;
         private float _displayStamina;
@@ -72,9 +79,72 @@ namespace Nyangrak
         private float _targetBossHP;
         private float _targetBossHPmax = 1f;
 
+        // ── SF6 / ZZZ delayed damage trails ──
+        private Image _hpTrailFill;
+        private float _hpTrailRatio = 1f;
+        private float _hpTrailHold;
+        private Image _staminaTrailFill;
+        private float _staminaTrailRatio = 1f;
+        private float _staminaTrailHold;
+        private Image _bossHpTrailFill;
+        private float _bossHpTrailRatio = 1f;
+        private float _bossHpTrailHold;
+
+        // ── Hero plate feedback ──
+        private RectTransform _heroPortraitRoot;
+        private Image _heroPortraitImage;
+        private Vector2 _heroPortraitBasePos;
+        private float _heroPortraitShakeTime = 1f;
+        private float _heroPortraitTintTime = 1f;
+        private RectTransform _capsRoot;
+        private float _capsPopTime = 1f;
+        private int _lastCaps = -1;
+
+        // ── Boss plate phase dressing ──
+        private Image _bossHazardStripe;
+        private Image _bossPhaseBadgeFill;
+        private Image _bossPhaseNotch;
+        private RectTransform _bossPortraitRoot;
+        private RectTransform _bossPhaseBadgeRoot;
+        private bool _bossPhase2;
+
+        // ── Action skill cards ──
+        private SkillCard _qCard;
+        private SkillCard _eCard;
+        private SkillCard _rCard;
+        private SkillCard _fCard;
+        private SkillCard _tunaCard;
+        private SkillCard[] _kungFuCards;
+        private bool _fWasReady;
+
+        // ── Combo panel ──
+        private CanvasGroup _comboGroup;
+        private Text _comboCountText;
+        private RectTransform _comboCountRect;
+        private Text _comboRankText;
+        private Image _comboRankBg;
+        private Image _comboTimerFill;
+        private int _lastComboCount = -1;
+        private bool _lastHasCounterBuff;
+        private float _comboPunchTime = 1f;
+
+        // ── Wall-run strip ──
+        private CanvasGroup _wallRunGroup;
+        private Image _wallRunFill;
+        private float _wallRunAlpha;
+
+        // ── Interact sticker ──
+        private RectTransform _interactRootRect;
+        private Vector2 _interactBasePos;
+
+        // ── Flash / low HP ──
+        private Image _screenFlash;
+        private Image _lowHpPulse;
+        private Coroutine _flashRoutine;
         private Coroutine _bannerRoutine;
-        private Color _hpBaseColor = new Color(0.9f, 0.22f, 0.22f, 1f);
-        private Color _fGaugeBaseColor = new Color(1f, 0.65f, 0.15f, 1f);
+
+        // ── Colors / tuning ──
+        private Color _fGaugeBaseColor = new Color(1f, 0.43f, 0.10f, 0.42f);
         private Vector3 _fGlowBaseScale = Vector3.one;
 
         private bool _subscribed;
@@ -83,52 +153,98 @@ namespace Nyangrak
         private ToggleTarget _bannerTarget;
         private ToggleTarget _interactTarget;
 
-        // ── 전투 피드백 (런타임 자동 생성) ──
-        private CanvasGroup _comboGroup;
-        private Text _comboCountText;
-        private Text _comboRankText;
-        private RectTransform _comboRankRect;
-        private Image _comboTimerFill;
-
-        private Image _screenFlash;
-        private Coroutine _flashRoutine;
-
-        private bool _combatFeedbackBuilt;
-        private int _lastComboCount = -1;
-        private bool _lastHasCounterBuff;
-        private float _comboPunchTime = 1f;
-
         private bool _playerEventsSubscribed;
         private PlayerController _playerEventsTarget;
 
-        private static Sprite _runtimeWhiteSprite;
-
         private const float ComboPunchDuration = 0.26f;
+        private const float ReadyPopDuration = 0.34f;
+        private const float PortraitFxDuration = 0.34f;
+        private const float CapsPopDuration = 0.40f;
+        private const float LowHpThreshold = 0.28f;
         private const int KungFuSlotCount = 4;
 
-        // ── 냥권 쿵푸 무술 스킬 바 (좌하단, 런타임 자동 생성) ──
-        private KungFuSkillSlot[] _kungFuSlots;
-
-        private sealed class KungFuSkillSlot
+        /// <summary>One street-comic action card. Shared by the Kung Fu deck and the core skill deck.</summary>
+        private sealed class SkillCard
         {
             public RectTransform Rect;
-            public Image Background;
+            public Image Border;
             public Image AccentStrip;
+            public Image Icon;
             public Image CooldownOverlay;
-            public Text KeyText;
-            public Text NameText;
             public Text TimerText;
+            public Text Label;
             public Color Accent;
-            public Color BaseBackground;
-            public float Glow;
+            public Color BaseBorder;
+            public float PopTime = 1f;
+            public bool WasOnCooldown;
         }
 
         private void Awake()
         {
             ApplyFonts();
-            ConfigureFillImages();
+            EnsureNeoSeoulHUD();
             CacheTargets();
-            EnsureCombatFeedbackUI();
+            ConfigureFillImages();
+        }
+
+        // ──────────────────────────────────────────────
+        // Neo-Seoul HUD construction (runs once)
+        // ──────────────────────────────────────────────
+
+        private void EnsureNeoSeoulHUD()
+        {
+            if (_hudBuilt) return;
+            if (hudRoot == null) return;
+            if (!(hudRoot.transform is RectTransform)) return;
+
+            // Legacy flat panels get disabled so the old AI-slop boxes never show again.
+            HideLegacyPanels(hudRoot.transform);
+
+            // Soft crimson vignette sits behind every panel.
+            BuildLowHpPulse(hudRoot.transform);
+
+            // Any ScreenFlashOverlay must stay the final sibling of the Canvas.
+            HideLegacyScreenFlash(hudRoot.transform);
+
+            BuildHeroPlate(hudRoot.transform);
+            BuildBossPlate(hudRoot.transform);
+            BuildComboPanel(hudRoot.transform);
+            BuildKungFuDeck(hudRoot.transform);
+            BuildCoreSkillDeck(hudRoot.transform);
+            BuildWallRunStrip(hudRoot.transform);
+            BuildInteractSticker(hudRoot.transform);
+            BuildBannerRibbon(hudRoot.transform);
+            BuildScreenFlash(hudRoot.transform);
+
+            _hudBuilt = true;
+        }
+
+        private void HideLegacyPanels(Transform root)
+        {
+            for (int i = 0; i < LegacyPanelNames.Length; i++)
+            {
+                Transform legacy = root.Find(LegacyPanelNames[i]);
+                if (legacy != null && legacy.gameObject.activeSelf)
+                {
+                    legacy.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes any stale flash overlay from earlier HUD builds. It is rebuilt on the
+        /// Canvas and forced to the last sibling so damage flashes always paint on top.
+        /// </summary>
+        private void HideLegacyScreenFlash(Transform hudTransform)
+        {
+            Transform parent = hudTransform.parent != null ? hudTransform.parent : hudTransform;
+            for (int i = parent.childCount - 1; i >= 0; i--)
+            {
+                Transform child = parent.GetChild(i);
+                if (child.name != "ScreenFlashOverlay") continue;
+
+                Destroy(child.gameObject);
+            }
         }
 
         /// <summary>
@@ -214,17 +330,19 @@ namespace Nyangrak
                 _flashRoutine = null;
             }
             if (_screenFlash != null) SetAlpha(_screenFlash, 0f);
+            if (_lowHpPulse != null) SetAlpha(_lowHpPulse, 0f);
         }
 
         private void Start()
         {
             // GameManager가 늦게 생성되는 경우를 대비해 한 번 더 시도한다.
             if (_gm == null) Subscribe();
-            EnsureCombatFeedbackUI();
+            EnsureNeoSeoulHUD();
             RefreshAllImmediate();
-            _bossBarTarget.Set(false);
-            _interactTarget.Set(false);
-            _bannerTarget.Set(false);
+            if (_bossBarTarget != null) _bossBarTarget.Set(false);
+            if (_interactTarget != null) _interactTarget.Set(false);
+            if (_bannerTarget != null) _bannerTarget.Set(false);
+            if (_screenFlash != null) _screenFlash.transform.SetAsLastSibling();
         }
 
         private void OnDestroy()
@@ -309,10 +427,11 @@ namespace Nyangrak
             if (fReadyGlow != null)
             {
                 _fGlowBaseScale = fReadyGlow.rectTransform.localScale;
-                _fGaugeBaseColor = fGaugeFill != null ? fGaugeFill.color : _fGaugeBaseColor;
-                // GameObject를 끄면 같은 오브젝트에 붙은 이 스크립트까지 멈출 수 있으므로
-                // 알파 0으로만 숨긴다.
                 SetAlpha(fReadyGlow, 0f);
+            }
+            if (fGaugeFill != null)
+            {
+                _fGaugeBaseColor = fGaugeFill.color;
             }
         }
 
@@ -320,7 +439,7 @@ namespace Nyangrak
         {
             if (image == null) return;
 
-            // 디자이너가 이미 Filled(예: Radial)로 세팅했다면 그 설정을 존중하고,
+            // 디자이너가 이미 Filled(예: Radial / Vertical)로 세팅했다면 그 설정을 존중하고,
             // Simple 상태일 때만 기본 가로 채움으로 바꾼다.
             if (image.type != Image.Type.Filled)
             {
@@ -328,8 +447,6 @@ namespace Nyangrak
                 image.fillMethod = Image.FillMethod.Horizontal;
                 image.fillOrigin = (int)Image.OriginHorizontal.Left;
             }
-
-            if (image.fillAmount <= 0f) image.fillAmount = 1f;
         }
 
         private void RefreshAllImmediate()
@@ -338,7 +455,6 @@ namespace Nyangrak
             _player = _gm != null ? _gm.player : null;
             _combat = _gm != null ? _gm.playerCombat : null;
 
-            EnsureCombatFeedbackUI();
             SyncPlayerEvents();
 
             if (_player != null)
@@ -349,10 +465,19 @@ namespace Nyangrak
                 _displayStamina = _player.CurrentStamina;
             }
 
+            _hpTrailRatio = _displayHPmax > 0.001f ? Mathf.Clamp01(_displayHP / _displayHPmax) : 1f;
+            _staminaTrailRatio = _displayStaminaMax > 0.001f ? Mathf.Clamp01(_displayStamina / _displayStaminaMax) : 1f;
+            _hpTrailHold = 0f;
+            _staminaTrailHold = 0f;
+
             UpdateResources();
+            UpdateVitals(0f);
+            UpdateHeroPortrait(0f);
+            UpdateCapsBadge(0f);
             UpdateSkillVisuals(0f, true);
+            UpdateKungFuDeck(0f, true);
+            UpdateReadyGlow(0f);
             UpdateComboFeedback(0f, true);
-            UpdateKungFuSkillBar(0f, true);
         }
 
         // ──────────────────────────────────────────────
@@ -376,13 +501,21 @@ namespace Nyangrak
             float dt = Time.unscaledDeltaTime;
 
             UpdateVitals(dt);
+            UpdateHeroPortrait(dt);
+            UpdateCapsBadge(dt);
             UpdateSkillVisuals(dt, false);
-            UpdateKungFuSkillBar(dt, false);
+            UpdateKungFuDeck(dt, false);
+            UpdateWallRunIndicator(dt);
             UpdateReadyGlow(dt);
             UpdateBossBar(dt);
             UpdateComboFeedback(dt, false);
+            UpdateInteractBob(dt);
             UpdateHudVisibility();
         }
+
+        // ──────────────────────────────────────────────
+        // Vitals + delayed damage trails
+        // ──────────────────────────────────────────────
 
         private void UpdateVitals(float dt)
         {
@@ -391,21 +524,53 @@ namespace Nyangrak
             _displayHPmax = Mathf.Max(1f, _player.MaxHP);
             _displayStaminaMax = Mathf.Max(1f, _player.MaxStamina);
 
-            _displayHP = Mathf.Lerp(_displayHP, _player.CurrentHP, 1f - Mathf.Exp(-barSmoothSpeed * dt));
-            _displayStamina = Mathf.Lerp(_displayStamina, _player.CurrentStamina, 1f - Mathf.Exp(-barSmoothSpeed * dt));
+            float speed = Mathf.Max(0.01f, barSmoothSpeed);
+            float smooth = 1f - Mathf.Exp(-speed * dt);
+
+            _displayHP = Mathf.Lerp(_displayHP, _player.CurrentHP, smooth);
+            _displayStamina = Mathf.Lerp(_displayStamina, _player.CurrentStamina, smooth);
 
             float hpRatio = Mathf.Clamp01(_displayHP / _displayHPmax);
             float staminaRatio = Mathf.Clamp01(_displayStamina / _displayStaminaMax);
 
+            UpdateTrail(ref _hpTrailRatio, ref _hpTrailHold, hpRatio, 0.45f, 5.5f, dt);
+            UpdateTrail(ref _staminaTrailRatio, ref _staminaTrailHold, staminaRatio, 0.22f, 8f, dt);
+
+            bool lowHp = _player.IsAlive && hpRatio < LowHpThreshold;
+
             if (hpFill != null)
             {
                 hpFill.fillAmount = hpRatio;
-                hpFill.color = Color.Lerp(new Color(0.85f, 0.15f, 0.15f), _hpBaseColor, hpRatio);
+
+                Color hpColor = NyangrakUIKit.AlleyCrimson;
+
+                // Low HP: heartbeat warning pulse on the main crimson fill.
+                if (lowHp)
+                {
+                    float heartbeat = (Mathf.Sin(Time.unscaledTime * 9.5f) + 1f) * 0.5f;
+                    Color warning = Color.Lerp(
+                        new Color(1f, 0.16f, 0.14f, 1f),
+                        new Color(1f, 0.82f, 0.74f, 1f),
+                        heartbeat);
+                    hpColor = Color.Lerp(hpColor, warning, 0.55f + heartbeat * 0.35f);
+                }
+
+                hpFill.color = hpColor;
+            }
+
+            if (_hpTrailFill != null)
+            {
+                _hpTrailFill.fillAmount = _hpTrailRatio;
             }
 
             if (staminaFill != null)
             {
                 staminaFill.fillAmount = staminaRatio;
+            }
+
+            if (_staminaTrailFill != null)
+            {
+                _staminaTrailFill.fillAmount = _staminaTrailRatio;
             }
 
             if (hpText != null)
@@ -415,17 +580,866 @@ namespace Nyangrak
 
             if (staminaText != null)
             {
-                staminaText.text = $"스태미나 {Mathf.CeilToInt(Mathf.Max(0f, _displayStamina))} / {Mathf.CeilToInt(_displayStaminaMax)}";
+                staminaText.text = $"SP {Mathf.CeilToInt(Mathf.Max(0f, _displayStamina))}";
+            }
+
+            if (_lowHpPulse != null)
+            {
+                float targetAlpha = 0f;
+                if (lowHp)
+                {
+                    float pulse = (Mathf.Sin(Time.unscaledTime * 4.6f) + 1f) * 0.5f;
+                    targetAlpha = Mathf.Lerp(0.045f, 0.115f, pulse);
+                }
+
+                Color c = _lowHpPulse.color;
+                c.a = Mathf.MoveTowards(c.a, targetAlpha, dt * 0.35f);
+                _lowHpPulse.color = c;
             }
         }
+
+        private static void UpdateTrail(ref float trail, ref float hold, float target, float delay, float speed, float dt)
+        {
+            if (target >= trail)
+            {
+                trail = target;
+                hold = 0f;
+                return;
+            }
+
+            hold += dt;
+            if (hold < delay) return;
+
+            float step = Mathf.Max(0.15f, (trail - target) * speed) * dt;
+            trail = Mathf.Max(target, trail - step);
+        }
+
+        private void UpdateHeroPortrait(float dt)
+        {
+            if (_heroPortraitRoot == null) return;
+
+            if (_heroPortraitShakeTime < PortraitFxDuration)
+            {
+                _heroPortraitShakeTime += dt;
+                float t = Mathf.Clamp01(_heroPortraitShakeTime / PortraitFxDuration);
+                float amp = 7f * Mathf.Exp(-6f * t);
+                float time = _heroPortraitShakeTime;
+
+                _heroPortraitRoot.anchoredPosition = _heroPortraitBasePos
+                    + new Vector2(Mathf.Sin(time * 92f) * amp, Mathf.Cos(time * 74f) * amp * 0.55f);
+
+                float tilt = -2.5f + Mathf.Sin(time * 70f) * amp * 0.35f;
+                _heroPortraitRoot.localRotation = Quaternion.Euler(0f, 0f, tilt);
+            }
+            else
+            {
+                _heroPortraitRoot.anchoredPosition = _heroPortraitBasePos;
+                _heroPortraitRoot.localRotation = Quaternion.Euler(0f, 0f, -2.5f);
+            }
+
+            if (_heroPortraitImage == null) return;
+
+            if (_heroPortraitTintTime < PortraitFxDuration)
+            {
+                _heroPortraitTintTime += dt;
+                float t = Mathf.Clamp01(_heroPortraitTintTime / PortraitFxDuration);
+                _heroPortraitImage.color = Color.Lerp(new Color(1f, 0.42f, 0.40f, 1f), Color.white, t);
+            }
+            else
+            {
+                _heroPortraitImage.color = Color.white;
+            }
+        }
+
+        private void UpdateCapsBadge(float dt)
+        {
+            if (_capsRoot == null) return;
+
+            if (_capsPopTime < CapsPopDuration)
+            {
+                _capsPopTime = Mathf.Min(CapsPopDuration, _capsPopTime + Mathf.Max(dt, 0.0001f));
+                float t = Mathf.Clamp01(_capsPopTime / CapsPopDuration);
+
+                // 1.22 → 1.0 elastic return.
+                float pop = 1f + 0.22f * Mathf.Exp(-7.5f * t) * Mathf.Cos(t * Mathf.PI * 2.2f);
+                _capsRoot.localScale = new Vector3(pop, pop, 1f);
+            }
+            else
+            {
+                _capsRoot.localScale = Vector3.one;
+            }
+        }
+
+        // ──────────────────────────────────────────────
+        // 1. Top-left Nabi hero plate
+        // ──────────────────────────────────────────────
+
+        private void BuildHeroPlate(Transform parent)
+        {
+            RectTransform plate = MakeRect(parent, "NeoHeroPlate",
+                new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(24f, -20f), new Vector2(472f, 136f));
+
+            RectTransform baseBox = NyangrakUIKit.CreateComicBox(
+                plate, "PlateBase", new Vector2(472f, 136f),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                0f, 3f, new Vector2(4f, -4f), true,
+                out _, out _);
+            NyangrakUIKit.StretchFull(baseBox);
+
+            // Comic portrait badge, tilted like a sticker slapped on the plate.
+            Image portrait;
+            RectTransform portraitRoot = NyangrakUIKit.CreatePortraitFrame(
+                plate, "NabiPortrait", 104f, "portrait_nabi", NyangrakUIKit.StreetOrange, out portrait);
+            portraitRoot.anchorMin = new Vector2(0f, 1f);
+            portraitRoot.anchorMax = new Vector2(0f, 1f);
+            portraitRoot.pivot = new Vector2(0f, 1f);
+            portraitRoot.anchoredPosition = new Vector2(4f, -12f);
+            portraitRoot.localRotation = Quaternion.Euler(0f, 0f, -2.5f);
+
+            _heroPortraitRoot = portraitRoot;
+            _heroPortraitBasePos = portraitRoot.anchoredPosition;
+            _heroPortraitImage = portrait;
+
+            RectTransform header = MakeRect(plate, "HeroTag",
+                new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(114f, -8f), new Vector2(346f, 36f));
+
+            RectTransform headerDash = MakeRect(header, "SlantDash",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(3f, 0f), new Vector2(5f, 26f));
+            headerDash.pivot = new Vector2(0.5f, 0.5f);
+            Image dashImg = NyangrakUIKit.AddSolidImage(headerDash, NyangrakUIKit.StreetOrange);
+            NyangrakUIKit.ApplySkew(dashImg, -0.35f);
+
+            Text nameText = NyangrakUIKit.CreateComicText(
+                header, "HeroName", "나비", 21, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
+            nameText.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+            nameText.rectTransform.anchorMax = new Vector2(0f, 0.5f);
+            nameText.rectTransform.pivot = new Vector2(0f, 0.5f);
+            nameText.rectTransform.anchoredPosition = new Vector2(12f, 0f);
+            nameText.rectTransform.sizeDelta = new Vector2(70f, 30f);
+
+            RectTransform subTag = MakeRect(header, "SubTag",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(66f, 0f), new Vector2(126f, 16f));
+            subTag.pivot = new Vector2(0f, 0.5f);
+            Image subImg = NyangrakUIKit.AddSolidImage(subTag, NyangrakUIKit.StreetOrange);
+            NyangrakUIKit.ApplySkew(subImg, -0.28f);
+
+            Text subText = NyangrakUIKit.CreateComicText(
+                subTag, "SubLabel", "ALLEY CHALLENGER", 10, FontStyle.Bold,
+                NyangrakUIKit.InkBlack, TextAnchor.MiddleCenter, false, false);
+            TextSkew(subText, -0.28f);
+            NyangrakUIKit.StretchFull(subText.rectTransform, 2f, 0f, 2f, 0f);
+
+            // HP gauge with delayed SF6-style damage trail.
+            RectTransform hpGauge = NyangrakUIKit.CreateSkewedGauge(
+                plate, "HeroHPGauge", new Vector2(344f, 30f),
+                NyangrakUIKit.AlleyCrimson,
+                new Color(1f, 0.92f, 0.70f, 1f),
+                -0.18f, out hpFill, out _hpTrailFill);
+            PlaceComic(hpGauge, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(114f, -48f));
+
+            hpText = CreateGaugeLabel(hpGauge, "HPText", "HP 100 / 100", 13, TextAnchor.MiddleRight, 12f);
+
+            // Stamina gauge with a subtle white catch-up trail.
+            RectTransform spGauge = NyangrakUIKit.CreateSkewedGauge(
+                plate, "HeroSPGauge", new Vector2(298f, 22f),
+                NyangrakUIKit.NeonCyan,
+                new Color(1f, 1f, 1f, 0.55f),
+                -0.18f, out staminaFill, out _staminaTrailFill);
+            PlaceComic(spGauge, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(114f, -81f));
+
+            staminaText = CreateGaugeLabel(spGauge, "SPText", "SP 100", 11, TextAnchor.MiddleRight, 10f);
+
+            // Bottle cap sticker badge.
+            RectTransform caps = NyangrakUIKit.CreateComicBox(
+                plate, "BottleCapBadge", new Vector2(168f, 28f),
+                NyangrakUIKit.AsphaltCard, NyangrakUIKit.InkBlack,
+                -0.16f, 3f, new Vector2(3f, -3f), false,
+                out _, out _);
+            PlaceComic(caps, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(114f, -106f));
+            _capsRoot = caps;
+
+            Image capsIcon = CreateSpriteImage(caps, "CapIcon", NyangrakUIKit.LoadIcon("icon_caps"),
+                NyangrakUIKit.HazardYellow, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(8f, 0f), new Vector2(20f, 20f), true);
+            if (capsIcon != null) capsIcon.raycastTarget = false;
+
+            bottleCapText = NyangrakUIKit.CreateComicText(
+                caps, "CapText", "병뚜껑 0", 13, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleLeft, true, false);
+            bottleCapText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            bottleCapText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            bottleCapText.rectTransform.offsetMin = new Vector2(34f, 1f);
+            bottleCapText.rectTransform.offsetMax = new Vector2(-6f, -1f);
+        }
+
+        // ──────────────────────────────────────────────
+        // 2. Top-center boss plate
+        // ──────────────────────────────────────────────
+
+        private void BuildBossPlate(Transform parent)
+        {
+            RectTransform plate = NyangrakUIKit.CreateComicBox(
+                parent, "NeoBossBar", new Vector2(780f, 104f),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                0f, 4f, new Vector2(6f, -6f), true,
+                out _, out _);
+            plate.anchorMin = new Vector2(0.5f, 1f);
+            plate.anchorMax = new Vector2(0.5f, 1f);
+            plate.pivot = new Vector2(0.5f, 1f);
+            plate.anchoredPosition = new Vector2(0f, -18f);
+
+            bossBarRoot = plate.gameObject;
+
+            // Diagonal caution stripe across the top, crimson in phase 2.
+            RectTransform stripe = MakeRect(plate, "HazardStripe",
+                new Vector2(0f, 1f), new Vector2(1f, 1f),
+                Vector2.zero, Vector2.zero);
+            stripe.offsetMin = new Vector2(5f, -15f);
+            stripe.offsetMax = new Vector2(-5f, -5f);
+            _bossHazardStripe = NyangrakUIKit.AddSolidImage(
+                stripe, Color.white, NyangrakUIKit.GetHazardStripeSprite(false));
+            _bossHazardStripe.type = Image.Type.Simple;
+            _bossHazardStripe.raycastTarget = false;
+
+            // Boss portrait protrudes off the left edge.
+            RectTransform portraitRoot = NyangrakUIKit.CreatePortraitFrame(
+                plate, "BossPortrait", 88f, "portrait_boss_dtungho", NyangrakUIKit.AlleyCrimson, out _);
+            portraitRoot.anchorMin = new Vector2(0f, 1f);
+            portraitRoot.anchorMax = new Vector2(0f, 1f);
+            portraitRoot.pivot = new Vector2(0f, 0.5f);
+            portraitRoot.anchoredPosition = new Vector2(-44f, -56f);
+            portraitRoot.localRotation = Quaternion.Euler(0f, 0f, 2f);
+            _bossPortraitRoot = portraitRoot;
+
+            bossNameText = NyangrakUIKit.CreateComicText(
+                plate, "BossNameText", "골목대장 뚱호", 22, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
+            bossNameText.rectTransform.anchorMin = new Vector2(0f, 1f);
+            bossNameText.rectTransform.anchorMax = new Vector2(0f, 1f);
+            bossNameText.rectTransform.pivot = new Vector2(0f, 1f);
+            bossNameText.rectTransform.anchoredPosition = new Vector2(100f, -16f);
+            bossNameText.rectTransform.sizeDelta = new Vector2(340f, 32f);
+
+            // Phase badge sticker.
+            RectTransform badge = NyangrakUIKit.CreateComicBox(
+                plate, "BossPhaseBadge", new Vector2(186f, 26f),
+                NyangrakUIKit.HazardYellow, NyangrakUIKit.InkBlack,
+                -0.16f, 3f, new Vector2(3f, -3f), false,
+                out Image badgeFill, out _);
+            PlaceComic(badge, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -14f), new Vector2(1f, 1f));
+            _bossPhaseBadgeFill = badgeFill;
+            _bossPhaseBadgeRoot = badge;
+
+            bossPhaseText = NyangrakUIKit.CreateComicText(
+                badge, "BossPhaseText", "PHASE 1", 12, FontStyle.Bold,
+                NyangrakUIKit.InkBlack, TextAnchor.MiddleCenter, false, false);
+            NyangrakUIKit.StretchFull(bossPhaseText.rectTransform, 6f, 0f, 6f, 0f);
+
+            // Wide boss HP gauge with gold catch-up trail + 50% phase notch.
+            RectTransform bossGauge = NyangrakUIKit.CreateSkewedGauge(
+                plate, "BossHPGauge", new Vector2(656f, 28f),
+                NyangrakUIKit.AlleyCrimson,
+                NyangrakUIKit.HazardYellow,
+                -0.16f, out bossHpFill, out _bossHpTrailFill);
+            PlaceComic(bossGauge, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(104f, -62f));
+
+            RectTransform notch = MakeRect(bossGauge, "PhaseNotch",
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 1f),
+                Vector2.zero, new Vector2(3f, 0f));
+            notch.pivot = new Vector2(0.5f, 0.5f);
+            _bossPhaseNotch = NyangrakUIKit.AddSolidImage(notch, new Color(1f, 0.97f, 0.86f, 1f));
+            _bossPhaseNotch.raycastTarget = false;
+
+            bossHpText = CreateGaugeLabel(bossGauge, "BossHPText", "100 / 100", 13, TextAnchor.MiddleRight, 12f);
+            AddLabelTag(bossGauge, "BOSS", new Vector2(12f, 0f));
+        }
+
+        // ──────────────────────────────────────────────
+        // 3. Top-right comic combo counter
+        // ──────────────────────────────────────────────
+
+        private void BuildComboPanel(Transform parent)
+        {
+            RectTransform panel = NyangrakUIKit.CreateComicBox(
+                parent, "NeoComboPanel", new Vector2(290f, 126f),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                -0.14f, 3.5f, new Vector2(5f, -5f), true,
+                out _, out _);
+            PlaceComic(panel, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-26f, -22f), new Vector2(1f, 1f));
+
+            _comboGroup = panel.GetComponent<CanvasGroup>();
+            if (_comboGroup == null) _comboGroup = panel.gameObject.AddComponent<CanvasGroup>();
+            _comboGroup.interactable = false;
+            _comboGroup.blocksRaycasts = false;
+            _comboGroup.alpha = 0f;
+
+            // Hazard-yellow accent bar on the left edge.
+            RectTransform accent = MakeRect(panel, "ComboAccent",
+                new Vector2(0f, 0f), new Vector2(0f, 1f),
+                new Vector2(9f, 10f), new Vector2(6f, -20f));
+            accent.offsetMin = new Vector2(9f, 10f);
+            accent.offsetMax = new Vector2(15f, -10f);
+            Image accentImg = NyangrakUIKit.AddSolidImage(accent, NyangrakUIKit.HazardYellow);
+            NyangrakUIKit.ApplySkew(accentImg, -0.14f);
+
+            _comboCountRect = MakeRect(panel, "ComboCountArea",
+                new Vector2(0f, 0.29f), new Vector2(1f, 1f),
+                Vector2.zero, Vector2.zero);
+            _comboCountRect.offsetMin = new Vector2(22f, 0f);
+            _comboCountRect.offsetMax = new Vector2(-10f, -2f);
+
+            _comboCountText = NyangrakUIKit.CreateComicText(
+                _comboCountRect, "ComboCountText", string.Empty, 46, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, true);
+            NyangrakUIKit.StretchFull(_comboCountText.rectTransform);
+            _comboCountText.horizontalOverflow = HorizontalWrapMode.Overflow;
+
+            // Skewed rank ribbon.
+            RectTransform ribbon = MakeRect(panel, "ComboRankRibbon",
+                new Vector2(0f, 0.13f), new Vector2(1f, 0.29f),
+                Vector2.zero, Vector2.zero);
+            ribbon.offsetMin = new Vector2(22f, 0f);
+            ribbon.offsetMax = new Vector2(-10f, -2f);
+            _comboRankBg = NyangrakUIKit.AddSolidImage(ribbon, new Color(1f, 0.43f, 0.10f, 0.22f));
+            NyangrakUIKit.ApplySkew(_comboRankBg, -0.22f);
+
+            _comboRankText = NyangrakUIKit.CreateComicText(
+                ribbon, "ComboRankText", string.Empty, 15, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, false);
+            NyangrakUIKit.StretchFull(_comboRankText.rectTransform, 4f, 0f, 4f, 0f);
+            _comboRankText.resizeTextForBestFit = true;
+            _comboRankText.resizeTextMinSize = 10;
+            _comboRankText.resizeTextMaxSize = 15;
+
+            // Combo decay gauge.
+            RectTransform track = MakeRect(panel, "ComboTimerTrack",
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 8f), new Vector2(240f, 6f));
+            track.pivot = new Vector2(0.5f, 0f);
+            Image trackImg = NyangrakUIKit.AddSolidImage(track, new Color(1f, 1f, 1f, 0.14f));
+            NyangrakUIKit.ApplySkew(trackImg, -0.15f);
+
+            RectTransform fillRt = MakeRect(track, "ComboTimerFill",
+                new Vector2(0f, 0f), new Vector2(1f, 1f),
+                Vector2.zero, Vector2.zero);
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+            _comboTimerFill = NyangrakUIKit.AddSolidImage(fillRt, NyangrakUIKit.HazardYellow);
+            _comboTimerFill.type = Image.Type.Filled;
+            _comboTimerFill.fillMethod = Image.FillMethod.Horizontal;
+            _comboTimerFill.fillOrigin = (int)Image.OriginHorizontal.Left;
+            _comboTimerFill.fillAmount = 0f;
+            NyangrakUIKit.ApplySkew(_comboTimerFill, -0.15f);
+        }
+
+        // ──────────────────────────────────────────────
+        // 4. Unified street-comic action skill cards
+        // ──────────────────────────────────────────────
+
+        private SkillCard CreateActionSkillCard(
+            Transform parent,
+            string name,
+            Vector2 anchoredPosition,
+            Vector2 size,
+            string keyIcon,
+            string skillIcon,
+            string label,
+            Color accent,
+            out Image cooldownOverlay,
+            out Text cooldownText,
+            int labelSize = 12,
+            float iconSize = 42f)
+        {
+            RectTransform root = NyangrakUIKit.CreateComicBox(
+                parent, name, size,
+                NyangrakUIKit.AsphaltCard, NyangrakUIKit.InkBlack,
+                -0.10f, 3.5f, new Vector2(4f, -4f), false,
+                out _, out Image border);
+            root.anchorMin = new Vector2(0f, 0f);
+            root.anchorMax = new Vector2(0f, 0f);
+            root.pivot = new Vector2(0f, 0f);
+            root.anchoredPosition = anchoredPosition;
+
+            SkillCard card = new SkillCard
+            {
+                Rect = root,
+                Border = border,
+                Accent = accent,
+                BaseBorder = NyangrakUIKit.InkBlack,
+                PopTime = 1f,
+                WasOnCooldown = false
+            };
+
+            // Vivid accent strip along the top edge.
+            RectTransform strip = MakeRect(root, "AccentStrip",
+                new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(3.5f, -3.5f), new Vector2(size.x - 7f, 6f));
+            strip.anchorMax = new Vector2(1f, 1f);
+            strip.offsetMin = new Vector2(3.5f, -9.5f);
+            strip.offsetMax = new Vector2(-3.5f, -3.5f);
+            card.AccentStrip = NyangrakUIKit.AddSolidImage(strip, accent);
+
+            // Big crisp Kenney skill glyph, centered in the card body.
+            card.Icon = CreateSpriteImage(root, "SkillIcon", NyangrakUIKit.LoadIcon(skillIcon),
+                Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, 4f), new Vector2(iconSize, iconSize), true);
+
+            // Bold Korean skill label under the icon.
+            card.Label = NyangrakUIKit.CreateComicText(
+                root, "SkillLabel", label, labelSize, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleCenter, true, false);
+            card.Label.rectTransform.anchorMin = new Vector2(0f, 0f);
+            card.Label.rectTransform.anchorMax = new Vector2(1f, 0f);
+            card.Label.rectTransform.pivot = new Vector2(0.5f, 0f);
+            card.Label.rectTransform.anchoredPosition = new Vector2(0f, 7f);
+            card.Label.rectTransform.sizeDelta = new Vector2(-6f, 16f);
+            card.Label.resizeTextForBestFit = true;
+            card.Label.resizeTextMinSize = 8;
+            card.Label.resizeTextMaxSize = labelSize;
+
+            // Dark vertical cooldown wipe + bold gold countdown.
+            RectTransform overlayRt = MakeRect(root, "CooldownOverlay",
+                new Vector2(0f, 0f), new Vector2(0f, 0f),
+                Vector2.zero, Vector2.zero);
+            overlayRt.anchorMax = Vector2.one;
+            overlayRt.offsetMin = new Vector2(3.5f, 3.5f);
+            overlayRt.offsetMax = new Vector2(-3.5f, -3.5f);
+            cooldownOverlay = NyangrakUIKit.AddSolidImage(overlayRt, new Color(0f, 0f, 0f, 0.66f));
+            cooldownOverlay.type = Image.Type.Filled;
+            cooldownOverlay.fillMethod = Image.FillMethod.Vertical;
+            cooldownOverlay.fillOrigin = (int)Image.OriginVertical.Bottom;
+            cooldownOverlay.fillAmount = 0f;
+            cooldownOverlay.enabled = false;
+
+            cooldownText = NyangrakUIKit.CreateComicText(
+                root, "CooldownText", string.Empty, 17, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, true);
+            NyangrakUIKit.StretchFull(cooldownText.rectTransform, 0f, 6f, 0f, 8f);
+            cooldownText.enabled = false;
+
+            // Protruding dark-ink keycap badge on the top-left corner (always crisp, above the wipe).
+            RectTransform keyBadge = NyangrakUIKit.CreateComicBox(
+                root, "KeycapBadge", new Vector2(30f, 30f),
+                NyangrakUIKit.InkBlack, accent,
+                -0.06f, 2f, new Vector2(2.5f, -2.5f), false,
+                out _, out _);
+            keyBadge.anchorMin = new Vector2(0f, 1f);
+            keyBadge.anchorMax = new Vector2(0f, 1f);
+            keyBadge.pivot = new Vector2(0f, 1f);
+            keyBadge.anchoredPosition = new Vector2(2f, 5f);
+
+            CreateSpriteImage(keyBadge, "KeycapIcon", NyangrakUIKit.LoadIcon(keyIcon),
+                Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(22f, 22f), true);
+
+            card.CooldownOverlay = cooldownOverlay;
+            card.TimerText = cooldownText;
+            return card;
+        }
+
+        private void BuildKungFuDeck(Transform parent)
+        {
+            RectTransform deck = MakeRect(parent, "NeoKungFuDeck",
+                new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(24f, 22f), new Vector2(374f, 150f));
+            deck.pivot = new Vector2(0f, 0f);
+
+            BuildDeckBadge(deck, "★ 냥권 무술 · 벽타기", NyangrakUIKit.HazardYellow, 0f);
+
+            _kungFuCards = new SkillCard[KungFuSlotCount];
+
+            _kungFuCards[0] = CreateActionSkillCard(
+                deck, "Card_CraneKick", new Vector2(0f, 26f), new Vector2(86f, 98f),                "key_rmb", "icon_crane", "학권/쓸기", NyangrakUIKit.JadeMint,
+                out _, out _);
+
+            _kungFuCards[1] = CreateActionSkillCard(
+                deck, "Card_AirDive", new Vector2(96f, 26f), new Vector2(86f, 98f),
+                "key_space", "icon_dive", "급강하", NyangrakUIKit.HazardYellow,
+                out _, out _);
+
+            _kungFuCards[2] = CreateActionSkillCard(
+                deck, "Card_Parry", new Vector2(192f, 26f), new Vector2(86f, 98f),
+                "key_c", "icon_parry", "태극반격", NyangrakUIKit.JadeMint,
+                out _, out _);
+
+            _kungFuCards[3] = CreateActionSkillCard(
+                deck, "Card_Hurricane", new Vector2(288f, 26f), new Vector2(86f, 98f),
+                "key_v", "icon_hurricane", "용권각", NyangrakUIKit.StreetOrange,
+                out _, out _);
+        }
+
+        private void BuildCoreSkillDeck(Transform parent)
+        {
+            RectTransform deck = MakeRect(parent, "NeoCoreSkillDeck",
+                new Vector2(1f, 0f), new Vector2(1f, 0f),
+                new Vector2(-24f, 22f), new Vector2(502f, 160f));
+            deck.pivot = new Vector2(1f, 0f);
+
+            BuildDeckBadge(deck, "⚡ 핵심 스킬 · 필살기", NyangrakUIKit.StreetOrange, 1f);
+
+            const float cardY = 26f;
+
+            _qCard = CreateActionSkillCard(
+                deck, "Card_Q", new Vector2(0f, cardY), new Vector2(86f, 98f),
+                "key_q", "icon_flurry", "냥냥난무", NyangrakUIKit.StreetOrange,
+                out qCooldownOverlay, out qCooldownText);
+
+            _eCard = CreateActionSkillCard(
+                deck, "Card_E", new Vector2(96f, cardY), new Vector2(86f, 98f),
+                "key_e", "icon_laser", "레이저", NyangrakUIKit.AlleyCrimson,
+                out eCooldownOverlay, out eCooldownText);
+
+            _rCard = CreateActionSkillCard(
+                deck, "Card_R", new Vector2(192f, cardY), new Vector2(86f, 98f),
+                "key_r", "icon_slam", "배치기", NyangrakUIKit.NeonCyan,
+                out rCooldownOverlay, out rCooldownText);
+
+            // Hero ultimate card: taller, with a vertical gauge rising inside it.
+            _fCard = CreateActionSkillCard(
+                deck, "Skill_F", new Vector2(288f, 24f), new Vector2(118f, 106f),
+                "key_f", "icon_swarm", "냥떼습격", NyangrakUIKit.StreetOrange,
+                out _, out _, 12, 44f);
+            // Rising full-card fiery vertical ultimate gauge behind the icon.
+            RectTransform fFillRt = MakeRect(_fCard.Rect, "FGaugeFill",
+                Vector2.zero, Vector2.one,
+                Vector2.zero, Vector2.zero);
+            fFillRt.offsetMin = new Vector2(4f, 4f);
+            fFillRt.offsetMax = new Vector2(-4f, -10f);
+            fGaugeFill = NyangrakUIKit.AddSolidImage(fFillRt, new Color(1f, 0.54f, 0.08f, 0.72f));
+            fGaugeFill.type = Image.Type.Filled;
+            fGaugeFill.fillMethod = Image.FillMethod.Vertical;
+            fGaugeFill.fillOrigin = (int)Image.OriginVertical.Bottom;
+            fGaugeFill.fillAmount = 0f;
+            NyangrakUIKit.ApplySkew(fGaugeFill, -0.10f);
+            // Place behind the icon/label/keycap, right above the card's base fill.
+            Transform baseFill = _fCard.Rect.Find("Fill");
+            if (baseFill != null) fFillRt.SetSiblingIndex(baseFill.GetSiblingIndex() + 1);
+
+            // Fiery ready glow plate that pulses behind the border.
+            RectTransform glowRt = MakeRect(_fCard.Rect, "FReadyGlow",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(126f, 114f));
+            glowRt.pivot = new Vector2(0.5f, 0.5f);
+            fReadyGlow = NyangrakUIKit.AddSolidImage(glowRt, new Color(1f, 0.72f, 0.14f, 0.30f));
+            NyangrakUIKit.ApplySkew(fReadyGlow, -0.10f);
+            fReadyGlow.raycastTarget = false;
+            glowRt.SetAsFirstSibling();
+
+            fGaugeText = NyangrakUIKit.CreateComicText(
+                _fCard.Rect, "FGaugeText", "0%", 11, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, false);
+            fGaugeText.rectTransform.anchorMin = new Vector2(0f, 1f);
+            fGaugeText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            fGaugeText.rectTransform.pivot = new Vector2(0.5f, 1f);
+            fGaugeText.rectTransform.offsetMin = new Vector2(36f, -26f);
+            fGaugeText.rectTransform.offsetMax = new Vector2(-8f, -12f);
+
+            // Tuna can card.
+            _tunaCard = CreateActionSkillCard(
+                deck, "Item_Tuna", new Vector2(414f, cardY), new Vector2(86f, 98f),
+                "key_1", "icon_tuna", "참치 x1", NyangrakUIKit.JadeMint,
+                out _, out _);
+            _tunaCard.Icon.color = NyangrakUIKit.JadeMint;
+
+            tunaCanText = _tunaCard.Label;
+        }
+
+        private void BuildDeckBadge(RectTransform deck, string text, Color accent, float direction)
+        {
+            RectTransform badge = NyangrakUIKit.CreateComicBox(
+                deck, "DeckBadge", new Vector2(230f, 24f),
+                NyangrakUIKit.InkBlack, NyangrakUIKit.InkBlack,
+                -0.16f, 2.5f, new Vector2(3f, -3f), false,
+                out _, out Image border);
+            if (border != null) border.color = accent;
+
+            badge.anchorMin = new Vector2(direction < 0.5f ? 0f : 1f, 1f);
+            badge.anchorMax = badge.anchorMin;
+            badge.pivot = new Vector2(direction < 0.5f ? 0f : 1f, 1f);
+            badge.anchoredPosition = new Vector2(direction < 0.5f ? 6f : -6f, 2f);
+
+            Text label = NyangrakUIKit.CreateComicText(
+                badge, "DeckLabel", text, 11, FontStyle.Bold,
+                accent, TextAnchor.MiddleCenter, false, false);
+            NyangrakUIKit.StretchFull(label.rectTransform, 10f, 0f, 10f, 0f);
+            TextSkew(label, -0.16f);
+        }
+
+        private Text CreateGaugeLabel(RectTransform gauge, string name, string content, int size, TextAnchor anchor, float pad)
+        {
+            Text label = NyangrakUIKit.CreateComicText(
+                gauge, name, content, size, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, anchor, true, true);
+            NyangrakUIKit.StretchFull(label.rectTransform, pad, 0f, pad, 0f);
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            return label;
+        }
+
+        private void AddLabelTag(RectTransform gauge, string tagText, Vector2 offset)
+        {
+            Text tag = NyangrakUIKit.CreateComicText(
+                gauge, "GaugeTag", tagText, 10, FontStyle.Bold,
+                new Color(1f, 0.85f, 0.75f, 1f), TextAnchor.MiddleLeft, true, false);
+            tag.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+            tag.rectTransform.anchorMax = new Vector2(0f, 0.5f);
+            tag.rectTransform.pivot = new Vector2(0f, 0.5f);
+            tag.rectTransform.anchoredPosition = offset;
+            tag.rectTransform.sizeDelta = new Vector2(60f, 20f);
+        }
+
+        // ──────────────────────────────────────────────
+        // 5. Bottom-center wall-run strip / interact / banner
+        // ──────────────────────────────────────────────
+
+        private void BuildWallRunStrip(Transform parent)
+        {
+            RectTransform strip = NyangrakUIKit.CreateComicBox(
+                parent, "NeoWallRunBar", new Vector2(360f, 48f),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                -0.16f, 3f, new Vector2(4f, -4f), false,
+                out _, out _);
+            strip.anchorMin = new Vector2(0.5f, 0f);
+            strip.anchorMax = new Vector2(0.5f, 0f);
+            strip.pivot = new Vector2(0.5f, 0f);
+            strip.anchoredPosition = new Vector2(0f, 128f);
+
+            _wallRunGroup = strip.GetComponent<CanvasGroup>();
+            if (_wallRunGroup == null) _wallRunGroup = strip.gameObject.AddComponent<CanvasGroup>();
+            _wallRunGroup.interactable = false;
+            _wallRunGroup.blocksRaycasts = false;
+            _wallRunAlpha = 0f;
+            _wallRunGroup.alpha = 0f;
+
+            CreateSpriteImage(strip, "SpaceKey", NyangrakUIKit.LoadIcon("key_space"),
+                Color.white, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(10f, 0f), new Vector2(22f, 22f), true);
+
+            Text jumpLabel = NyangrakUIKit.CreateComicText(
+                strip, "JumpLabel", "벽 점프", 11, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, false);
+            jumpLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
+            jumpLabel.rectTransform.anchorMax = new Vector2(0f, 1f);
+            jumpLabel.rectTransform.pivot = new Vector2(0f, 0.5f);
+            jumpLabel.rectTransform.offsetMin = new Vector2(36f, 0f);
+            jumpLabel.rectTransform.offsetMax = new Vector2(94f, 0f);
+
+            CreateSpriteImage(strip, "LmbKey", NyangrakUIKit.LoadIcon("key_lmb"),
+                Color.white, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(100f, 0f), new Vector2(22f, 22f), true);
+
+            Text diveLabel = NyangrakUIKit.CreateComicText(
+                strip, "DiveLabel", "벽차기 급강하", 11, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleLeft, true, false);
+            diveLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
+            diveLabel.rectTransform.anchorMax = new Vector2(0f, 1f);
+            diveLabel.rectTransform.pivot = new Vector2(0f, 0.5f);
+            diveLabel.rectTransform.offsetMin = new Vector2(126f, 0f);
+            diveLabel.rectTransform.offsetMax = new Vector2(246f, 0f);
+
+            RectTransform track = MakeRect(strip, "WallRunTrack",
+                new Vector2(0f, 0f), new Vector2(1f, 0f),
+                Vector2.zero, Vector2.zero);
+            track.offsetMin = new Vector2(252f, 6f);
+            track.offsetMax = new Vector2(-14f, 14f);
+            Image trackImg = NyangrakUIKit.AddSolidImage(track, new Color(1f, 1f, 1f, 0.14f));
+            NyangrakUIKit.ApplySkew(trackImg, -0.16f);
+
+            RectTransform fillRt = MakeRect(track, "WallRunFill",
+                new Vector2(0f, 0f), new Vector2(1f, 1f),
+                Vector2.zero, Vector2.zero);
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+            _wallRunFill = NyangrakUIKit.AddSolidImage(fillRt, NyangrakUIKit.NeonCyan);
+            _wallRunFill.type = Image.Type.Filled;
+            _wallRunFill.fillMethod = Image.FillMethod.Horizontal;
+            _wallRunFill.fillOrigin = (int)Image.OriginHorizontal.Left;
+            _wallRunFill.fillAmount = 1f;
+            NyangrakUIKit.ApplySkew(_wallRunFill, -0.16f);
+        }
+
+        private void BuildInteractSticker(Transform parent)
+        {
+            RectTransform sticker = NyangrakUIKit.CreateComicBox(
+                parent, "NeoInteractPrompt", new Vector2(380f, 52f),
+                NyangrakUIKit.AsphaltCard, NyangrakUIKit.JadeMint,
+                -0.14f, 3f, new Vector2(4f, -4f), false,
+                out _, out _);
+            sticker.anchorMin = new Vector2(0.5f, 0f);
+            sticker.anchorMax = new Vector2(0.5f, 0f);
+            sticker.pivot = new Vector2(0.5f, 0f);
+            sticker.anchoredPosition = new Vector2(0f, 194f);
+
+            interactPromptRoot = sticker.gameObject;
+            _interactRootRect = sticker;
+            _interactBasePos = sticker.anchoredPosition;
+
+            CreateSpriteImage(sticker, "GKey", NyangrakUIKit.LoadIcon("key_g"),
+                NyangrakUIKit.PaperCream, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(12f, 0f), new Vector2(30f, 30f), true);
+
+            CreateSpriteImage(sticker, "ShopIcon", NyangrakUIKit.LoadIcon("icon_shop"),
+                NyangrakUIKit.JadeMint, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(46f, 0f), new Vector2(24f, 24f), true);
+
+            interactPromptText = NyangrakUIKit.CreateComicText(
+                sticker, "InteractText", string.Empty, 15, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, false);
+            interactPromptText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            interactPromptText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            interactPromptText.rectTransform.offsetMin = new Vector2(76f, 2f);
+            interactPromptText.rectTransform.offsetMax = new Vector2(-14f, -2f);
+            interactPromptText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            interactPromptText.verticalOverflow = VerticalWrapMode.Truncate;
+            interactPromptText.resizeTextForBestFit = true;
+            interactPromptText.resizeTextMinSize = 10;
+            interactPromptText.resizeTextMaxSize = 15;
+        }
+
+        private void BuildBannerRibbon(Transform parent)
+        {
+            RectTransform ribbon = NyangrakUIKit.CreateComicBox(
+                parent, "NeoBannerPanel", new Vector2(760f, 54f),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                -0.14f, 4f, new Vector2(5f, -5f), true,
+                out _, out _);
+            ribbon.anchorMin = new Vector2(0.5f, 1f);
+            ribbon.anchorMax = new Vector2(0.5f, 1f);
+            ribbon.pivot = new Vector2(0.5f, 1f);
+            ribbon.anchoredPosition = new Vector2(0f, -132f);
+
+            bannerRoot = ribbon.gameObject;
+
+            AddCautionStrip(ribbon, "TopCaution", true);
+            AddCautionStrip(ribbon, "BottomCaution", false);
+
+            bannerText = NyangrakUIKit.CreateComicText(
+                ribbon, "BannerText", string.Empty, 22, FontStyle.Bold,
+                NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, true);
+            NyangrakUIKit.StretchFull(bannerText.rectTransform, 22f, 8f, 22f, 8f);
+            bannerText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            bannerText.verticalOverflow = VerticalWrapMode.Truncate;
+            bannerText.resizeTextForBestFit = true;
+            bannerText.resizeTextMinSize = 12;
+            bannerText.resizeTextMaxSize = 22;
+        }
+
+        private void AddCautionStrip(RectTransform parent, string name, bool top)
+        {
+            RectTransform strip = MakeRect(parent, name,
+                new Vector2(0f, top ? 1f : 0f), new Vector2(1f, top ? 1f : 0f),
+                Vector2.zero, Vector2.zero);
+            strip.offsetMin = new Vector2(5f, top ? -9f : 5f);
+            strip.offsetMax = new Vector2(-5f, top ? -5f : 9f);
+
+            Image img = NyangrakUIKit.AddSolidImage(strip, Color.white, NyangrakUIKit.GetHazardStripeSprite(false));
+            img.type = Image.Type.Simple;
+            img.raycastTarget = false;
+        }
+
+        private void BuildLowHpPulse(Transform parent)
+        {
+            RectTransform pulse = MakeRect(parent, "LowHpPulse",
+                new Vector2(0f, 0f), new Vector2(1f, 1f),
+                Vector2.zero, Vector2.zero);
+            NyangrakUIKit.StretchFull(pulse);
+            _lowHpPulse = NyangrakUIKit.AddSolidImage(pulse, new Color(0.85f, 0.06f, 0.10f, 0f));
+            _lowHpPulse.raycastTarget = false;
+        }
+
+        private void BuildScreenFlash(Transform hudTransform)
+        {
+            // Kept on the parent Canvas as the last sibling so it paints over every HUD element.
+            Transform parent = hudTransform.parent != null ? hudTransform.parent : hudTransform;
+
+            RectTransform flashRect = NyangrakUIKit.CreateRect(parent, "ScreenFlashOverlay");
+            NyangrakUIKit.StretchFull(flashRect);
+
+            _screenFlash = flashRect.GetComponent<Image>();
+            if (_screenFlash == null) _screenFlash = flashRect.gameObject.AddComponent<Image>();
+            _screenFlash.sprite = NyangrakUIKit.GetWhiteSprite();
+            _screenFlash.type = Image.Type.Simple;
+            _screenFlash.raycastTarget = false;
+            _screenFlash.enabled = true;
+            _screenFlash.color = new Color(1f, 1f, 1f, 0f);
+
+            flashRect.SetAsLastSibling();
+        }
+
+        // ──────────────────────────────────────────────
+        // Neo-Seoul layout helpers
+        // ──────────────────────────────────────────────
+
+        private static RectTransform MakeRect(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 pos, Vector2 size)
+        {
+            RectTransform rt = NyangrakUIKit.CreateRect(parent, name);
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            return rt;
+        }
+
+        private static void PlaceComic(RectTransform rt, Vector2 anchorMin, Vector2 anchorMax, Vector2 pos, Vector2? pivot = null)
+        {
+            if (rt == null) return;
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.pivot = pivot ?? new Vector2(0f, 1f);
+            rt.anchoredPosition = pos;
+        }
+
+        private static Image CreateSpriteImage(
+            Transform parent,
+            string name,
+            Sprite sprite,
+            Color tint,
+            Vector2 anchorMin,
+            Vector2 anchorMax,
+            Vector2 pos,
+            Vector2 size,
+            bool preserveAspect)
+        {
+            RectTransform rt = NyangrakUIKit.CreateRect(parent, name);
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.pivot = anchorMin;
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+
+            Image img = NyangrakUIKit.AddSolidImage(rt, tint, sprite != null ? sprite : NyangrakUIKit.GetWhiteSprite());
+            img.type = Image.Type.Simple;
+            img.preserveAspect = preserveAspect;
+            img.raycastTarget = false;
+            return img;
+        }
+
+        private static void TextSkew(Text text, float skewX)
+        {
+            if (text == null) return;
+            NyangrakUIKit.ApplySkew(text, skewX);
+        }
+
+        // ──────────────────────────────────────────────
+        // Runtime updates: skills, boss, combo, wall run
+        // ──────────────────────────────────────────────
 
         private void UpdateSkillVisuals(float dt, bool immediate)
         {
             if (_combat == null) return;
 
-            UpdateCooldown(qCooldownOverlay, qCooldownText, _combat.QRemaining, _combat.QCooldown);
-            UpdateCooldown(eCooldownOverlay, eCooldownText, _combat.ERemaining, _combat.ECooldown);
-            UpdateCooldown(rCooldownOverlay, rCooldownText, _combat.RRemaining, _combat.RCooldown);
+            UpdateCardCooldown(_qCard, _combat.QRemaining, _combat.QCooldown, dt, immediate);
+            UpdateCardCooldown(_eCard, _combat.ERemaining, _combat.ECooldown, dt, immediate);
+            UpdateCardCooldown(_rCard, _combat.RRemaining, _combat.RCooldown, dt, immediate);
+
+            ApplyCardPop(_qCard, dt, immediate, 0f);
+            ApplyCardPop(_eCard, dt, immediate, 0f);
+            ApplyCardPop(_rCard, dt, immediate, 0f);
 
             float fRatio = _combat.MaxFGauge > 0.001f
                 ? Mathf.Clamp01(_combat.FGauge / _combat.MaxFGauge)
@@ -433,479 +1447,86 @@ namespace Nyangrak
 
             if (fGaugeFill != null)
             {
-                fGaugeFill.fillAmount = immediate ? fRatio : Mathf.Lerp(fGaugeFill.fillAmount, fRatio, 1f - Mathf.Exp(-14f * Mathf.Max(dt, 0.0001f)));
+                fGaugeFill.fillAmount = immediate
+                    ? fRatio
+                    : Mathf.Lerp(fGaugeFill.fillAmount, fRatio, 1f - Mathf.Exp(-14f * Mathf.Max(dt, 0.0001f)));
             }
 
             if (fGaugeText != null)
             {
-                fGaugeText.text = _combat.IsFReady
-                    ? "F 냥떼 습격 준비 완료!"
-                    : $"F 냥떼 {Mathf.RoundToInt(fRatio * 100f)}%";
+                fGaugeText.text = _combat.IsFReady ? "READY!" : $"{Mathf.RoundToInt(fRatio * 100f)}%";
+                fGaugeText.color = _combat.IsFReady ? NyangrakUIKit.HazardYellow : NyangrakUIKit.MutedInk;
             }
         }
 
-        private void UpdateCooldown(Image overlay, Text label, float remaining, float cooldown)
+        private void UpdateCardCooldown(SkillCard card, float remaining, float cooldown, float dt, bool immediate)
         {
+            if (card == null) return;
+
             float ratio = cooldown > 0.001f ? Mathf.Clamp01(remaining / cooldown) : 0f;
             bool onCooldown = remaining > 0.01f;
 
-            if (overlay != null)
+            if (!immediate && card.WasOnCooldown && !onCooldown) card.PopTime = 0f;
+            card.WasOnCooldown = onCooldown;
+
+            if (card.CooldownOverlay != null)
             {
-                overlay.fillAmount = ratio;
-                overlay.enabled = onCooldown;
+                card.CooldownOverlay.fillAmount = ratio;
+                card.CooldownOverlay.enabled = onCooldown;
             }
 
-            if (label != null)
+            if (card.TimerText != null)
             {
-                label.text = onCooldown ? $"{remaining:0.0}s" : string.Empty;
-                label.enabled = onCooldown;
+                card.TimerText.text = onCooldown ? $"{remaining:0.0}s" : string.Empty;
+                card.TimerText.enabled = onCooldown;
             }
+
+            if (immediate) card.PopTime = ReadyPopDuration;
         }
 
-        private void UpdateReadyGlow(float dt)
+        private void ApplyCardPop(SkillCard card, float dt, bool immediate, float glow)
         {
-            if (_combat == null || fReadyGlow == null) return;
+            if (card == null || card.Rect == null) return;
 
-            bool ready = _combat.IsFReady;
-            if (!ready)
+            float baseScale = 1f + glow * 0.05f;
+
+            if (immediate)
             {
-                SetAlpha(fReadyGlow, 0f);
-                fReadyGlow.rectTransform.localScale = _fGlowBaseScale;
-                if (fGaugeFill != null) fGaugeFill.color = _fGaugeBaseColor;
+                card.PopTime = ReadyPopDuration;
+                card.Rect.localScale = Vector3.one * baseScale;
                 return;
             }
 
-            float pulse = (Mathf.Sin(Time.unscaledTime * readyPulseSpeed) + 1f) * 0.5f;
-            float alpha = Mathf.Lerp(0.25f, 0.85f, pulse);
-
-            SetAlpha(fReadyGlow, alpha);
-            fReadyGlow.rectTransform.localScale = _fGlowBaseScale * Mathf.Lerp(1f, 1.08f, pulse);
-            if (fGaugeFill != null)
+            if (card.PopTime < ReadyPopDuration)
             {
-                fGaugeFill.color = Color.Lerp(_fGaugeBaseColor, new Color(1f, 0.95f, 0.55f, 1f), pulse);
+                card.PopTime = Mathf.Min(ReadyPopDuration, card.PopTime + Mathf.Max(dt, 0.0001f));
+                float t = Mathf.Clamp01(card.PopTime / ReadyPopDuration);
+
+                // 1.14 → 1.0 elastic cooldown-ready pop.
+                float pop = 1f + 0.14f * Mathf.Exp(-7.5f * t) * Mathf.Cos(t * Mathf.PI * 2.2f);
+                card.Rect.localScale = Vector3.one * (baseScale * pop);
+            }
+            else
+            {
+                card.Rect.localScale = Vector3.Lerp(
+                    card.Rect.localScale, Vector3.one * baseScale, 1f - Mathf.Exp(-14f * Mathf.Max(dt, 0.0001f)));
             }
         }
 
-        private void UpdateBossBar(float dt)
+        private void UpdateKungFuDeck(float dt, bool immediate)
         {
-            if (_bossBarTarget == null || !_bossBarTarget.IsVisible) return;
-            if (_targetBossHPmax <= 0.001f) return;
+            if (_kungFuCards == null) return;
 
-            _targetBossHPmax = Mathf.Max(1f, _targetBossHPmax);
-
-            _displayBossHP = Mathf.Lerp(_displayBossHP, _targetBossHP, 1f - Mathf.Exp(-bossBarSmoothSpeed * dt));
-
-            if (bossHpFill != null)
-            {
-                bossHpFill.fillAmount = Mathf.Clamp01(_displayBossHP / _targetBossHPmax);
-            }
-
-            if (bossHpText != null)
-            {
-                bossHpText.text = $"{Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP))} / {Mathf.CeilToInt(_targetBossHPmax)}";
-            }
-        }
-
-        private void UpdateHudVisibility()
-        {
-            if (_gm == null) return;
-
-            GameState state = _gm.CurrentState;
-            bool visible = state == GameState.Playing || state == GameState.Shop || state == GameState.BossIntro;
-            _hudTarget.Set(visible);
-        }
-
-        // ──────────────────────────────────────────────
-        // 전투 피드백 UI — 런타임 자동 생성 (씬 리빌드 불필요)
-        // ──────────────────────────────────────────────
-
-        /// <summary>
-        /// hudRoot 아래에 콤보 카운터 패널을, Canvas 아래에 피격/저스트회피 플래시를
-        /// 자동 생성한다. 이미 존재하면 찾아서 재사용하므로 중복 생성되지 않는다.
-        /// </summary>
-        private void EnsureCombatFeedbackUI()
-        {
-            if (_combatFeedbackBuilt) return;
-            if (hudRoot == null) return;
-
-            Transform hudTransform = hudRoot.transform;
-            if (!(hudTransform is RectTransform))
-            {
-                // UI 루트가 RectTransform이 아니면 앵커 기반 배치가 불가능하다.
-                return;
-            }
-
-            BuildComboPanel(hudTransform);
-            BuildScreenFlash(hudTransform);
-            BuildKungFuSkillBar(hudTransform);
-
-            _combatFeedbackBuilt = true;
-        }
-
-        private void BuildComboPanel(Transform hudTransform)
-        {
-            RectTransform panelRect = FindOrCreateUI(hudTransform, "ComboPanel");
-            if (panelRect == null) return;
-
-            Sprite white = GetRuntimeWhiteSprite();
-
-            panelRect.anchorMin = new Vector2(1f, 1f);
-            panelRect.anchorMax = new Vector2(1f, 1f);
-            panelRect.pivot = new Vector2(1f, 1f);
-            panelRect.anchoredPosition = new Vector2(-32f, -28f);
-            panelRect.sizeDelta = new Vector2(300f, 128f);
-
-            Image background = panelRect.GetComponent<Image>();
-            if (background == null) background = panelRect.gameObject.AddComponent<Image>();
-            background.sprite = white;
-            background.type = Image.Type.Simple;
-            background.color = new Color(0.04f, 0.04f, 0.07f, 0.62f);
-            background.raycastTarget = false;
-
-            _comboGroup = panelRect.GetComponent<CanvasGroup>();
-            if (_comboGroup == null) _comboGroup = panelRect.gameObject.AddComponent<CanvasGroup>();
-            _comboGroup.interactable = false;
-            _comboGroup.blocksRaycasts = false;
-            _comboGroup.alpha = 0f;
-
-            // 큰 콤보 숫자
-            RectTransform countRect = FindOrCreateUI(panelRect, "ComboCountText");
-            if (countRect != null)
-            {
-                countRect.anchorMin = new Vector2(0f, 0.36f);
-                countRect.anchorMax = new Vector2(1f, 1f);
-                countRect.offsetMin = new Vector2(12f, 0f);
-                countRect.offsetMax = new Vector2(-12f, -6f);
-
-                _comboCountText = PrepareText(countRect, 44, FontStyle.Bold, new Color(1f, 0.92f, 0.4f), TextAnchor.MiddleCenter);
-                if (_comboCountText != null && _comboCountText.GetComponent<Outline>() == null)
-                {
-                    Outline outline = _comboCountText.gameObject.AddComponent<Outline>();
-                    outline.effectColor = new Color(0f, 0f, 0f, 0.65f);
-                    outline.effectDistance = new Vector2(2f, -2f);
-                }
-            }
-
-            // 랭크 / 카운터 버프 안내
-            RectTransform rankRect = FindOrCreateUI(panelRect, "ComboRankText");
-            if (rankRect != null)
-            {
-                _comboRankRect = rankRect;
-                rankRect.anchorMin = new Vector2(0f, 0.16f);
-                rankRect.anchorMax = new Vector2(1f, 0.36f);
-                rankRect.offsetMin = new Vector2(10f, 0f);
-                rankRect.offsetMax = new Vector2(-10f, 0f);
-
-                _comboRankText = PrepareText(rankRect, 20, FontStyle.Bold, new Color(1f, 0.9f, 0.55f), TextAnchor.MiddleCenter);
-                if (_comboRankText != null)
-                {
-                    // 긴 문구가 300px 카드 밖으로 넘치지 않도록 자동 축소를 허용한다.
-                    _comboRankText.horizontalOverflow = HorizontalWrapMode.Wrap;
-                    _comboRankText.verticalOverflow = VerticalWrapMode.Truncate;
-                    _comboRankText.resizeTextForBestFit = true;
-                    _comboRankText.resizeTextMinSize = 12;
-                    _comboRankText.resizeTextMaxSize = 20;
-                }
-            }
-
-            // 잔여 시간 바 (트랙 + 필)
-            RectTransform trackRect = FindOrCreateUI(panelRect, "ComboTimerTrack");
-            if (trackRect != null)
-            {
-                trackRect.anchorMin = new Vector2(0.5f, 0f);
-                trackRect.anchorMax = new Vector2(0.5f, 0f);
-                trackRect.pivot = new Vector2(0.5f, 0f);
-                trackRect.anchoredPosition = new Vector2(0f, 12f);
-                trackRect.sizeDelta = new Vector2(272f, 8f);
-
-                Image track = trackRect.GetComponent<Image>();
-                if (track == null) track = trackRect.gameObject.AddComponent<Image>();
-                track.sprite = white;
-                track.type = Image.Type.Simple;
-                track.color = new Color(1f, 1f, 1f, 0.12f);
-                track.raycastTarget = false;
-
-                RectTransform fillRect = FindOrCreateUI(trackRect, "ComboTimerFill");
-                if (fillRect != null)
-                {
-                    fillRect.anchorMin = Vector2.zero;
-                    fillRect.anchorMax = Vector2.one;
-                    fillRect.pivot = new Vector2(0f, 0.5f);
-                    fillRect.offsetMin = Vector2.zero;
-                    fillRect.offsetMax = Vector2.zero;
-
-                    _comboTimerFill = fillRect.GetComponent<Image>();
-                    if (_comboTimerFill == null) _comboTimerFill = fillRect.gameObject.AddComponent<Image>();
-                    _comboTimerFill.sprite = white;
-                    _comboTimerFill.type = Image.Type.Filled;
-                    _comboTimerFill.fillMethod = Image.FillMethod.Horizontal;
-                    _comboTimerFill.fillOrigin = (int)Image.OriginHorizontal.Left;
-                    _comboTimerFill.fillAmount = 0f;
-                    _comboTimerFill.color = new Color(1f, 0.72f, 0.22f, 0.9f);
-                    _comboTimerFill.raycastTarget = false;
-                }
-            }
-        }
-
-        // ──────────────────────────────────────────────
-        // 냥권 쿵푸 무술 스킬 바 (좌하단, 런타임 자동 생성)
-        // ──────────────────────────────────────────────
-
-        private static readonly Color KungFuPanelColor = new Color(0.06f, 0.08f, 0.11f, 0.78f);
-        private static readonly Color KungFuHeaderColor = new Color(1f, 0.88f, 0.42f);
-        private static readonly Color KungFuGroundedHighlight = new Color(1f, 0.82f, 0.25f, 0.98f);
-
-        private void BuildKungFuSkillBar(Transform hudTransform)
-        {
-            if (hudTransform == null) return;
-
-            RectTransform barRect = FindOrCreateUI(hudTransform, "KungFuSkillBar");
-            if (barRect == null) return;
-
-            Sprite white = GetRuntimeWhiteSprite();
-            Font font = FontHelper.GetKoreanFont();
-
-            barRect.anchorMin = new Vector2(0f, 0f);
-            barRect.anchorMax = new Vector2(0f, 0f);
-            barRect.pivot = new Vector2(0f, 0f);
-            barRect.anchoredPosition = new Vector2(28f, 24f);
-            barRect.sizeDelta = new Vector2(456f, 114f);
-            barRect.localScale = Vector3.one;
-
-            Image panel = barRect.GetComponent<Image>();
-            if (panel == null) panel = barRect.gameObject.AddComponent<Image>();
-            panel.sprite = white;
-            panel.type = Image.Type.Simple;
-            panel.color = KungFuPanelColor;
-            panel.raycastTarget = false;
-
-            // 헤더 스트립
-            RectTransform headerRect = FindOrCreateUI(barRect, "KungFuHeader");
-            if (headerRect != null)
-            {
-                headerRect.anchorMin = new Vector2(0f, 1f);
-                headerRect.anchorMax = new Vector2(1f, 1f);
-                headerRect.pivot = new Vector2(0.5f, 1f);
-                headerRect.anchoredPosition = Vector2.zero;
-                headerRect.sizeDelta = new Vector2(0f, 22f);
-
-                Image headerBg = headerRect.GetComponent<Image>();
-                if (headerBg == null) headerBg = headerRect.gameObject.AddComponent<Image>();
-                headerBg.sprite = white;
-                headerBg.type = Image.Type.Simple;
-                headerBg.color = new Color(0.12f, 0.10f, 0.06f, 0.9f);
-                headerBg.raycastTarget = false;
-
-                Text headerText = PrepareText(FindOrCreateUI(headerRect, "HeaderLabel"), 13, FontStyle.Bold, KungFuHeaderColor, TextAnchor.MiddleLeft);
-                if (headerText != null)
-                {
-                    RectTransform textRect = headerText.rectTransform;
-                    textRect.anchorMin = Vector2.zero;
-                    textRect.anchorMax = Vector2.one;
-                    textRect.offsetMin = new Vector2(10f, 0f);
-                    textRect.offsetMax = new Vector2(-8f, 0f);
-
-                    headerText.text = "★ 냥권 쿵푸 무술 (좌클릭 4연타: 선풍각→촌경)";
-                    headerText.font = font;
-                    headerText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                    headerText.verticalOverflow = VerticalWrapMode.Truncate;
-                    headerText.resizeTextForBestFit = true;
-                    headerText.resizeTextMinSize = 10;
-                    headerText.resizeTextMaxSize = 13;
-                    headerText.raycastTarget = false;
-                }
-            }
-
-            if (_kungFuSlots == null || _kungFuSlots.Length != KungFuSlotCount)
-            {
-                _kungFuSlots = new KungFuSkillSlot[KungFuSlotCount];
-            }
-
-            string[] keys = { "[우클릭]", "[점프+클릭]", "[C]", "[V]" };
-            string[] names = { "학권 비각\n(연계: 쓸기)", "천강 급강하", "태극 반격", "용권 선풍각" };
-            Color[] accents =
-            {
-                new Color(0.18f, 0.62f, 0.56f, 0.90f),
-                new Color(0.75f, 0.56f, 0.16f, 0.90f),
-                new Color(0.15f, 0.58f, 0.48f, 0.90f),
-                new Color(0.78f, 0.34f, 0.14f, 0.90f)
-            };
-
-            const float slotWidth = 102f;
-            const float slotHeight = 78f;
-            const float slotGap = 8f;
-            // 4 * 102 + 3 * 8 = 432 → 좌우 12px 여백으로 456px 바에 맞춘다.
-            const float slotStartX = 12f;
-            const float slotY = 6f;
-
-            for (int i = 0; i < KungFuSlotCount; i++)
-            {
-                KungFuSkillSlot slot = _kungFuSlots[i];
-                if (slot == null || slot.Rect == null)
-                {
-                    slot = new KungFuSkillSlot();
-                    _kungFuSlots[i] = slot;
-                }
-
-                RectTransform slotRect = FindOrCreateUI(barRect, $"KungFuSlot_{i + 1}");
-                if (slotRect == null) continue;
-
-                slot.Rect = slotRect;
-                slot.Accent = accents[i];
-                slot.BaseBackground = Color.Lerp(KungFuPanelColor, accents[i], 0.16f);
-                slot.Glow = 0f;
-
-                slotRect.anchorMin = new Vector2(0f, 0f);
-                slotRect.anchorMax = new Vector2(0f, 0f);
-                slotRect.pivot = new Vector2(0f, 0f);
-                slotRect.anchoredPosition = new Vector2(slotStartX + i * (slotWidth + slotGap), slotY);
-                slotRect.sizeDelta = new Vector2(slotWidth, slotHeight);
-                slotRect.localScale = Vector3.one;
-
-                Image slotBg = slotRect.GetComponent<Image>();
-                if (slotBg == null) slotBg = slotRect.gameObject.AddComponent<Image>();
-                slotBg.sprite = white;
-                slotBg.type = Image.Type.Simple;
-                slotBg.color = slot.BaseBackground;
-                slotBg.raycastTarget = false;
-                slot.Background = slotBg;
-
-                // 상단 액센트 스트립
-                RectTransform accentRect = FindOrCreateUI(slotRect, "Accent");
-                if (accentRect != null)
-                {
-                    accentRect.anchorMin = new Vector2(0f, 1f);
-                    accentRect.anchorMax = new Vector2(1f, 1f);
-                    accentRect.pivot = new Vector2(0.5f, 1f);
-                    accentRect.anchoredPosition = Vector2.zero;
-                    accentRect.sizeDelta = new Vector2(0f, 4f);
-
-                    Image accent = accentRect.GetComponent<Image>();
-                    if (accent == null) accent = accentRect.gameObject.AddComponent<Image>();
-                    accent.sprite = white;
-                    accent.type = Image.Type.Simple;
-                    accent.color = accents[i];
-                    accent.raycastTarget = false;
-                    slot.AccentStrip = accent;
-                }
-
-                // 키 입력 라벨
-                RectTransform keyRect = FindOrCreateUI(slotRect, "KeyText");
-                if (keyRect != null)
-                {
-                    keyRect.anchorMin = new Vector2(0f, 1f);
-                    keyRect.anchorMax = new Vector2(1f, 1f);
-                    keyRect.pivot = new Vector2(0.5f, 1f);
-                    keyRect.anchoredPosition = new Vector2(0f, -6f);
-                    keyRect.sizeDelta = new Vector2(-8f, 15f);
-
-                    Text keyText = PrepareText(keyRect, 11, FontStyle.Bold,
-                        new Color(0.96f, 0.92f, 0.80f, 0.95f), TextAnchor.MiddleCenter);
-                    if (keyText != null)
-                    {
-                        keyText.text = keys[i];
-                        keyText.font = font;
-                        keyText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                        keyText.verticalOverflow = VerticalWrapMode.Truncate;
-                        keyText.raycastTarget = false;
-                    }
-                    slot.KeyText = keyText;
-                }
-
-                // 기술 이름
-                RectTransform nameRect = FindOrCreateUI(slotRect, "NameText");
-                if (nameRect != null)
-                {
-                    nameRect.anchorMin = new Vector2(0f, 0f);
-                    nameRect.anchorMax = new Vector2(1f, 1f);
-                    nameRect.offsetMin = new Vector2(4f, 6f);
-                    nameRect.offsetMax = new Vector2(-4f, -22f);
-
-                    Text nameText = PrepareText(nameRect, 13, FontStyle.Bold,
-                        new Color(0.98f, 0.97f, 0.92f, 1f), TextAnchor.MiddleCenter);
-                    if (nameText != null)
-                    {
-                        nameText.text = names[i];
-                        nameText.font = font;
-                        nameText.horizontalOverflow = HorizontalWrapMode.Wrap;
-                        nameText.verticalOverflow = VerticalWrapMode.Truncate;
-                        nameText.resizeTextForBestFit = true;
-                        nameText.resizeTextMinSize = 9;
-                        nameText.resizeTextMaxSize = 13;
-                        nameText.raycastTarget = false;
-                    }
-                    slot.NameText = nameText;
-                }
-
-                // 쿨타임 오버레이 (아래에서 위로 차오르는 수직 필)
-                RectTransform overlayRect = FindOrCreateUI(slotRect, "CooldownOverlay");
-                if (overlayRect != null)
-                {
-                    overlayRect.anchorMin = Vector2.zero;
-                    overlayRect.anchorMax = Vector2.one;
-                    overlayRect.offsetMin = Vector2.zero;
-                    overlayRect.offsetMax = Vector2.zero;
-                    overlayRect.localScale = Vector3.one;
-
-                    Image overlay = overlayRect.GetComponent<Image>();
-                    if (overlay == null) overlay = overlayRect.gameObject.AddComponent<Image>();
-                    overlay.sprite = white;
-                    overlay.type = Image.Type.Filled;
-                    overlay.fillMethod = Image.FillMethod.Vertical;
-                    overlay.fillOrigin = (int)Image.OriginVertical.Bottom;
-                    overlay.fillAmount = 0f;
-                    overlay.color = new Color(0f, 0f, 0f, 0.58f);
-                    overlay.raycastTarget = false;
-                    overlay.enabled = false;
-                    slot.CooldownOverlay = overlay;
-                }
-
-                // 쿨타임 남은 초
-                RectTransform timerRect = FindOrCreateUI(slotRect, "TimerText");
-                if (timerRect != null)
-                {
-                    timerRect.anchorMin = new Vector2(0f, 0.5f);
-                    timerRect.anchorMax = new Vector2(1f, 0.5f);
-                    timerRect.pivot = new Vector2(0.5f, 0.5f);
-                    timerRect.anchoredPosition = new Vector2(0f, -4f);
-                    timerRect.sizeDelta = new Vector2(-6f, 20f);
-
-                    Text timerText = PrepareText(timerRect, 15, FontStyle.Bold,
-                        new Color(1f, 0.94f, 0.72f, 0.98f), TextAnchor.MiddleCenter);
-                    if (timerText != null)
-                    {
-                        timerText.font = font;
-                        timerText.text = string.Empty;
-                        timerText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                        timerText.verticalOverflow = VerticalWrapMode.Truncate;
-                        timerText.raycastTarget = false;
-                        if (timerText.GetComponent<Outline>() == null)
-                        {
-                            Outline outline = timerText.gameObject.AddComponent<Outline>();
-                            outline.effectColor = new Color(0f, 0f, 0f, 0.8f);
-                            outline.effectDistance = new Vector2(1.5f, -1.5f);
-                        }
-                    }
-                    slot.TimerText = timerText;
-                }
-            }
-
-            UpdateKungFuSkillBar(0f, true);
-        }
-
-        private void UpdateKungFuSkillBar(float dt, bool immediate)
-        {
-            if (_kungFuSlots == null) return;
+            bool wallRunning = _player != null && _player.IsWallRunning;
+            bool airborne = _player != null && (!_player.IsGrounded || _player.IsWallRunning);
+            bool parryActive = _player != null && _player.IsParryActive;
 
             float step = immediate ? 1f : 1f - Mathf.Exp(-14f * Mathf.Max(dt, 0.0001f));
 
-            bool airborne = _player != null && !_player.IsGrounded;
-            bool parryActive = _player != null && _player.IsParryActive;
-
-            for (int i = 0; i < _kungFuSlots.Length; i++)
+            for (int i = 0; i < _kungFuCards.Length; i++)
             {
-                KungFuSkillSlot slot = _kungFuSlots[i];
-                if (slot == null) continue;
+                SkillCard card = _kungFuCards[i];
+                if (card == null) continue;
 
                 float remaining = 0f;
                 float cooldown = 0f;
@@ -932,157 +1553,190 @@ namespace Nyangrak
                 float ratio = cooldown > 0.001f ? Mathf.Clamp01(remaining / cooldown) : 0f;
                 bool onCooldown = remaining > 0.01f;
 
-                if (slot.CooldownOverlay != null)
+                if (!immediate && card.WasOnCooldown && !onCooldown) card.PopTime = 0f;
+                card.WasOnCooldown = onCooldown;
+
+                if (card.CooldownOverlay != null)
                 {
-                    slot.CooldownOverlay.fillAmount = ratio;
-                    slot.CooldownOverlay.enabled = onCooldown;
+                    card.CooldownOverlay.fillAmount = ratio;
+                    card.CooldownOverlay.enabled = onCooldown;
                 }
 
-                if (slot.TimerText != null)
+                if (card.TimerText != null)
                 {
-                    slot.TimerText.text = onCooldown ? $"{remaining:0.0}s" : string.Empty;
-                    slot.TimerText.enabled = onCooldown;
+                    card.TimerText.text = onCooldown ? $"{remaining:0.0}s" : string.Empty;
+                    card.TimerText.enabled = onCooldown;
                 }
 
-                // 상태 하이라이트 목표치 계산
-                float targetGlow = 0f;
-                Color tint = slot.BaseBackground;
+                float glow = 0f;
+                Color border = card.BaseBorder;
+                Color strip = card.Accent;
+                Color labelColor = NyangrakUIKit.PaperCream;
 
                 if (i == 1)
                 {
-                    // 공중: 하늘빛 골드로 강하게 점등
-                    targetGlow = airborne ? 1f : 0f;
-                    tint = airborne ? KungFuGroundedHighlight : slot.BaseBackground;
+                    // Air dive slot: electric cyan while wall-running, gold-tinged when airborne.
+                    if (card.Label != null)
+                    {
+                        string desired = wallRunning ? "벽차기!!" : (airborne ? "공중급강하" : "급강하");
+                        if (card.Label.text != desired) card.Label.text = desired;
+                    }
+
+                    if (wallRunning)
+                    {
+                        float pulse = (Mathf.Sin(Time.unscaledTime * 13f) + 1f) * 0.5f;
+                        glow = Mathf.Lerp(0.82f, 1f, pulse);
+                        border = Color.Lerp(NyangrakUIKit.NeonCyan, NyangrakUIKit.HazardYellow, pulse * 0.55f);
+                        strip = Color.Lerp(NyangrakUIKit.NeonCyan, NyangrakUIKit.HazardYellow, pulse * 0.4f);
+                        labelColor = NyangrakUIKit.NeonCyan;
+                    }
+                    else if (airborne)
+                    {
+                        glow = 1f;
+                        border = NyangrakUIKit.NeonCyan;
+                        strip = NyangrakUIKit.NeonCyan;
+                        labelColor = NyangrakUIKit.NeonCyan;
+                    }
                 }
-                else if (i == 2)
+                else if (i == 2 && parryActive)
                 {
-                    // 반격 발동: 옥빛 골드로 맥동
-                    if (parryActive)
-                    {
-                        float pulse = (Mathf.Sin(Time.unscaledTime * 11f) + 1f) * 0.5f;
-                        targetGlow = Mathf.Lerp(0.6f, 1f, pulse);
-                        tint = Color.Lerp(slot.Accent, new Color(1f, 0.90f, 0.42f, 1f), pulse * 0.75f);
-                    }
-                    else if (onCooldown)
-                    {
-                        targetGlow = 0f;
-                        tint = Color.Lerp(slot.BaseBackground, new Color(0.10f, 0.10f, 0.12f, 0.9f), 0.45f);
-                    }
+                    // Parry stance: jade/gold heartbeat.
+                    float pulse = (Mathf.Sin(Time.unscaledTime * 11f) + 1f) * 0.5f;
+                    glow = Mathf.Lerp(0.6f, 1f, pulse);
+                    border = Color.Lerp(NyangrakUIKit.JadeMint, NyangrakUIKit.HazardYellow, pulse);
+                    strip = Color.Lerp(NyangrakUIKit.JadeMint, NyangrakUIKit.HazardYellow, pulse * 0.75f);
+                    labelColor = Color.Lerp(NyangrakUIKit.JadeMint, NyangrakUIKit.HazardYellow, pulse);
                 }
                 else if (onCooldown)
                 {
-                    tint = Color.Lerp(slot.BaseBackground, new Color(0.10f, 0.10f, 0.12f, 0.9f), 0.45f);
+                    border = Color.Lerp(card.BaseBorder, NyangrakUIKit.AsphaltLight, 0.55f);
+                    strip = Color.Lerp(card.Accent, NyangrakUIKit.InkBlack, 0.55f);
+                    labelColor = NyangrakUIKit.MutedInk;
                 }
 
-                slot.Glow = immediate ? targetGlow : Mathf.Lerp(slot.Glow, targetGlow, step);
-
-                if (slot.Background != null)
+                if (card.Border != null)
                 {
-                    Color bg = Color.Lerp(tint, Color.white, slot.Glow * 0.22f);
-                    slot.Background.color = immediate ? bg : Color.Lerp(slot.Background.color, bg, step);
+                    card.Border.color = immediate
+                        ? border
+                        : Color.Lerp(card.Border.color, border, step);
                 }
 
-                if (slot.AccentStrip != null)
+                if (card.AccentStrip != null)
                 {
-                    Color accent = Color.Lerp(slot.Accent, Color.white, slot.Glow * 0.55f);
-                    accent.a = Mathf.Clamp01(slot.Accent.a + slot.Glow * 0.1f);
-                    slot.AccentStrip.color = accent;
+                    card.AccentStrip.color = immediate
+                        ? strip
+                        : Color.Lerp(card.AccentStrip.color, strip, step);
                 }
 
-                // 살아 있는 상태 하이라이트는 슬롯을 살짝 부풀린다.
-                if (slot.Rect != null)
+                if (card.Label != null)
                 {
-                    float scale = 1f + slot.Glow * 0.06f;
-                    slot.Rect.localScale = immediate ? Vector3.one * scale
-                        : Vector3.Lerp(slot.Rect.localScale, Vector3.one * scale, step);
+                    card.Label.color = immediate
+                        ? labelColor
+                        : Color.Lerp(card.Label.color, labelColor, step);
                 }
+
+                ApplyCardPop(card, dt, immediate, glow);
             }
         }
 
-        private void BuildScreenFlash(Transform hudTransform)
+        private void UpdateReadyGlow(float dt)
         {
-            // Canvas 바로 아래에 두고 마지막 sibling으로 올려 HUD 위에 그린다.
-            Transform parent = hudTransform.parent != null ? hudTransform.parent : hudTransform;
+            // Always run the F-card pop, even before the combat component exists.
+            ApplyCardPop(_fCard, dt, false, 0f);
 
-            RectTransform flashRect = FindOrCreateUI(parent, "ScreenFlashOverlay");
-            if (flashRect == null) return;
+            if (_combat == null) return;
 
-            flashRect.anchorMin = Vector2.zero;
-            flashRect.anchorMax = Vector2.one;
-            flashRect.pivot = new Vector2(0.5f, 0.5f);
-            flashRect.offsetMin = Vector2.zero;
-            flashRect.offsetMax = Vector2.zero;
-            flashRect.localScale = Vector3.one;
+            bool ready = _combat.IsFReady;
 
-            _screenFlash = flashRect.GetComponent<Image>();
-            if (_screenFlash == null) _screenFlash = flashRect.gameObject.AddComponent<Image>();
-            _screenFlash.sprite = GetRuntimeWhiteSprite();
-            _screenFlash.type = Image.Type.Simple;
-            _screenFlash.raycastTarget = false;
-            _screenFlash.enabled = true;
-            _screenFlash.color = new Color(1f, 1f, 1f, 0f);
-
-            flashRect.SetAsLastSibling();
-        }
-
-        /// <summary>
-        /// fillAmount/단색 배경에 쓸 런타임 1x1 흰 스프라이트.
-        /// (uGUI Image는 스프라이트가 없으면 Filled 타입이 동작하지 않는다.)
-        /// </summary>
-        private static Sprite GetRuntimeWhiteSprite()
-        {
-            if (_runtimeWhiteSprite != null) return _runtimeWhiteSprite;
-
-            Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false);
-            tex.name = "HUD_RuntimeWhite";
-            tex.hideFlags = HideFlags.HideAndDontSave;
-
-            Color32[] pixels = new Color32[16];
-            for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32(255, 255, 255, 255);
-            tex.SetPixels32(pixels);
-            tex.Apply();
-
-            _runtimeWhiteSprite = Sprite.Create(tex, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f), 100f);
-            _runtimeWhiteSprite.name = "HUD_RuntimeWhiteSprite";
-            _runtimeWhiteSprite.hideFlags = HideFlags.HideAndDontSave;
-            return _runtimeWhiteSprite;
-        }
-
-        private static RectTransform FindOrCreateUI(Transform parent, string name)
-        {
-            if (parent == null) return null;
-
-            Transform existing = parent.Find(name);
-            if (existing != null)
+            if (ready && !_fWasReady && _fCard != null)
             {
-                // 이미 누군가 만들어 둔 오브젝트는 그대로 재사용한다.
-                // (일반 Transform에는 RectTransform을 덧붙일 수 없으므로 그 경우는 건너뛴다.)
-                return existing as RectTransform;
+                _fCard.PopTime = 0f;
+            }
+            _fWasReady = ready;
+
+            if (fReadyGlow != null)
+            {
+                if (!ready)
+                {
+                    SetAlpha(fReadyGlow, 0f);
+                    fReadyGlow.rectTransform.localScale = _fGlowBaseScale;
+                }
+                else
+                {
+                    float pulse = (Mathf.Sin(Time.unscaledTime * readyPulseSpeed) + 1f) * 0.5f;
+                    SetAlpha(fReadyGlow, Mathf.Lerp(0.28f, 0.80f, pulse));
+                    fReadyGlow.rectTransform.localScale = _fGlowBaseScale * Mathf.Lerp(1f, 1.05f, pulse);
+                }
             }
 
-            GameObject obj = new GameObject(name, typeof(RectTransform));
-            obj.transform.SetParent(parent, false);
-            return obj.GetComponent<RectTransform>();
+            if (_fCard != null && _fCard.Border != null)
+            {
+                Color target = ready
+                    ? Color.Lerp(NyangrakUIKit.HazardYellow, NyangrakUIKit.StreetOrange,
+                        (Mathf.Sin(Time.unscaledTime * readyPulseSpeed) + 1f) * 0.5f)
+                    : NyangrakUIKit.InkBlack;
+                _fCard.Border.color = Color.Lerp(_fCard.Border.color, target, 1f - Mathf.Exp(-10f * Mathf.Max(dt, 0.0001f)));
+            }
+
+            if (fGaugeFill != null)
+            {
+                fGaugeFill.color = ready
+                    ? Color.Lerp(new Color(1f, 0.58f, 0.12f, 0.92f), new Color(1f, 0.90f, 0.35f, 0.95f),
+                        (Mathf.Sin(Time.unscaledTime * readyPulseSpeed) + 1f) * 0.5f)
+                    : _fGaugeBaseColor;
+            }
         }
 
-        /// <summary>생성된 uGUI Text에 한글 폰트·정렬·raycast 차단을 일괄 적용한다.</summary>
-        private static Text PrepareText(RectTransform rect, int fontSize, FontStyle style, Color color, TextAnchor anchor)
+        private void UpdateBossBar(float dt)
         {
-            if (rect == null) return null;
+            if (_bossBarTarget == null || !_bossBarTarget.IsVisible) return;
+            if (_targetBossHPmax <= 0.001f) return;
 
-            Text text = rect.GetComponent<Text>();
-            if (text == null) text = rect.gameObject.AddComponent<Text>();
+            _targetBossHPmax = Mathf.Max(1f, _targetBossHPmax);
 
-            text.font = FontHelper.GetKoreanFont();
-            text.fontSize = fontSize;
-            text.fontStyle = style;
-            text.color = color;
-            text.alignment = anchor;
-            text.horizontalOverflow = HorizontalWrapMode.Overflow;
-            text.verticalOverflow = VerticalWrapMode.Overflow;
-            text.supportRichText = true;
-            text.raycastTarget = false;
-            return text;
+            _displayBossHP = Mathf.Lerp(
+                _displayBossHP, _targetBossHP,
+                1f - Mathf.Exp(-Mathf.Max(0.01f, bossBarSmoothSpeed) * dt));
+
+            float ratio = Mathf.Clamp01(_displayBossHP / _targetBossHPmax);
+
+            if (bossHpFill != null)
+            {
+                bossHpFill.fillAmount = ratio;
+            }
+
+            UpdateTrail(ref _bossHpTrailRatio, ref _bossHpTrailHold, ratio, 0.5f, 4.5f, dt);
+
+            if (_bossHpTrailFill != null)
+            {
+                _bossHpTrailFill.fillAmount = _bossHpTrailRatio;
+            }
+
+            if (bossHpText != null)
+            {
+                bossHpText.text = $"{Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP))} / {Mathf.CeilToInt(_targetBossHPmax)}";
+            }
+
+            // Phase notch pulses once the boss crosses 50%.
+            if (_bossPhaseNotch != null)
+            {
+                float pulse = (Mathf.Sin(Time.unscaledTime * 7f) + 1f) * 0.5f;
+                _bossPhaseNotch.color = _bossPhase2
+                    ? Color.Lerp(NyangrakUIKit.AlleyCrimson, NyangrakUIKit.HazardYellow, pulse * 0.6f)
+                    : new Color(1f, 0.97f, 0.86f, 1f);
+            }
+
+            // Fiery PHASE 2 badge pulse.
+            if (_bossPhaseBadgeRoot != null && _bossPhase2)
+            {
+                float pulse2 = (Mathf.Sin(Time.unscaledTime * readyPulseSpeed) + 1f) * 0.5f;
+                float s = Mathf.Lerp(1f, 1.06f, pulse2);
+                _bossPhaseBadgeRoot.localScale = new Vector3(s, s, 1f);
+            }
+            else if (_bossPhaseBadgeRoot != null)
+            {
+                _bossPhaseBadgeRoot.localScale = Vector3.one;
+            }
         }
 
         private void UpdateComboFeedback(float dt, bool immediate)
@@ -1095,26 +1749,23 @@ namespace Nyangrak
             if (!immediate && _lastComboCount >= 0 &&
                 (combo > _lastComboCount || (counterBuff && !_lastHasCounterBuff)))
             {
-                // 콤보가 늘거나 카운터 버프가 켜진 순간 통통 튀는 연출 시작.
                 _comboPunchTime = 0f;
             }
             _lastComboCount = combo;
             _lastHasCounterBuff = counterBuff;
 
-            // ── 큰 콤보 숫자 ──
             if (_comboCountText != null)
             {
                 _comboCountText.text = combo >= 2 ? $"{combo} HIT!" : string.Empty;
 
                 Color countColor;
-                if (combo >= 15) countColor = new Color(1f, 0.22f, 0.1f, 1f);
+                if (combo >= 15) countColor = NyangrakUIKit.AlleyCrimson;
                 else if (combo >= 10) countColor = new Color(1f, 0.45f, 0.12f, 1f);
-                else if (combo >= 5) countColor = new Color(1f, 0.68f, 0.16f, 1f);
-                else countColor = new Color(1f, 0.93f, 0.42f, 1f);
+                else if (combo >= 5) countColor = NyangrakUIKit.StreetOrange;
+                else countColor = NyangrakUIKit.HazardYellow;
 
                 if (combo >= 10)
                 {
-                    // 고콤보 구간은 불타는 느낌으로 살짝 일렁인다.
                     float flicker = (Mathf.Sin(Time.unscaledTime * 9f) + 1f) * 0.5f;
                     countColor = Color.Lerp(countColor, new Color(1f, 0.85f, 0.55f, 1f), flicker * 0.35f);
                 }
@@ -1122,74 +1773,72 @@ namespace Nyangrak
                 _comboCountText.color = countColor;
             }
 
-            // ── 랭크 / 버프 ──
             if (_comboRankText != null)
             {
+                Color rankColor = NyangrakUIKit.HazardYellow;
+                Color rankBg = new Color(1f, 0.43f, 0.10f, 0.22f);
+
                 if (counterBuff)
                 {
-                    _comboRankText.text = "⚡ 카운터 강타 준비! (1.5배)";
-                    _comboRankText.color = new Color(1f, 0.86f, 0.24f, 1f);
+                    _comboRankText.text = "⚡ 카운터 강타 1.5배!";
+                    float pulse = (Mathf.Sin(Time.unscaledTime * 8f) + 1f) * 0.5f;
+                    rankColor = Color.Lerp(NyangrakUIKit.HazardYellow, NyangrakUIKit.PaperCream, pulse);
+                    rankBg = new Color(1f, 0.83f, 0.17f, Mathf.Lerp(0.22f, 0.42f, pulse));
                 }
                 else if (combo >= 15)
                 {
-                    _comboRankText.text = "전설의 냥락!! (+25% DMG)";
-                    _comboRankText.color = new Color(1f, 0.32f, 0.18f, 1f);
+                    _comboRankText.text = "전설의 냥락!! +25%";
+                    rankColor = new Color(1f, 0.45f, 0.32f, 1f);
+                    rankBg = new Color(0.98f, 0.19f, 0.30f, 0.30f);
                 }
                 else if (combo >= 10)
                 {
-                    _comboRankText.text = "골목 주먹왕! (+15% DMG)";
-                    _comboRankText.color = new Color(1f, 0.55f, 0.16f, 1f);
+                    _comboRankText.text = "골목 주먹왕! +15%";
+                    rankColor = new Color(1f, 0.66f, 0.28f, 1f);
+                    rankBg = new Color(1f, 0.43f, 0.10f, 0.28f);
                 }
                 else if (combo >= 5)
                 {
-                    _comboRankText.text = "거친 고양이! (+5% DMG)";
-                    _comboRankText.color = new Color(1f, 0.78f, 0.28f, 1f);
+                    _comboRankText.text = "거친 고양이! +5%";
+                    rankColor = NyangrakUIKit.StreetOrange;
+                    rankBg = new Color(1f, 0.43f, 0.10f, 0.22f);
                 }
                 else if (combo >= 2)
                 {
                     _comboRankText.text = "냥냥 콤보!";
-                    _comboRankText.color = new Color(1f, 0.9f, 0.55f, 1f);
+                    rankColor = NyangrakUIKit.HazardYellow;
+                    rankBg = new Color(1f, 0.83f, 0.17f, 0.16f);
                 }
                 else
                 {
                     _comboRankText.text = string.Empty;
                 }
+
+                _comboRankText.color = rankColor;
+                if (_comboRankBg != null)
+                {
+                    _comboRankBg.color = immediate
+                        ? rankBg
+                        : Color.Lerp(_comboRankBg.color, rankBg, 1f - Mathf.Exp(-10f * Mathf.Max(dt, 0.0001f)));
+                }
             }
 
-            // ── 콤보 잔여 시간 바 ──
             if (_comboTimerFill != null)
             {
                 float ratio = _combat != null ? Mathf.Clamp01(_combat.ComboTimerNormalized) : 0f;
                 _comboTimerFill.fillAmount = ratio;
                 _comboTimerFill.color = Color.Lerp(
-                    new Color(0.9f, 0.2f, 0.14f, 0.92f),
-                    new Color(1f, 0.86f, 0.28f, 0.95f),
+                    NyangrakUIKit.AlleyCrimson,
+                    NyangrakUIKit.HazardYellow,
                     ratio);
             }
 
-            // ── 표시/숨김 ──
             bool show = combo >= 2 || counterBuff;
             float targetAlpha = show ? 1f : 0f;
             _comboGroup.alpha = immediate
                 ? targetAlpha
                 : Mathf.MoveTowards(_comboGroup.alpha, targetAlpha, dt * 6f);
 
-            // 큰 숫자가 없을 때는 랭크 텍스트를 카드 세로 중앙으로 모아 준다.
-            if (_comboRankRect != null)
-            {
-                bool hasCount = combo >= 2;
-                float rankMin = hasCount ? 0.16f : 0.3f;
-                float rankMax = hasCount ? 0.36f : 0.78f;
-                if (!Mathf.Approximately(_comboRankRect.anchorMin.y, rankMin))
-                {
-                    _comboRankRect.anchorMin = new Vector2(0f, rankMin);
-                    _comboRankRect.anchorMax = new Vector2(1f, rankMax);
-                    _comboRankRect.offsetMin = new Vector2(10f, 0f);
-                    _comboRankRect.offsetMax = new Vector2(-10f, 0f);
-                }
-            }
-
-            // ── 펀치 스케일 (1.32 → 1.0 탄성) ──
             if (_comboCountText != null)
             {
                 if (immediate)
@@ -1202,9 +1851,8 @@ namespace Nyangrak
                     _comboPunchTime += dt;
                     float t = Mathf.Clamp01(_comboPunchTime / ComboPunchDuration);
 
-                    // 1.32에서 시작해 감쇠 진동으로 1.0에 탄성 복귀.
-                    float scale = 1f + 0.32f * Mathf.Exp(-6f * t) * Mathf.Cos(t * Mathf.PI * 2.2f);
-
+                    // 1.34 → 1.0 elastic punch.
+                    float scale = 1f + 0.34f * Mathf.Exp(-6f * t) * Mathf.Cos(t * Mathf.PI * 2.2f);
                     _comboCountText.rectTransform.localScale = new Vector3(scale, scale, 1f);
                 }
                 else
@@ -1214,8 +1862,47 @@ namespace Nyangrak
             }
         }
 
+        private void UpdateWallRunIndicator(float dt)
+        {
+            if (_wallRunGroup == null) return;
+
+            bool active = _player != null && _player.IsWallRunning;
+            _wallRunAlpha = Mathf.MoveTowards(_wallRunAlpha, active ? 1f : 0f, dt * 7f);
+            _wallRunGroup.alpha = _wallRunAlpha;
+
+            if (_wallRunFill == null) return;
+
+            float ratio = _player != null ? Mathf.Clamp01(_player.WallRunStaminaRatio) : 0f;
+            float step = 1f - Mathf.Exp(-12f * Mathf.Max(dt, 0.0001f));
+            _wallRunFill.fillAmount = Mathf.Lerp(_wallRunFill.fillAmount, ratio, step);
+
+            // Cyan at full grip, gold as the wall run runs out.
+            _wallRunFill.color = Color.Lerp(
+                NyangrakUIKit.HazardYellow, NyangrakUIKit.NeonCyan, ratio);
+        }
+
+        private void UpdateInteractBob(float dt)
+        {
+            if (_interactRootRect == null) return;
+
+            bool visible = _interactTarget != null && _interactTarget.IsVisible;
+            float targetY = visible ? Mathf.Sin(Time.unscaledTime * 3.4f) * 3f : 0f;
+            Vector2 current = _interactRootRect.anchoredPosition;
+            current.y = Mathf.Lerp(current.y, _interactBasePos.y + targetY, 1f - Mathf.Exp(-8f * Mathf.Max(dt, 0.0001f)));
+            _interactRootRect.anchoredPosition = current;
+        }
+
+        private void UpdateHudVisibility()
+        {
+            if (_gm == null) return;
+
+            GameState state = _gm.CurrentState;
+            bool visible = state == GameState.Playing || state == GameState.Shop || state == GameState.BossIntro;
+            _hudTarget.Set(visible);
+        }
+
         // ──────────────────────────────────────────────
-        // 플레이어 이벤트 구독 (피격 / 저스트 회피)
+        // Screen flash feedback (damage / dodge / parry / wall jump)
         // ──────────────────────────────────────────────
 
         private void SyncPlayerEvents()
@@ -1238,6 +1925,7 @@ namespace Nyangrak
             _player.OnPlayerDamaged += HandlePlayerDamaged;
             _player.OnPerfectDodge += HandlePerfectDodge;
             _player.OnParrySuccess += HandleParrySuccess;
+            _player.OnWallJump += HandleWallJump;
             _playerEventsTarget = _player;
             _playerEventsSubscribed = true;
         }
@@ -1251,6 +1939,7 @@ namespace Nyangrak
                 _playerEventsTarget.OnPlayerDamaged -= HandlePlayerDamaged;
                 _playerEventsTarget.OnPerfectDodge -= HandlePerfectDodge;
                 _playerEventsTarget.OnParrySuccess -= HandleParrySuccess;
+                _playerEventsTarget.OnWallJump -= HandleWallJump;
             }
 
             _playerEventsTarget = null;
@@ -1259,17 +1948,26 @@ namespace Nyangrak
 
         private void HandlePlayerDamaged()
         {
-            TriggerScreenFlash(new Color(0.95f, 0.12f, 0.1f, 0.34f), 0.32f);
+            // Portrait recoil + crimson tint flash on the hero plate.
+            _heroPortraitShakeTime = 0f;
+            _heroPortraitTintTime = 0f;
+            _hpTrailHold = 0f;
+            TriggerScreenFlash(new Color(0.95f, 0.12f, 0.1f, 0.30f), 0.32f);
         }
 
         private void HandlePerfectDodge()
         {
-            TriggerScreenFlash(new Color(1f, 0.88f, 0.25f, 0.30f), 0.38f);
+            TriggerScreenFlash(new Color(1f, 0.88f, 0.25f, 0.28f), 0.38f);
         }
 
         private void HandleParrySuccess()
         {
-            TriggerScreenFlash(new Color(0.28f, 0.98f, 0.80f, 0.34f), 0.40f);
+            TriggerScreenFlash(new Color(0.28f, 0.98f, 0.80f, 0.32f), 0.40f);
+        }
+
+        private void HandleWallJump()
+        {
+            TriggerScreenFlash(new Color(0.35f, 0.92f, 1f, 0.14f), 0.18f);
         }
 
         private void TriggerScreenFlash(Color color, float duration)
@@ -1310,14 +2008,15 @@ namespace Nyangrak
         }
 
         // ──────────────────────────────────────────────
-        // 이벤트 핸들러
+        // GameManager event handlers
         // ──────────────────────────────────────────────
 
         private void HandleStateChanged(GameState state)
         {
             UpdateHudVisibility();
 
-            bool showBossBar = (state == GameState.Playing || state == GameState.BossIntro) && _gm != null && _gm.IsBossFightActive;
+            bool showBossBar = (state == GameState.Playing || state == GameState.BossIntro)
+                && _gm != null && _gm.IsBossFightActive;
             if (state == GameState.Victory || state == GameState.GameOver || state == GameState.Title)
             {
                 showBossBar = false;
@@ -1350,21 +2049,36 @@ namespace Nyangrak
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null) return;
 
+            if (_lastCaps >= 0 && _gm.BottleCaps > _lastCaps)
+            {
+                _capsPopTime = 0f;
+            }
+            _lastCaps = _gm.BottleCaps;
+
             if (bottleCapText != null)
             {
-                bottleCapText.text = $"병뚜껑 {_gm.BottleCaps}개";
+                bottleCapText.text = $"병뚜껑 {_gm.BottleCaps}";
             }
 
             if (tunaCanText != null)
             {
-                tunaCanText.text = $"[1] 참치캔 x{_gm.TunaCans}";
+                tunaCanText.text = $"참치 x{_gm.TunaCans}";
+                tunaCanText.color = _gm.TunaCans > 0
+                    ? NyangrakUIKit.PaperCream
+                    : NyangrakUIKit.MutedInk;
+            }
+
+            if (_tunaCard != null && _tunaCard.Icon != null)
+            {
+                _tunaCard.Icon.color = _gm.TunaCans > 0
+                    ? NyangrakUIKit.JadeMint
+                    : new Color(0.55f, 0.60f, 0.66f, 0.55f);
             }
         }
 
         private void HandleBannerMessage(string message, float duration)
         {
             if (_bannerTarget == null) return;
-
             if (_bannerRoutine != null)
             {
                 StopCoroutine(_bannerRoutine);
@@ -1396,7 +2110,7 @@ namespace Nyangrak
 
         private void SetInteractPrompt(bool visible, string text)
         {
-            _interactTarget.Set(visible);
+            if (_interactTarget != null) _interactTarget.Set(visible);
 
             if (interactPromptText != null)
             {
@@ -1406,6 +2120,8 @@ namespace Nyangrak
 
         private void HandleBossHealthChanged(string bossName, float currentHp, float maxHp, bool isPhase2)
         {
+            if (_bossBarTarget == null) return;
+
             _targetBossHPmax = Mathf.Max(1f, maxHp);
 
             // 보스가 바뀌었거나 페이즈가 넘어가 최대 HP가 달라진 경우엔 즉시 반영한다.
@@ -1415,20 +2131,21 @@ namespace Nyangrak
             if (maxChanged || !_bossBarTarget.IsVisible)
             {
                 _displayBossHP = currentHp;
+                _bossHpTrailRatio = Mathf.Clamp01(currentHp / _targetBossHPmax);
+                _bossHpTrailHold = 0f;
             }
 
-            if (bossNameText != null) bossNameText.text = bossName;
-
-            if (bossPhaseText != null)
+            if (bossNameText != null)
             {
-                bossPhaseText.text = isPhase2 ? "PHASE 2 — 츄르 폭주!" : "PHASE 1";
-                bossPhaseText.color = isPhase2 ? new Color(1f, 0.35f, 0.25f) : new Color(1f, 0.85f, 0.4f);
+                bossNameText.text = string.IsNullOrEmpty(bossName) ? "골목대장 뚱호" : bossName;
             }
+
+            ApplyBossPhase(isPhase2);
 
             if (bossHpFill != null)
             {
                 bossHpFill.fillAmount = Mathf.Clamp01(_displayBossHP / _displayBossHPmax);
-                bossHpFill.color = isPhase2 ? new Color(0.95f, 0.2f, 0.2f) : new Color(0.85f, 0.25f, 0.3f);
+                bossHpFill.color = NyangrakUIKit.AlleyCrimson;
             }
 
             if (bossHpText != null)
@@ -1442,6 +2159,37 @@ namespace Nyangrak
             }
         }
 
+        private void ApplyBossPhase(bool isPhase2)
+        {
+            if (bossPhaseText != null)
+            {
+                bossPhaseText.text = isPhase2 ? "⚠ 츄르 폭주! PHASE 2" : "PHASE 1";
+                bossPhaseText.color = NyangrakUIKit.InkBlack;
+            }
+
+            if (_bossPhaseBadgeFill != null)
+            {
+                _bossPhaseBadgeFill.color = isPhase2 ? NyangrakUIKit.AlleyCrimson : NyangrakUIKit.HazardYellow;
+            }
+
+            if (bossPhaseText != null)
+            {
+                bossPhaseText.color = isPhase2 ? NyangrakUIKit.PaperCream : NyangrakUIKit.InkBlack;
+            }
+
+            if (_bossHazardStripe != null)
+            {
+                _bossHazardStripe.sprite = NyangrakUIKit.GetHazardStripeSprite(isPhase2);
+            }
+
+            _bossPhase2 = isPhase2;
+
+            if (_bossPortraitRoot != null)
+            {
+                _bossPortraitRoot.localRotation = Quaternion.Euler(0f, 0f, isPhase2 ? 4.5f : 2f);
+            }
+        }
+
         private void HandleBossBarVisibilityChanged(bool visible)
         {
             SetBossBarVisible(visible, true);
@@ -1449,11 +2197,12 @@ namespace Nyangrak
 
         private void SetBossBarVisible(bool visible, bool resetFill)
         {
-            _bossBarTarget.Set(visible);
+            if (_bossBarTarget != null) _bossBarTarget.Set(visible);
 
             if (resetFill && bossHpFill != null)
             {
                 bossHpFill.fillAmount = 1f;
+                _bossHpTrailRatio = 1f;
             }
         }
 

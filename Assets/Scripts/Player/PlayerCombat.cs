@@ -33,6 +33,7 @@ namespace Nyangrak
         [Header("Combo & Buffs")]
         [SerializeField] private float comboDecayDuration = 3.6f;
         [SerializeField] private float punchInputBufferWindow = 0.22f;
+        [SerializeField] private float skillInputBufferWindow = 0.18f;
         [SerializeField] private float counterBuffDuration = 2.8f;
 
         public float QCooldown => qCooldown;
@@ -60,10 +61,24 @@ namespace Nyangrak
         public bool HasCounterBuff => _counterBuffTimer > 0f;
         public float PerfectDodgeBannerTimer { get; private set; }
 
+        /// <summary>스킬 입력 큐. 스킬/공격 락 중에 눌러도 락이 풀리는 순간 즉시 발동한다.</summary>
+        private enum BufferedSkill
+        {
+            None,
+            HeavyKick,
+            Q,
+            E,
+            R,
+            C,
+            V
+        }
+
         private PlayerController _player;
         private CatProceduralAnimator _animator;
         private LineRenderer _laserLine;
         private LineRenderer _laserCoreLine;
+        private Material _laserMaterial;
+        private Material _laserCoreMaterial;
 
         private float _attackTimer;
         private int _comboIndex;
@@ -76,6 +91,9 @@ namespace Nyangrak
         private float _counterBuffTimer;
         private bool _parryCounterTriggered;
         private Coroutine _parryStanceCoroutine;
+
+        private BufferedSkill _bufferedSkill = BufferedSkill.None;
+        private float _bufferedSkillTimer;
 
         private void Awake()
         {
@@ -94,6 +112,10 @@ namespace Nyangrak
         {
             if (_player != null) _player.OnPerfectDodge -= HandlePerfectDodge;
             if (_player != null) _player.OnParrySuccess -= HandleParrySuccess;
+
+            // 빔 머티리얼은 런타임 생성물이므로 직접 정리한다.
+            if (_laserMaterial != null) Destroy(_laserMaterial);
+            if (_laserCoreMaterial != null) Destroy(_laserCoreMaterial);
         }
 
         private void HandlePerfectDodge()
@@ -116,6 +138,10 @@ namespace Nyangrak
 
         private void SetupLaserRenderer()
         {
+            // 고해상도 트레이스 텍스처로 빔을 스트리킹 에너지처럼 보이게 한다.
+            Texture2D beamTexture = Resources.Load<Texture2D>("VFX/Kenney/trace_01");
+            Texture2D coreTexture = Resources.Load<Texture2D>("VFX/Kenney/light_03");
+
             GameObject laserObj = new GameObject("LaserHissBeam");
             laserObj.transform.SetParent(transform, false);
             _laserLine = laserObj.AddComponent<LineRenderer>();
@@ -123,7 +149,9 @@ namespace Nyangrak
             _laserLine.startWidth = 0.36f;
             _laserLine.endWidth = 0.55f;
             _laserLine.useWorldSpace = true;
-            _laserLine.material = VFXHelper.CreateUrpUnlitMaterial(new Color(1f, 0.12f, 0.08f, 1f));
+            _laserLine.textureMode = LineTextureMode.Stretch;
+            _laserMaterial = CreateBeamMaterial(new Color(1f, 0.12f, 0.08f, 1f), beamTexture);
+            _laserLine.sharedMaterial = _laserMaterial;
             _laserLine.startColor = new Color(1f, 0.25f, 0.1f, 1f);
             _laserLine.endColor = new Color(1f, 0.05f, 0.2f, 0.9f);
             _laserLine.enabled = false;
@@ -136,10 +164,42 @@ namespace Nyangrak
             _laserCoreLine.startWidth = 0.14f;
             _laserCoreLine.endWidth = 0.2f;
             _laserCoreLine.useWorldSpace = true;
-            _laserCoreLine.material = VFXHelper.CreateUrpUnlitMaterial(Color.white);
+            _laserCoreLine.textureMode = LineTextureMode.Stretch;
+            _laserCoreMaterial = CreateBeamMaterial(Color.white, coreTexture);
+            _laserCoreLine.sharedMaterial = _laserCoreMaterial;
             _laserCoreLine.startColor = Color.white;
             _laserCoreLine.endColor = new Color(1f, 0.96f, 0.82f, 1f);
             _laserCoreLine.enabled = false;
+        }
+
+        /// <summary>
+        /// 레이저 빔용 가산(additive) 반투명 URP 머티리얼.
+        /// 텍스처의 알파를 살려야 빔 테두리가 딱딱한 사각형으로 보이지 않는다.
+        /// </summary>
+        private static Material CreateBeamMaterial(Color tint, Texture2D texture)
+        {
+            Material material = VFXHelper.CreateUrpUnlitMaterial(tint);
+
+            if (texture != null)
+            {
+                if (material.HasProperty("_BaseMap")) material.SetTexture("_BaseMap", texture);
+                if (material.HasProperty("_MainTex")) material.SetTexture("_MainTex", texture);
+            }
+
+            if (material.HasProperty("_Surface")) material.SetFloat("_Surface", 1f);
+            if (material.HasProperty("_Blend")) material.SetFloat("_Blend", 2f);
+            if (material.HasProperty("_SrcBlend"))
+                material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (material.HasProperty("_DstBlend"))
+                material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+            if (material.HasProperty("_ZWrite")) material.SetFloat("_ZWrite", 0f);
+            if (material.HasProperty("_AlphaClip")) material.SetFloat("_AlphaClip", 0f);
+
+            material.DisableKeyword("_ALPHATEST_ON");
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.SetOverrideTag("RenderType", "Transparent");
+            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            return material;
         }
 
         private void Update()
@@ -172,93 +232,55 @@ namespace Nyangrak
             if (_counterBuffTimer > 0f) _counterBuffTimer = Mathf.Max(0f, _counterBuffTimer - Time.deltaTime);
             if (PerfectDodgeBannerTimer > 0f) PerfectDodgeBannerTimer = Mathf.Max(0f, PerfectDodgeBannerTimer - Time.deltaTime);
             if (_bufferedPunchTimer > 0f) _bufferedPunchTimer = Mathf.Max(0f, _bufferedPunchTimer - Time.deltaTime);
+            if (_bufferedSkillTimer > 0f)
+            {
+                _bufferedSkillTimer = Mathf.Max(0f, _bufferedSkillTimer - Time.deltaTime);
+                if (_bufferedSkillTimer <= 0f) _bufferedSkill = BufferedSkill.None;
+            }
 
             if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing)
                 return;
-            if (!_player.IsAlive || _isExecutingSkill)
+            if (!_player.IsAlive)
+            {
+                _bufferedPunchTimer = 0f;
+                ClearBufferedSkill();
                 return;
+            }
 
-            // F: 냥떼 습격 (can cast anytime while idle/moving)
-            if (Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame && IsFReady)
+            bool uiBlocked = IsPointerOverUi();
+            bool canAct = !_isExecutingSkill
+                && _player.CurrentState != PlayerState.Dodge
+                && _player.CurrentState != PlayerState.Hit;
+
+            // F: 냥떼 습격 (버퍼 없이 즉시 — 벽 달리기 중이면 벽 상태를 정리하고 발동)
+            if (!uiBlocked && !_isExecutingSkill
+                && Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame && IsFReady)
             {
                 CastSwarmUltimate();
                 return;
             }
 
-            if (_player.CurrentState == PlayerState.Dodge || _player.CurrentState == PlayerState.Hit)
-                return;
+            // 락 중에도 입력을 잃지 않도록 큐에 쌓아 둔다.
+            if (!uiBlocked) CaptureSkillInputs();
 
-            // Q: 냥냥난무
-            if (Keyboard.current != null && Keyboard.current.qKey.wasPressedThisFrame && QRemaining <= 0f)
-            {
-                StartCoroutine(ExecuteFlurrySkill());
-                return;
-            }
+            if (!canAct) return;
 
-            // E: 레이저 하악질
-            if (Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame && ERemaining <= 0f)
-            {
-                StartCoroutine(ExecuteLaserSkill());
-                return;
-            }
+            // 락이 풀린 순간 대기 중이던 스킬 입력을 즉시 발동한다.
+            if (TryConsumeBufferedSkill()) return;
 
-            // R: 배치기
-            if (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame && RRemaining <= 0f)
-            {
-                StartCoroutine(ExecuteBellySlamSkill());
-                return;
-            }
-
-            // C: 태극 반격 자세
-            if (Keyboard.current != null && Keyboard.current.cKey.wasPressedThisFrame && ParryRemaining <= 0f)
-            {
-                _parryStanceCoroutine = StartCoroutine(ExecuteTaiChiParry());
-                return;
-            }
-
-            // V: 용권 선풍각
-            if (Keyboard.current != null && Keyboard.current.vKey.wasPressedThisFrame && HurricaneRemaining <= 0f)
-            {
-                StartCoroutine(ExecuteHurricaneKick());
-                return;
-            }
-
-            // 공중 좌/우 클릭: 천강 급강하 (지상 공격 판정보다 먼저 검사)
-            if (!_player.IsGrounded
+            // 공중/벽 달리기 좌클릭: 천강 급강하 (지상 공격 판정보다 먼저 검사)
+            if (!uiBlocked
                 && Mouse.current != null
-                && (Mouse.current.leftButton.wasPressedThisFrame || Mouse.current.rightButton.wasPressedThisFrame))
+                && Mouse.current.leftButton.wasPressedThisFrame
+                && (_player.IsWallRunning || !_player.IsGrounded))
             {
-                if (!(EventSystem.current != null && EventSystem.current.IsPointerOverGameObject() && Cursor.visible))
-                {
-                    StartCoroutine(ExecuteAirDiveKick());
-                    return;
-                }
-            }
-
-            // Right Click: 학권 비각 / 하단 쓸어차기
-            if (_player.IsGrounded
-                && Mouse.current != null
-                && Mouse.current.rightButton.wasPressedThisFrame
-                && HeavyKickRemaining <= 0f)
-            {
-                if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject() && Cursor.visible)
-                    return;
-
-                if (_comboIndex >= 1 && _comboResetTimer > 0f)
-                {
-                    StartCoroutine(ExecuteSweepKick());
-                    return;
-                }
-                StartCoroutine(ExecuteCraneKick());
+                StartCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
                 return;
             }
 
             // Left Click: 냥냥펀치 4-hit Kung Fu combo (0.22s input buffering)
-            if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
+            if (!uiBlocked && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
             {
-                if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject() && Cursor.visible)
-                    return;
-
                 if (_attackTimer <= 0f) StartCoroutine(PerformBasicPunchRoutine());
                 else _bufferedPunchTimer = punchInputBufferWindow;
             }
@@ -269,6 +291,106 @@ namespace Nyangrak
                 _bufferedPunchTimer = 0f;
                 StartCoroutine(PerformBasicPunchRoutine());
             }
+        }
+
+        private static bool IsPointerOverUi()
+        {
+            return EventSystem.current != null && EventSystem.current.IsPointerOverGameObject() && Cursor.visible;
+        }
+
+        /// <summary>스킬 락 중 눌린 Q/E/R/C/V/우클릭을 0.18초 큐에 보관한다.</summary>
+        private void CaptureSkillInputs()
+        {
+            if (Keyboard.current != null)
+            {
+                if (Keyboard.current.qKey.wasPressedThisFrame && QRemaining <= 0f) QueueSkill(BufferedSkill.Q);
+                if (Keyboard.current.eKey.wasPressedThisFrame && ERemaining <= 0f) QueueSkill(BufferedSkill.E);
+                if (Keyboard.current.rKey.wasPressedThisFrame && RRemaining <= 0f) QueueSkill(BufferedSkill.R);
+                if (Keyboard.current.cKey.wasPressedThisFrame && ParryRemaining <= 0f) QueueSkill(BufferedSkill.C);
+                if (Keyboard.current.vKey.wasPressedThisFrame && HurricaneRemaining <= 0f) QueueSkill(BufferedSkill.V);
+            }
+
+            if (Mouse.current != null
+                && Mouse.current.rightButton.wasPressedThisFrame
+                && (HeavyKickRemaining <= 0f || _player.IsWallRunning || !_player.IsGrounded))
+            {
+                QueueSkill(BufferedSkill.HeavyKick);
+            }
+        }
+
+        private void QueueSkill(BufferedSkill skill)
+        {
+            _bufferedSkill = skill;
+            _bufferedSkillTimer = skillInputBufferWindow;
+        }
+
+        private void ClearBufferedSkill()
+        {
+            _bufferedSkill = BufferedSkill.None;
+            _bufferedSkillTimer = 0f;
+        }
+
+        private bool TryConsumeBufferedSkill()
+        {
+            if (_bufferedSkill == BufferedSkill.None || _bufferedSkillTimer <= 0f) return false;
+
+            switch (_bufferedSkill)
+            {
+                case BufferedSkill.Q:
+                    if (QRemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    StartCoroutine(ExecuteFlurrySkill());
+                    return true;
+                case BufferedSkill.E:
+                    if (ERemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    StartCoroutine(ExecuteLaserSkill());
+                    return true;
+                case BufferedSkill.R:
+                    if (RRemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    StartCoroutine(ExecuteBellySlamSkill());
+                    return true;
+                case BufferedSkill.C:
+                    if (ParryRemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    _parryStanceCoroutine = StartCoroutine(ExecuteTaiChiParry());
+                    return true;
+                case BufferedSkill.V:
+                    if (HurricaneRemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    StartCoroutine(ExecuteHurricaneKick());
+                    return true;
+                case BufferedSkill.HeavyKick:
+                    if (_player.IsWallRunning || !_player.IsGrounded)
+                    {
+                        ClearBufferedSkill();
+                        StartCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
+                        return true;
+                    }
+                    if (HeavyKickRemaining > 0f) return false;
+                    ClearBufferedSkill();
+                    ExecuteHeavyKickFromInput();
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void ExecuteHeavyKickFromInput()
+        {
+            if (_comboIndex >= 1 && _comboResetTimer > 0f)
+            {
+                StartCoroutine(ExecuteSweepKick());
+                return;
+            }
+            StartCoroutine(ExecuteCraneKick());
+        }
+
+        /// <summary>벽 달리기 상태가 남아 있으면 스킬 시작 전에 정리한다(잔상/스태미나 꼬임 방지).</summary>
+        private void EnsureWallRunStopped()
+        {
+            if (_player != null && _player.IsWallRunning) _player.StopWallRun(true);
         }
 
         private void TriggerHitStop(float durationSeconds)
@@ -310,6 +432,7 @@ namespace Nyangrak
 
         private IEnumerator PerformBasicPunchRoutine()
         {
+            EnsureWallRunStopped();
             TryFaceNearestEnemy();
             _comboIndex = (_comboIndex % 4) + 1;
             int step = _comboIndex;
@@ -336,6 +459,12 @@ namespace Nyangrak
 
             // Sync hit & slash arc to the exact strike frame after brief anticipation!
             float windup = step == 3 ? 0.11f : step == 4 ? 0.15f : 0.07f;
+            if (step == 4)
+            {
+                // 발경장 기 모으기: 손바닥에 황금 기운이 모여든다.
+                VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.82f, 0.24f), 2.2f);
+                SoundManager.Instance?.PlaySkillCast();
+            }
             yield return new WaitForSeconds(windup);
             if (!_player.IsAlive) yield break;
 
@@ -346,18 +475,20 @@ namespace Nyangrak
             {
                 // ---- 3타: 선풍각 360° 돌려차기 ----
                 SoundManager.Instance?.PlayKungFuKick();
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, new Color(0.32f, 1f, 0.80f), 8);
 
                 Vector3 spinCenter = transform.position + Vector3.up * 1.0f + transform.forward * 0.55f;
-                float spinRadius = HasPollockWeapon ? 2.5f : 2.25f;
+                float spinRadius = HasPollockWeapon ? 2.8f : 2.55f;
                 VFXHelper.SpawnSlashArc(spinCenter, transform.rotation, new Color(0.32f, 1f, 0.80f), 1.65f, 0f, 2);
                 VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(0.32f, 1f, 0.80f), 2.3f);
 
                 int spinHits = HitEnemiesInSphere(spinCenter, spinRadius, basePunchDamage * 1.35f * (HasPollockWeapon ? pollockDamageMult : 1f),
-                    transform.forward * 4.8f, 0f, true, 10f);
+                    transform.forward * 4.8f, 0f, true, 15f);
 
                 if (spinHits > 0)
                 {
                     TriggerHitStop(0.035f);
+                    VFXHelper.SpawnHitBurstDirectional(spinCenter, transform.forward, new Color(0.32f, 1f, 0.80f), 10);
                     VFXHelper.SpawnHitRing(spinCenter, new Color(0.32f, 1f, 0.80f), 2.3f);
                     VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, HasPollockWeapon ? "북어 선풍각!" : "선풍각!", new Color(0.4f, 1f, 0.82f), 1.2f);
                     GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.22f);
@@ -380,13 +511,17 @@ namespace Nyangrak
                 VFXHelper.SpawnShockwaveRing(transform.position + transform.forward * 1.3f, new Color(1f, 0.78f, 0.22f), 2.9f);
                 VFXHelper.SpawnDustPuff(transform.position + transform.forward * 1.35f);
                 VFXHelper.SpawnSlashArc(palmCenter, transform.rotation, new Color(1f, 0.82f, 0.24f), 1.45f, 0f, 2);
+                VFXHelper.SpawnImpactCraterFlash(palmCenter, new Color(1f, 0.82f, 0.24f), 3.4f);
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, new Color(1f, 0.82f, 0.24f), 10);
 
                 int palmHits = HitEnemiesInTwoSpheres(palmCenter, 2.05f, palmCenter + transform.forward * 1.35f, 1.7f,
-                    dmg, transform.forward * 9.5f, 0.6f, true, 16f);
+                    dmg, transform.forward * 9.5f, 0.6f, true, 20f);
 
                 if (palmHits > 0)
                 {
                     TriggerHitStop(0.065f);
+                    SoundManager.Instance?.PlayHeavyImpact();
+                    VFXHelper.SpawnHitBurstDirectional(palmCenter, transform.forward, new Color(1f, 0.82f, 0.24f), 14);
                     VFXHelper.SpawnHitRing(palmCenter, new Color(1f, 0.82f, 0.24f), 2.7f);
                     GameManager.Instance?.cameraController?.PulseFov(-6f, 0.26f);
                     GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.30f);
@@ -411,11 +546,19 @@ namespace Nyangrak
             float tilt = step == 1 ? -24f : 24f;
             VFXHelper.SpawnSlashArc(hitCenter, transform.rotation, slashColor, HasPollockWeapon ? 1.45f : 1.15f, tilt, HasPollockWeapon ? 1 : 2);
 
+            // 맨손 1·2타는 웹 슬래시 아트로 발톱 자국을 또렷하게 남긴다.
+            if (!HasPollockWeapon)
+            {
+                VFXHelper.SpawnClawSlash(hitCenter, transform.rotation, slashColor, 1.5f,
+                    step == 1 ? -28f : 28f);
+            }
+
             int hits = HitEnemiesInSphere(hitCenter, radius, punchDmg, transform.forward * 2.8f, 0f, false, 12f);
 
             if (hits > 0)
             {
                 TriggerHitStop(0.022f);
+                VFXHelper.SpawnHitBurstDirectional(hitCenter, transform.forward, slashColor, 10);
                 VFXHelper.SpawnHitRing(hitCenter, HasPollockWeapon ? new Color(1f, 0.88f, 0.4f) : new Color(1f, 0.92f, 0.7f), 1.5f);
                 GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.16f);
                 GameManager.Instance?.cameraController?.Shake(0.10f, 0.09f);
@@ -427,23 +570,73 @@ namespace Nyangrak
             }
         }
 
-        private IEnumerator ExecuteAirDiveKick()
+        private IEnumerator ExecuteAirDiveKick(bool fromWallRun = false)
         {
+            // 벽 점프 연출에 쓸 법선은 StopWallRun이 지우기 전에 확보한다.
+            Vector3 wallNormal = _player.WallNormal;
+            if (_player.IsWallRunning) _player.StopWallRun(true);
+
             _isExecutingSkill = true;
-            TryFaceNearestEnemy(6.5f);
+            TryFaceNearestEnemy(fromWallRun ? 8.5f : 6.5f);
 
             _player.ApplyActionLock(PlayerState.Skill, 0.65f, false);
             _animator?.SetLoopAction(CatAnimationAction.KungFuAirDiveKick);
-            SoundManager.Instance?.PlayKungFuKick();
-            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(1f, 0.85f, 0.25f, 0.65f));
 
-            _player.SetVerticalVelocity(-16.5f);
-            _player.LaunchForwardImpulse(transform.forward * 10.5f, 0.38f);
+            if (fromWallRun)
+            {
+                // 벽차기 급강하: 벽을 박차고 더 멀리, 더 빠르게 내려꽂는다.
+                Vector3 burstNormal = wallNormal.sqrMagnitude > 0.0001f ? wallNormal.normalized : -transform.forward;
+                VFXHelper.SpawnWallJumpBurst(transform.position, burstNormal, new Color(0.4f, 0.95f, 1f));
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, new Color(0.38f, 0.98f, 1f), 10);
+                SoundManager.Instance?.PlayWallJump();
+                SoundManager.Instance?.PlayKungFuKick();
+                VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.4f, 0.95f, 1f, 0.7f));
+
+                _player.SetVerticalVelocity(-17.5f);
+                _player.LaunchForwardImpulse(transform.forward * 12.5f, 0.42f);
+            }
+            else
+            {
+                SoundManager.Instance?.PlayKungFuKick();
+                VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(1f, 0.85f, 0.25f, 0.65f));
+
+                _player.SetVerticalVelocity(-16.5f);
+                _player.LaunchForwardImpulse(transform.forward * 10.5f, 0.38f);
+            }
+
+            Color diveColor = fromWallRun ? new Color(0.5f, 1f, 1f) : new Color(1f, 0.82f, 0.25f);
 
             float elapsed = 0f;
+            float nextSpeedLineTime = 0f;
             while (!_player.IsGrounded && elapsed < 0.52f && _player.IsAlive)
             {
                 elapsed += Time.deltaTime;
+
+                // 급강하 내내 속도선을 뿌려 낙하감을 강조한다.
+                if (elapsed >= nextSpeedLineTime)
+                {
+                    nextSpeedLineTime = elapsed + 0.11f;
+                    VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, diveColor, 6);
+                }
+
+                // 적 머리 위에 닿는 순간 착지 판정을 터뜨려, 적을 지나쳐 날아가는 것을 막는다.
+                if (elapsed >= 0.04f)
+                {
+                    Collider[] nearCols = Physics.OverlapSphere(transform.position + Vector3.up * 0.7f, 1.55f, ~0, QueryTriggerInteraction.Collide);
+                    bool enemyUnderneath = false;
+                    foreach (var nearCol in nearCols)
+                    {
+                        if (nearCol.transform.IsChildOf(transform)) continue;
+                        IDamageable nearTarget = nearCol.GetComponentInParent<IDamageable>();
+                        if (nearTarget != null && nearTarget.IsAlive)
+                        {
+                            enemyUnderneath = true;
+                            break;
+                        }
+                    }
+                    if (enemyUnderneath) break;
+                }
+
                 yield return null;
             }
 
@@ -456,21 +649,30 @@ namespace Nyangrak
 
             // ---- 착지 충격 ----
             SoundManager.Instance?.PlayKungFuPalm();
-            Vector3 impactPos = transform.position + transform.forward * 0.7f;
-            VFXHelper.SpawnShockwaveRing(impactPos, new Color(1f, 0.78f, 0.22f), 3.4f);
+            SoundManager.Instance?.PlayHeavyImpact();
+            Vector3 impactPos = transform.position + transform.forward * 0.35f;
+            float impactRadius = fromWallRun ? 3.6f : 3.2f;
+            VFXHelper.SpawnShockwaveRing(impactPos, diveColor, fromWallRun ? 3.8f : 3.4f);
+            VFXHelper.SpawnImpactCraterFlash(impactPos, diveColor, impactRadius);
             VFXHelper.SpawnDustPuff(impactPos);
-            VFXHelper.SpawnSlashArc(impactPos + Vector3.up * 0.5f, transform.rotation, new Color(1f, 0.82f, 0.25f), 1.8f, 88f, 2);
+            VFXHelper.SpawnSlashArc(impactPos + Vector3.up * 0.5f, transform.rotation, diveColor, 1.8f, 88f, 2);
 
-            int hits = HitEnemiesInSphere(impactPos + Vector3.up * 0.8f, 2.7f, 30f * (HasPollockWeapon ? 1.25f : 1f),
-                transform.forward * 7.5f, 0.75f, true, 14f);
+            // 벽차기 급강하는 1.3배 피해(39)에 판정/게이지 회수까지 커진다.
+            float diveDamage = fromWallRun ? 30f * 1.3f : 30f;
+            int hits = HitEnemiesInSphere(impactPos + Vector3.up * 0.75f, impactRadius,
+                diveDamage * (HasPollockWeapon ? 1.25f : 1f),
+                transform.forward * (fromWallRun ? 9.5f : 7.5f), 0.75f, true, fromWallRun ? 24f : 18f);
 
-            GameManager.Instance?.cameraController?.Shake(0.22f, 0.24f);
+            GameManager.Instance?.cameraController?.Shake(fromWallRun ? 0.30f : 0.22f, fromWallRun ? 0.30f : 0.24f);
             GameManager.Instance?.cameraController?.PulseFov(-5f, 0.22f);
 
             if (hits > 0)
             {
-                TriggerHitStop(0.055f);
-                VFXHelper.SpawnFloatingText(impactPos + Vector3.up * 2.0f, "천강 급강하!!", new Color(1f, 0.85f, 0.28f), 1.35f);
+                TriggerHitStop(fromWallRun ? 0.07f : 0.055f);
+                VFXHelper.SpawnHitBurstDirectional(impactPos, transform.forward, diveColor, fromWallRun ? 16 : 12);
+                VFXHelper.SpawnFloatingText(impactPos + Vector3.up * 2.0f,
+                    fromWallRun ? "벽차기 급강하!!" : "천강 급강하!!",
+                    fromWallRun ? new Color(0.62f, 1f, 0.92f) : new Color(1f, 0.85f, 0.28f), 1.35f);
             }
 
             yield return new WaitForSeconds(0.14f);
@@ -481,6 +683,7 @@ namespace Nyangrak
         /// <summary>학권 도약 이단 비각: 살짝 떠오르며 정면을 걷어찬다.</summary>
         private IEnumerator ExecuteCraneKick()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             HeavyKickRemaining = heavyKickCooldown;
             _comboIndex = 0;
@@ -492,9 +695,59 @@ namespace Nyangrak
             _player.SetVerticalVelocity(4.8f);
             _player.LaunchForwardImpulse(transform.forward * 13.5f, 0.30f);
             VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.32f, 1f, 0.84f, 0.65f));
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, new Color(0.35f, 1f, 0.85f), 8);
+            SoundManager.Instance?.PlaySkillCast();
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "학권 비각!", new Color(0.35f, 1f, 0.85f));
 
-            yield return new WaitForSeconds(0.14f);
+            // 도약 중 매 프레임 판정을 훑어 적을 지나쳐 버리는 일이 없게 한다.
+            bool counterCrit = HasCounterBuff;
+            float finalDamage = 28f * (HasPollockWeapon ? 1.25f : 1f) * CurrentComboMultiplier * (counterCrit ? 1.5f : 1f);
+            Vector3 counterPos = transform.position;
+            HashSet<IDamageable> hitTargets = new HashSet<IDamageable>();
+            bool kickVfxPlayed = false;
+            bool firstHitFeedbackPlayed = false;
+
+            float elapsed = 0f;
+            const float sweepDuration = 0.30f;
+            while (elapsed < sweepDuration)
+            {
+                if (!_player.IsAlive || _player.CurrentState == PlayerState.Dodge) break;
+
+                if (elapsed >= 0.04f)
+                {
+                    Vector3 center = transform.position + Vector3.up * 0.95f + transform.forward * 0.95f;
+                    int prevHitCount = hitTargets.Count;
+                    HitEnemiesInSphereCollect(center, 2.15f, finalDamage, transform.forward * 9.5f, 0.8f, true, 18f, hitTargets, ref counterPos);
+                    bool newHit = hitTargets.Count > prevHitCount;
+
+                    if (!kickVfxPlayed && (newHit || elapsed >= 0.14f))
+                    {
+                        kickVfxPlayed = true;
+                        SoundManager.Instance?.PlayKungFuKick();
+                        VFXHelper.SpawnSlashArc(center, transform.rotation, new Color(0.35f, 1f, 0.85f), 1.55f, -18f, 2);
+                    }
+
+                    if (!firstHitFeedbackPlayed && hitTargets.Count > 0)
+                    {
+                        firstHitFeedbackPlayed = true;
+                        TriggerHitStop(0.05f);
+                        SoundManager.Instance?.PlayHeavyImpact();
+                        VFXHelper.SpawnHitBurstDirectional(center, transform.forward, new Color(0.35f, 1f, 0.85f), 12);
+                        VFXHelper.SpawnHitRing(center, new Color(0.35f, 1f, 0.85f), 2.3f);
+                        GameManager.Instance?.cameraController?.Shake(0.18f, 0.20f);
+                        GameManager.Instance?.cameraController?.PulseFov(-4f, 0.20f);
+                    }
+                }
+
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
+            if (hitTargets.Count > 0)
+            {
+                RegisterComboHit(hitTargets.Count);
+                if (counterCrit) TryConsumeCounterCritical(counterPos);
+            }
 
             if (!_player.IsAlive || _player.CurrentState == PlayerState.Dodge)
             {
@@ -502,28 +755,14 @@ namespace Nyangrak
                 yield break;
             }
 
-            SoundManager.Instance?.PlayKungFuKick();
-            Vector3 center = transform.position + Vector3.up * 1.15f + transform.forward * 1.5f;
-            VFXHelper.SpawnSlashArc(center, transform.rotation, new Color(0.35f, 1f, 0.85f), 1.55f, -18f, 2);
-
-            int hits = HitEnemiesInSphere(center, 1.95f, 28f * (HasPollockWeapon ? 1.25f : 1f),
-                transform.forward * 9.5f, 0.8f, true, 14f);
-
-            if (hits > 0)
-            {
-                TriggerHitStop(0.05f);
-                VFXHelper.SpawnHitRing(center, new Color(0.35f, 1f, 0.85f), 2.3f);
-                GameManager.Instance?.cameraController?.Shake(0.18f, 0.20f);
-                GameManager.Instance?.cameraController?.PulseFov(-4f, 0.20f);
-            }
-
-            yield return new WaitForSeconds(0.24f);
+            yield return new WaitForSeconds(0.10f);
             _isExecutingSkill = false;
         }
 
         /// <summary>지당권 하단 360° 쓸어차기: 콤보 도중 우클릭으로 이어진다.</summary>
         private IEnumerator ExecuteSweepKick()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             HeavyKickRemaining = heavyKickCooldown;
             _comboIndex = 0;
@@ -531,6 +770,8 @@ namespace Nyangrak
 
             _player.ApplyActionLock(PlayerState.Attack, 0.42f, false);
             _animator?.PlayAction(CatAnimationAction.KungFuSweepKick, 0.48f);
+            // 콤보 넉백으로 벌어진 거리를 메우는 짧은 전진 슬라이드.
+            _player.LaunchForwardImpulse(transform.forward * 4.5f, 0.14f);
             VFXHelper.SpawnDustPuff(transform.position);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.1f, "하단 쓸어차기!", new Color(1f, 0.82f, 0.30f));
 
@@ -545,13 +786,15 @@ namespace Nyangrak
             SoundManager.Instance?.PlayKungFuKick();
             VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.08f, new Color(1f, 0.80f, 0.25f), 2.9f);
             VFXHelper.SpawnSlashArc(transform.position + Vector3.up * 0.35f, transform.rotation, new Color(1f, 0.85f, 0.3f), 2.0f, 0f, 2);
+            VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.80f, 0.25f), 2.8f);
 
-            int hits = HitEnemiesInSphere(transform.position + Vector3.up * 0.55f, 2.65f, 24f * (HasPollockWeapon ? 1.2f : 1f),
-                transform.forward * 5.0f, 0.95f, true, 12f);
+            int hits = HitEnemiesInSphere(transform.position + Vector3.up * 0.55f, 3.1f, 24f * (HasPollockWeapon ? 1.2f : 1f),
+                transform.forward * 5.0f, 0.95f, true, 16f);
 
             if (hits > 0)
             {
                 TriggerHitStop(0.045f);
+                VFXHelper.SpawnHitBurstDirectional(transform.position + Vector3.up * 0.55f, transform.forward, new Color(1f, 0.82f, 0.3f), 10);
                 GameManager.Instance?.cameraController?.Shake(0.16f, 0.18f);
             }
 
@@ -562,9 +805,12 @@ namespace Nyangrak
         /// <summary>태극 반격 자세: 0.65초간 공격을 받아내고 성공 시 반격장으로 전환된다.</summary>
         private IEnumerator ExecuteTaiChiParry()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             _parryCounterTriggered = false;
             ParryRemaining = parryCooldown;
+            // 태극 자세로 기를 모은다 — 긴 쿨다운(4.5s)이 반복 수급을 막아준다.
+            AddFGauge(6f);
             TryFaceNearestEnemy(5.5f);
 
             const float stanceDuration = 0.65f;
@@ -572,6 +818,8 @@ namespace Nyangrak
             _player.StartParryWindow(stanceDuration);
             _animator?.SetLoopAction(CatAnimationAction.KungFuParryStance);
             VFXHelper.SpawnParryAura(transform.position, new Color(0.28f, 1f, 0.82f), stanceDuration);
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(0.28f, 1f, 0.82f), 2.2f);
+            SoundManager.Instance?.PlaySkillCast();
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "태극 반격 자세!", new Color(0.35f, 1f, 0.85f));
 
             float elapsed = 0f;
@@ -595,6 +843,22 @@ namespace Nyangrak
 
             _player.ClearParryWindow();
             _animator?.ClearLoopAction();
+
+            // 반격 없이 자세를 끝까지 유지했다면 태극 발기(근접 기파)로 마무리한다.
+            if (!_parryCounterTriggered && _player.IsAlive)
+            {
+                SoundManager.Instance?.PlayKungFuPalm();
+                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.12f, new Color(0.28f, 1f, 0.82f), 3.0f);
+                int pulseHits = HitEnemiesInSphere(transform.position + Vector3.up * 0.9f, 3.0f, 14f,
+                    transform.forward * 5.0f, 0.35f, true, 14f);
+
+                if (pulseHits > 0)
+                {
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "태극 발기!", new Color(0.35f, 1f, 0.85f), 1.15f);
+                    GameManager.Instance?.cameraController?.Shake(0.14f, 0.15f);
+                }
+            }
+
             _isExecutingSkill = false;
             _parryStanceCoroutine = null;
         }
@@ -616,6 +880,7 @@ namespace Nyangrak
 
         private IEnumerator ExecuteParryCounterRoutine()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             _player.ClearActionLock();
             TryFaceNearestEnemy(6.0f);
@@ -635,11 +900,14 @@ namespace Nyangrak
                 VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.5f, "천근추 반격장!!", new Color(1f, 0.90f, 0.30f), 1.45f);
 
                 int hits = HitEnemiesInSphere(transform.position + Vector3.up * 1.0f + transform.forward * 1.2f, 3.8f,
-                    42f, transform.forward * 11f, 1.8f, true, 12f);
+                    42f, transform.forward * 11f, 1.8f, true, 18f);
 
                 if (hits > 0)
                 {
                     TriggerHitStop(0.065f);
+                    SoundManager.Instance?.PlayHeavyImpact();
+                    VFXHelper.SpawnImpactCraterFlash(transform.position + transform.forward * 1.2f, new Color(0.3f, 1f, 0.84f), 4.0f);
+                    VFXHelper.SpawnHitBurstDirectional(transform.position + transform.forward * 1.2f, transform.forward, new Color(0.3f, 1f, 0.84f), 16);
                     GameManager.Instance?.cameraController?.Shake(0.28f, 0.28f);
                 }
             }
@@ -651,6 +919,7 @@ namespace Nyangrak
         /// <summary>용권 선풍각: 1.12초 동안 4번 회전하며 광범위하게 난타한다.</summary>
         private IEnumerator ExecuteHurricaneKick()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             HurricaneRemaining = hurricaneCooldown;
             TryFaceNearestEnemy(5.5f);
@@ -658,6 +927,8 @@ namespace Nyangrak
             const float duration = 1.12f;
             _player.ApplyActionLock(PlayerState.Skill, duration, true);
             _animator?.SetLoopAction(CatAnimationAction.KungFuHurricaneKick);
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.68f, 0.20f), 2.6f);
+            SoundManager.Instance?.PlaySkillCast();
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.3f, "용권 선풍각!!", new Color(1f, 0.68f, 0.20f), 1.35f);
             GameManager.Instance?.cameraController?.PulseFov(7f, 0.45f);
 
@@ -676,13 +947,25 @@ namespace Nyangrak
 
                 VFXHelper.SpawnSlashArc(transform.position + Vector3.up * 1.0f, spinRot, col, 2.0f, 0f, 3);
                 VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, col, isFinal ? 3.5f : 2.5f);
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, col, isFinal ? 12 : 6);
+
+                // 회전 시작과 중반에 화염 소용돌이를 다시 세워 고양이를 완전히 감싼다.
                 if (i == 0 || i == 2)
+                {
+                    VFXHelper.SpawnFireVortex(transform.position, new Color(1f, 0.62f, 0.18f), 3.0f, 0.55f);
                     VFXHelper.SpawnAfterimage(transform.position, spinRot, new Color(0.32f, 1f, 0.82f, 0.5f));
+                }
 
                 float dmg = (isFinal ? 26f : 15f) * (HasPollockWeapon ? 1.2f : 1f);
-                Vector3 kb = isFinal ? transform.forward * 9.5f : transform.forward * 1.2f;
-                int count = HitEnemiesInSphere(transform.position + Vector3.up * 1.0f, 2.85f, dmg, kb,
-                    isFinal ? 0.85f : 0f, true, isFinal ? 12f : 6f);
+                Vector3 kb = isFinal ? transform.forward * 9.5f : transform.forward * 0.35f;
+                int count = HitEnemiesInSphere(transform.position + Vector3.up * 1.0f, 3.2f, dmg, kb,
+                    isFinal ? 0.85f : 0f, true, isFinal ? 16f : 8f);
+
+                if (isFinal)
+                {
+                    VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.78f, 0.22f), 3.6f);
+                    SoundManager.Instance?.PlayHeavyImpact();
+                }
 
                 if (count > 0)
                 {
@@ -705,6 +988,7 @@ namespace Nyangrak
 
         private IEnumerator ExecuteFlurrySkill()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             QRemaining = qCooldown;
             TryFaceNearestEnemy();
@@ -712,6 +996,8 @@ namespace Nyangrak
             float duration = 0.75f;
             _player.ApplyActionLock(PlayerState.Skill, duration, true);
             _animator?.SetLoopAction(CatAnimationAction.Flurry);
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.72f, 0.2f), 2.0f);
+            SoundManager.Instance?.PlaySkillCast();
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "냥냥난무!!", new Color(1f, 0.75f, 0.2f));
 
             int flurryHits = 5;
@@ -724,13 +1010,42 @@ namespace Nyangrak
                 if (_player.CurrentState == PlayerState.Dodge) break; // 회피 캔슬 시 즉시 중단
                 SoundManager.Instance?.PlayFlurry();
                 Vector3 center = transform.position + Vector3.up * 1.18f + transform.forward * 1.45f;
+                bool isFinisher = i == flurryHits - 1;
+
                 float slashTilt = (i % 2 == 0 ? -32f : 32f) + Random.Range(-10f, 10f);
                 VFXHelper.SpawnSlashArc(center, transform.rotation, new Color(1f, 0.72f, 0.2f), 1.3f, slashTilt, 3);
                 VFXHelper.SpawnHitSpark(center + Random.insideUnitSphere * 0.4f, new Color(1f, 0.85f, 0.25f), 6);
 
-                int count = HitEnemiesInSphere(center, 1.85f, perHitDamage, transform.forward * 1.8f, 0f, true, 6f);
+                if (isFinisher)
+                {
+                    // 5타 피니셔는 X자 교차 발톱 두 장으로 마무리한다.
+                    Color finisherSlash = new Color(1f, 0.85f, 0.3f);
+                    VFXHelper.SpawnClawSlash(center, transform.rotation, finisherSlash, 2.3f, 38f);
+                    VFXHelper.SpawnClawSlash(center, transform.rotation, finisherSlash, 2.3f, -38f);
+                }
+                else
+                {
+                    VFXHelper.SpawnClawSlash(center, transform.rotation, new Color(1f, 0.78f, 0.24f),
+                        1.4f, i % 2 == 0 ? -30f : 30f);
+                }
+
+                // 5번째 타격은 살짝 더 묵직한 마무리타로 만든다.
+                float hitDamage = isFinisher ? perHitDamage * 1.45f : perHitDamage;
+
+                int count = HitEnemiesInSphere(center, 1.85f, hitDamage, transform.forward * 1.8f, 0f, true, 6f);
                 if (count > 0)
                 {
+                    VFXHelper.SpawnHitBurstDirectional(center, transform.forward, new Color(1f, 0.72f, 0.2f), 10);
+
+                    if (isFinisher)
+                    {
+                        VFXHelper.SpawnHitRing(center, new Color(1f, 0.78f, 0.24f), 2.2f);
+                        VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.78f, 0.24f), 2.6f);
+                        SoundManager.Instance?.PlayHeavyImpact();
+                        TriggerHitStop(0.045f);
+                        GameManager.Instance?.cameraController?.PulseFov(-4f, 0.20f);
+                    }
+
                     GameManager.Instance?.cameraController?.Shake(0.08f, 0.11f);
                 }
                 yield return new WaitForSeconds(interval);
@@ -742,6 +1057,7 @@ namespace Nyangrak
 
         private IEnumerator ExecuteLaserSkill()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             ERemaining = eCooldown;
             _player.FaceCameraForward();
@@ -750,6 +1066,9 @@ namespace Nyangrak
             _player.ApplyActionLock(PlayerState.Skill, duration, false);
             _animator?.SetLoopAction(CatAnimationAction.Laser);
             SoundManager.Instance?.PlayLaser();
+            SoundManager.Instance?.PlaySkillCast();
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.18f, 0.12f), 2.4f);
+            GameManager.Instance?.cameraController?.PulseFov(-4f, 0.35f);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.3f, "레이저 하악질!!", new Color(1f, 0.2f, 0.2f));
 
             _laserLine.enabled = true;
@@ -837,6 +1156,9 @@ namespace Nyangrak
                     }
 
                     VFXHelper.SpawnHitSpark(endPoint, new Color(1f, 0.25f, 0.1f), 4);
+                    VFXHelper.SpawnHitRing(endPoint, new Color(1f, 0.22f, 0.10f), 1.7f);
+                    VFXHelper.SpawnLaserMuzzleFlash(origin, dir, new Color(1f, 0.25f, 0.12f));
+                    VFXHelper.SpawnShockwaveRing(endPoint, new Color(1f, 0.22f, 0.10f), 1.6f);
                     GameManager.Instance?.cameraController?.Shake(0.08f, 0.07f);
                 }
 
@@ -851,6 +1173,7 @@ namespace Nyangrak
 
         private IEnumerator ExecuteBellySlamSkill()
         {
+            EnsureWallRunStopped();
             _isExecutingSkill = true;
             RRemaining = rCooldown;
             TryFaceNearestEnemy();
@@ -859,6 +1182,8 @@ namespace Nyangrak
             _player.ApplyActionLock(PlayerState.Skill, dashDuration + 0.12f, false);
             _animator?.SetLoopAction(CatAnimationAction.BellySlam);
             SoundManager.Instance?.PlayBellySlam();
+            SoundManager.Instance?.PlaySkillCast();
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(0.3f, 0.85f, 1f), 2.3f);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "배치기!!", new Color(0.3f, 0.85f, 1f));
             VFXHelper.SpawnDustPuff(transform.position);
             GameManager.Instance?.cameraController?.PulseFov(10f, 0.35f);
@@ -883,6 +1208,12 @@ namespace Nyangrak
                     afterimageCount++;
                     nextAfterimageTime += dashDuration / (maxAfterimages + 1);
                     VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.3f, 0.85f, 1f, 0.55f));
+
+                    // 돌진 중 두 번 속도선을 뿌려 속도감을 끌어올린다.
+                    if (afterimageCount == 1 || afterimageCount == 3)
+                    {
+                        VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, dashDir, new Color(0.35f, 0.88f, 1f), 8);
+                    }
                 }
 
                 Vector3 center = transform.position + Vector3.up * 0.9f + dashDir * 0.8f;
@@ -898,8 +1229,12 @@ namespace Nyangrak
                         kb.y = 0f;
                         if (kb.sqrMagnitude < 0.01f) kb = dashDir;
                         float slamDamage = 35f * CurrentComboMultiplier * (slamCounterCrit ? 1.5f : 1f);
-                        target.TakeDamage(slamDamage, col.ClosestPoint(center), kb * 13f, 1.5f, true);
+                        Vector3 hitPoint = col.ClosestPoint(center);
+                        target.TakeDamage(slamDamage, hitPoint, kb * 13f, 1.5f, true);
                         VFXHelper.SpawnShockwaveRing(target.Transform.position + Vector3.up * 0.15f, new Color(0.35f, 0.85f, 1f), 3.0f);
+                        VFXHelper.SpawnImpactCraterFlash(target.Transform.position, new Color(0.35f, 0.88f, 1f), 3.2f);
+                        VFXHelper.SpawnHitBurstDirectional(hitPoint, kb, new Color(0.35f, 0.88f, 1f), 14);
+                        SoundManager.Instance?.PlayHeavyImpact();
                         VFXHelper.SpawnFloatingText(target.Transform.position + Vector3.up * 2.4f, "기절 1.5초!", Color.yellow);
                         GameManager.Instance?.cameraController?.Shake(0.28f, 0.30f);
                         TriggerHitStop(0.06f);
@@ -922,12 +1257,28 @@ namespace Nyangrak
 
         private void CastSwarmUltimate()
         {
+            EnsureWallRunStopped();
             FGauge = 0f;
             int allyCount = GameManager.Instance != null ? GameManager.Instance.AllyCount : 2;
             SoundManager.Instance?.PlaySwarmSummon();
+            SoundManager.Instance?.PlayHeavyImpact();
             GameManager.Instance?.ShowBanner($"필살기 발동!! 박스 부하 고양이 {allyCount}마리 냥떼 습격!!", 2.8f);
             GameManager.Instance?.cameraController?.Shake(0.32f, 0.25f);
+            GameManager.Instance?.cameraController?.PulseFov(-8f, 0.35f);
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.78f, 0.18f), 4.2f);
+            VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.68f, 0.15f), 4.5f);
             VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.65f, 0.15f), 4.0f);
+
+            // 황금 소환진 + 화염 소용돌이로 냥떼 강림을 크게 연출한다.
+            VFXHelper.SpawnSummonCircle(transform.position, new Color(1f, 0.78f, 0.2f), 3.4f, 0.85f);
+            VFXHelper.SpawnFireVortex(transform.position, new Color(1f, 0.66f, 0.16f), 3.2f, 0.7f);
+
+            // 전방 3갈래 부채꼴 치파로 냥떼가 몰려가는 방향을 크게 그린다.
+            for (int fan = -1; fan <= 1; fan++)
+            {
+                Vector3 fanDir = Quaternion.Euler(0f, fan * 25f, 0f) * transform.forward;
+                VFXHelper.SpawnChiWave(transform.position + Vector3.up * 0.9f + fanDir * 0.6f, fanDir, new Color(1f, 0.78f, 0.18f), 5.0f);
+            }
 
             for (int i = 0; i < allyCount; i++)
             {
@@ -950,6 +1301,7 @@ namespace Nyangrak
                     allyObj.AddComponent<AllyCatAI>();
                 }
 
+                VFXHelper.SpawnSummonCircle(spawnPos, new Color(1f, 0.78f, 0.2f), 1.7f, 0.6f);
                 VFXHelper.SpawnDustPuff(spawnPos + Vector3.up * 0.4f);
                 AllyCatAI ally = allyObj.GetComponent<AllyCatAI>();
                 if (ally != null)

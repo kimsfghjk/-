@@ -19,6 +19,7 @@ namespace Nyangrak
         [Range(0f, 1f)] public float sfxVolume = 1f;
 
         private AudioSource _source;
+        private AudioSource _stepSource;
         private readonly System.Random _rng = new System.Random(20261203);
 
         private AudioClip _punch;
@@ -38,6 +39,11 @@ namespace Nyangrak
         private AudioClip _kungFuKick;
         private AudioClip _kungFuPalm;
         private AudioClip _kungFuParry;
+        private AudioClip _wallRunStep;
+        private AudioClip _wallJump;
+        private AudioClip _footstep;
+        private AudioClip _skillCast;
+        private AudioClip _heavyImpact;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureInstanceExists()
@@ -67,20 +73,30 @@ namespace Nyangrak
             {
                 DontDestroyOnLoad(gameObject);
             }
-            if (!TryGetComponent(out _source))
-            {
-                _source = gameObject.AddComponent<AudioSource>();
-            }
+            AudioSource[] sources = GetComponents<AudioSource>();
+            _source = sources.Length > 0 ? sources[0] : gameObject.AddComponent<AudioSource>();
 
-            _source.playOnAwake = false;
-            _source.loop = false;
-            _source.spatialBlend = 0f;
-            _source.volume = 1f;
-            _source.pitch = 1f;
-            _source.priority = 0;
-            _source.bypassReverbZones = true;
+            // Footsteps get their own source: their random pitch can then never bend an
+            // in-flight laser / victory / boss-roar cue that is still playing on the main one.
+            _stepSource = sources.Length > 1 ? sources[1] : gameObject.AddComponent<AudioSource>();
+
+            ConfigureSource(_source, 0);
+            ConfigureSource(_stepSource, 64);
 
             BuildClipBank();
+        }
+
+        private static void ConfigureSource(AudioSource source, int priority)
+        {
+            if (source == null) return;
+
+            source.playOnAwake = false;
+            source.loop = false;
+            source.spatialBlend = 0f;
+            source.volume = 1f;
+            source.pitch = 1f;
+            source.priority = priority;
+            source.bypassReverbZones = true;
         }
 
         private void OnDestroy()
@@ -127,7 +143,7 @@ namespace Nyangrak
         public void PlaySwarmSummon() => Play(_swarmSummon, 0.95f);
         public void PlayDodge() => Play(_dodge, 0.8f);
         public void PlayPerfectDodge() => Play(_perfectDodge, 1f);
-        public void PlayHit() => Play(_hit, 0.95f);
+        public void PlayHit() => PlayWithPitch(_hit, 0.95f, Random.Range(0.96f, 1.04f));
         public void PlayPickup() => Play(_pickup, 0.85f);
         public void PlayHeal() => Play(_heal, 0.95f);
         public void PlayBossRoar() => Play(_bossRoar, 1f);
@@ -136,9 +152,29 @@ namespace Nyangrak
         public void PlayShopBuy() => Play(_shopBuy, 0.9f);
 
         // ---- 쿵푸 무술 (냥권) ----
-        public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 1.05f, 1f);
-        public void PlayKungFuPalm() => PlayWithPitch(_kungFuPalm, 1.02f, 1f);
+        public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 1.05f, Random.Range(0.96f, 1.04f));
+        public void PlayKungFuPalm() => PlayWithPitch(_kungFuPalm, 1.02f, Random.Range(0.96f, 1.04f));
         public void PlayKungFuParry() => PlayWithPitch(_kungFuParry, 1.08f, 1f);
+
+        // ---- 이동 / 벽타기 / 스킬 ----
+        public void PlayWallRunStep() => PlayStep(_wallRunStep, 0.52f, 0.90f, 1.14f);
+        public void PlayFootstep() => PlayStep(_footstep, 0.36f, 0.88f, 1.12f);
+        public void PlayWallJump() => PlayWithPitch(_wallJump, 0.92f, 1f);
+        public void PlaySkillCast() => PlayWithPitch(_skillCast, 0.88f, 1f);
+        public void PlayHeavyImpact() => PlayWithPitch(_heavyImpact, 1f, 1f);
+
+        /// <summary>
+        /// Footsteps run on the dedicated step source so their random pitch never
+        /// shifts a long one-shot (laser, victory, boss roar) that is still playing.
+        /// </summary>
+        private void PlayStep(AudioClip clip, float volumeScale, float minPitch, float maxPitch)
+        {
+            if (clip == null || _stepSource == null) return;
+            float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
+            if (volume <= 0.0001f) return;
+            _stepSource.pitch = Random.Range(minPitch, maxPitch);
+            _stepSource.PlayOneShot(clip, volume);
+        }
 
         private void Play(AudioClip clip, float volumeScale)
         {
@@ -182,6 +218,11 @@ namespace Nyangrak
             _kungFuKick = BuildKungFuKick();
             _kungFuPalm = BuildKungFuPalm();
             _kungFuParry = BuildKungFuParry();
+            _wallRunStep = BuildWallRunStep();
+            _wallJump = BuildWallJump();
+            _footstep = BuildFootstep();
+            _skillCast = BuildSkillCast();
+            _heavyImpact = BuildHeavyImpact();
         }
 
         private AudioClip BuildPunch()
@@ -756,6 +797,187 @@ namespace Nyangrak
             AddTone(buffer, 0.14f, 0.42f, 4186.01f, 0.06f, WaveKind.Sine, 0.004f, 6.4f);
 
             return MakeClip("SFX_KungFuParry", buffer, 0.9f);
+        }
+
+        // ------------------------------------------------------------------
+        // Movement / wall-run / skill cues
+        // ------------------------------------------------------------------
+
+        private AudioClip BuildWallRunStep()
+        {
+            const float duration = 0.16f;
+            float[] buffer = NewBuffer(duration);
+            float tapPhase = 0f;
+            float gritState = 0f;
+            float clickState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+
+                // 발바닥이 벽돌을 긁고 지나가는 짧은 마찰.
+                float grit = LowPass(ref gritState, Noise(), 3200f) * Mathf.Exp(-t * 34f) * 0.40f;
+
+                // "톡" 하고 벽에 박히는 발소리.
+                float tapFreq = Mathf.Lerp(420f, 190f, Mathf.Clamp01(t * 30f));
+                tapPhase += tapFreq / SampleRate;
+                float tap = Mathf.Sin(tapPhase * TwoPi) * Mathf.Exp(-t * 46f) * 0.80f;
+
+                // 아주 짧은 고역 클릭으로 또각거리는 질감을 만든다.
+                float band = Noise();
+                float low = LowPass(ref clickState, band, 1800f);
+                float click = (band - low) * Mathf.Exp(-t * 150f) * 0.34f;
+
+                buffer[i] = grit + tap + click;
+            }
+
+            return MakeClip("SFX_WallRunStep", buffer, 0.82f);
+        }
+
+        private AudioClip BuildWallJump()
+        {
+            const float duration = 0.5f;
+            float[] buffer = NewBuffer(duration);
+            float thumpPhase = 0f;
+            float whooshState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 벽을 박차고 튀어나가는 스프링 같은 저역.
+                float thumpFreq = Mathf.Lerp(210f, 58f, Mathf.Clamp01(t * 12f));
+                thumpPhase += thumpFreq / SampleRate;
+                float thump = Mathf.Sin(thumpPhase * TwoPi) * Mathf.Exp(-t * 11f) * 0.95f;
+
+                // 위로 솟구치는 공기 소용돌이.
+                float sweep = Mathf.Lerp(700f, 4200f, Mathf.Clamp01(progress * 1.4f));
+                float whoosh = LowPass(ref whooshState, Noise(), sweep) *
+                               Mathf.Clamp01(t / 0.04f) *
+                               Mathf.Exp(-t * 5.5f) * 0.42f;
+
+                buffer[i] = thump + whoosh;
+            }
+
+            // 민첩하게 튀어오르는 고음 차임.
+            AddTone(buffer, 0.10f, 0.20f, 1567.98f, 0.26f, WaveKind.Sine, 0.002f, 8f);
+            AddTone(buffer, 0.15f, 0.26f, 2093.00f, 0.22f, WaveKind.Sine, 0.002f, 7f);
+            AddTone(buffer, 0.20f, 0.30f, 3135.96f, 0.10f, WaveKind.Triangle, 0.002f, 9f);
+
+            return MakeClip("SFX_WallJump", buffer, 0.9f);
+        }
+
+        private AudioClip BuildFootstep()
+        {
+            const float duration = 0.13f;
+            float[] buffer = NewBuffer(duration);
+            float thudPhase = 0f;
+            float softState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+
+                // 바닥을 딛는 낮고 부드러운 쿵.
+                float thudFreq = Mathf.Lerp(150f, 68f, Mathf.Clamp01(t * 34f));
+                thudPhase += thudFreq / SampleRate;
+                float thud = Mathf.Sin(thudPhase * TwoPi) * Mathf.Exp(-t * 52f) * 0.85f;
+
+                // 살짝 깔리는 저역 노이즈로 무게를 준다.
+                float soft = LowPass(ref softState, Noise(), 1200f) * Mathf.Exp(-t * 70f) * 0.40f;
+
+                buffer[i] = thud + soft;
+            }
+
+            return MakeClip("SFX_Footstep", buffer, 0.68f);
+        }
+
+        private AudioClip BuildSkillCast()
+        {
+            const float duration = 0.55f;
+            float[] buffer = NewBuffer(duration);
+            float windState = 0f;
+            float chiPhase = 0f;
+            float subPhase = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 아래에서 위로 쓸어 올라가는 바람.
+                float sweep = Mathf.Lerp(420f, 5200f, Mathf.Clamp01(progress * 1.25f));
+                float wind = LowPass(ref windState, Noise(), sweep) *
+                             Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress)) * 0.50f;
+
+                // 기(氣)를 끌어모으는 상승음.
+                float chiFreq = Mathf.Lerp(220f, 880f, Mathf.Clamp01(progress * 1.1f));
+                chiFreq *= 1f + 0.03f * Mathf.Sin(t * TwoPi * 7f);
+                chiPhase += chiFreq / SampleRate;
+                float chi = Mathf.Sin(chiPhase * TwoPi) *
+                            Mathf.Clamp01(t / 0.05f) *
+                            Mathf.Exp(-progress * 2.2f) * 0.34f;
+
+                // 배 밑에서 받쳐 주는 저역 펀치.
+                float subFreq = Mathf.Lerp(95f, 42f, progress);
+                subPhase += subFreq / SampleRate;
+                float sub = Mathf.Sin(subPhase * TwoPi) *
+                            Mathf.Clamp01(t / 0.03f) *
+                            Mathf.Exp(-t * 6.5f) * 0.55f;
+
+                buffer[i] = wind + chi + sub;
+            }
+
+            AddTone(buffer, 0.22f, 0.30f, 1567.98f, 0.14f, WaveKind.Sine, 0.004f, 7f);
+            AddTone(buffer, 0.28f, 0.26f, 2349.32f, 0.10f, WaveKind.Sine, 0.004f, 8f);
+
+            return MakeClip("SFX_SkillCast", buffer, 0.9f);
+        }
+
+        private AudioClip BuildHeavyImpact()
+        {
+            const float duration = 0.85f;
+            float[] buffer = NewBuffer(duration);
+            float subPhase = 0f;
+            float bodyPhase = 0f;
+            float crunchState = 0f;
+            float rumbleState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+
+                // 깊게 가라앉는 서브 베이스 슬램.
+                float subFreq = Mathf.Lerp(78f, 26f, Mathf.Clamp01(t * 5.5f));
+                subPhase += subFreq / SampleRate;
+                float sub = Mathf.Sin(subPhase * TwoPi) * Mathf.Exp(-t * 4.2f) * 1.05f;
+
+                float bodyFreq = Mathf.Lerp(140f, 46f, Mathf.Clamp01(t * 9f));
+                bodyPhase += bodyFreq / SampleRate;
+                float body = Mathf.Sin(bodyPhase * TwoPi) * Mathf.Exp(-t * 9f) * 0.65f;
+
+                // 뼈가 부러지는 듯한 날카로운 크런치.
+                float crunch = LowPass(ref crunchState, Noise(), 7000f) * Mathf.Exp(-t * 46f) * 0.75f;
+
+                // 잔향처럼 남는 낮은 럼블.
+                float rumble = LowPass(ref rumbleState, Noise(), 320f) * Mathf.Exp(-t * 5f) * 0.50f;
+
+                buffer[i] = sub + body + crunch + rumble;
+            }
+
+            // 짧게 남는 금속성 링.
+            float[] partials = { 1f, 1.72f, 2.41f, 3.83f };
+            float[] gains = { 0.20f, 0.14f, 0.09f, 0.05f };
+            float[] decays = { 5.5f, 6.8f, 8.2f, 11f };
+
+            for (int i = 0; i < partials.Length; i++)
+            {
+                AddTone(buffer, 0.02f, 0.55f, 330f * partials[i], gains[i],
+                    WaveKind.Sine, 0.001f, decays[i]);
+            }
+
+            return MakeClip("SFX_HeavyImpact", buffer, 0.95f);
         }
 
         // ------------------------------------------------------------------

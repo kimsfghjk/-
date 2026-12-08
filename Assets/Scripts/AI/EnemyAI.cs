@@ -298,12 +298,12 @@ namespace Nyangrak
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                 Vector3 knockback = FlatDirectionToPlayer() * 3.5f;
 
-                // 무적 회피 중이면 PlayerController가 "회피!"만 띄우고 데미지를 무시한다.
+                // 무적 회피/반격 자세 중이면 PlayerController가 연출을 처리한다.
                 // 데미지 텍스트는 PlayerController.TakeDamage가 출력하므로 여기서는 띄우지 않는다.
-                bool wasInvulnerable = _playerController != null && _playerController.IsInvulnerable;
+                bool avoided = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
                 _playerDamageable?.TakeDamage(attackDamage, hitPoint, knockback, 0f, false);
 
-                if (!wasInvulnerable)
+                if (!avoided)
                 {
                     VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.3f), 8);
                     SoundManager.Instance?.PlayHit();
@@ -326,7 +326,37 @@ namespace Nyangrak
             animator?.FlashHit();
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.4f, 0.28f), 10);
-            VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, $"-{(int)amount}", Color.white);
+
+            // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            Color damageColor;
+            float damageScale;
+            string damageLabel;
+            if (amount >= 38f)
+            {
+                damageColor = new Color(1f, 0.82f, 0.18f);
+                damageScale = 1.42f;
+                damageLabel = $"-{(int)amount}!";
+            }
+            else if (amount >= 24f)
+            {
+                damageColor = new Color(1f, 0.92f, 0.45f);
+                damageScale = 1.20f;
+                damageLabel = $"-{(int)amount}";
+            }
+            else
+            {
+                damageColor = Color.white;
+                damageScale = 1.0f;
+                damageLabel = $"-{(int)amount}";
+            }
+            VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
+
+            // 넉백 방향으로 스파크를 튕겨 맞은 방향을 눈으로 읽게 한다.
+            if (knockbackForce.sqrMagnitude > 0.01f)
+            {
+                VFXHelper.SpawnHitBurstDirectional(hitPoint, knockbackForce.normalized,
+                    new Color(1f, 0.65f, 0.25f), amount >= 25f ? 14 : 8);
+            }
 
             // 큰 데미지나 넉백을 받으면 먼지를 일으켜 타격감을 강화한다.
             if (amount >= 25f || knockbackForce.sqrMagnitude > 0.01f)

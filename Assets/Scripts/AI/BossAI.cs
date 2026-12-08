@@ -263,7 +263,7 @@ namespace Nyangrak
                     float damage = IsPhase2 ? punchDamagePhase2 : punchDamage;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                     Vector3 knockback = FlatDirectionToPlayer() * 9f;
-                    bool dodged = _playerController != null && _playerController.IsInvulnerable;
+                    bool dodged = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
 
                     // 데미지 텍스트/피격 연출은 PlayerController.TakeDamage가 담당한다(중복 방지).
                     _playerDamageable?.TakeDamage(damage, hitPoint, knockback, 0.15f, true);
@@ -391,12 +391,17 @@ namespace Nyangrak
 
                     hitPlayer = true;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
+                    bool parried = _playerController != null && _playerController.IsParryActive;
                     _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
 
-                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.25f, 0.15f), 20);
-                    VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
-                    SoundManager.Instance?.PlayHit();
-                    GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
+                    // 반격 자세로 받아냈다면 붉은 피격 연출은 생략한다(반격 연출이 우선).
+                    if (!parried)
+                    {
+                        VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.25f, 0.15f), 20);
+                        VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
+                        SoundManager.Instance?.PlayHit();
+                        GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
+                    }
                     break;
                 }
 
@@ -452,7 +457,9 @@ namespace Nyangrak
             SoundManager.Instance?.PlayBellySlam();
 
             VFXHelper.SpawnShockwaveRing(slamCenter + Vector3.up * 0.1f, new Color(1f, 0.6f, 0.15f), slamRadius);
+            VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.35f, 0.12f), 4.4f);
             VFXHelper.SpawnDustPuff(slamCenter);
+            SoundManager.Instance?.PlayHeavyImpact();
             GameManager.Instance?.cameraController?.Shake(0.6f, 0.5f);
             GameManager.Instance?.cameraController?.PulseFov(-7f, 0.25f);
 
@@ -461,7 +468,7 @@ namespace Nyangrak
             {
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                 Vector3 knockback = FlatDirectionToPlayer() * 13f;
-                bool dodged = _playerController != null && _playerController.IsInvulnerable;
+                bool dodged = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
 
                 _playerDamageable?.TakeDamage(slamDamage, hitPoint, knockback, 0.25f, true);
 
@@ -523,7 +530,37 @@ namespace Nyangrak
             animator?.FlashHit();
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 12);
-            VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, $"-{(int)amount}", Color.white);
+
+            // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            Color damageColor;
+            float damageScale;
+            string damageLabel;
+            if (amount >= 38f)
+            {
+                damageColor = new Color(1f, 0.82f, 0.18f);
+                damageScale = 1.42f;
+                damageLabel = $"-{(int)amount}!";
+            }
+            else if (amount >= 24f)
+            {
+                damageColor = new Color(1f, 0.92f, 0.45f);
+                damageScale = 1.20f;
+                damageLabel = $"-{(int)amount}";
+            }
+            else
+            {
+                damageColor = Color.white;
+                damageScale = 1.0f;
+                damageLabel = $"-{(int)amount}";
+            }
+            VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
+
+            // 넉백 방향으로 스파크를 튕겨 맞은 방향을 눈으로 읽게 한다.
+            if (knockbackForce.sqrMagnitude > 0.01f)
+            {
+                VFXHelper.SpawnHitBurstDirectional(hitPoint, knockbackForce.normalized,
+                    new Color(1f, 0.65f, 0.25f), amount >= 25f ? 14 : 8);
+            }
 
             Vector3 knockback = knockbackForce;
             if (knockback.sqrMagnitude < 0.01f)
@@ -568,7 +605,10 @@ namespace Nyangrak
             animator?.PlayAction(CatAnimationAction.BossWindup, 0.6f);
 
             SoundManager.Instance?.PlayBossRoar();
+            SoundManager.Instance?.PlayHeavyImpact();
             VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.2f, 0.1f), 4.5f);
+            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.22f, 0.10f), 4.2f);
+            VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.28f, 0.12f), 4.6f);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3f, "도핑 츄르 폭주!!", new Color(1f, 0.25f, 0.15f));
             GameManager.Instance?.ShowBanner("뚱호가 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!", 3.2f);
             GameManager.Instance?.cameraController?.Shake(0.45f, 0.35f);

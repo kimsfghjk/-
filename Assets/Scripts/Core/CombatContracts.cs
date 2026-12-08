@@ -21,7 +21,8 @@ namespace Nyangrak
         Attack,
         Skill,
         Hit,
-        Dead
+        Dead,
+        WallRun
     }
 
     public enum CatAnimationAction
@@ -48,7 +49,10 @@ namespace Nyangrak
         KungFuSweepKick,
         KungFuAirDiveKick,
         KungFuParryStance,
-        KungFuHurricaneKick
+        KungFuHurricaneKick,
+        WallRunLeft,
+        WallRunRight,
+        WallJump
     }
 
     public interface IDamageable

@@ -86,6 +86,41 @@ namespace Nyangrak
         private Vector3 _curBodyEuler;
         private Vector3 _curSquash = Vector3.one;
 
+        // Per-part damped pose smoothing (adaptive: explosive snap on hits, weighty flow on locomotion)
+        private Vector3 _curHipsOffset;
+        private Vector3 _curTorsoEuler;
+        private Vector3 _curHeadEuler;
+        private Vector3 _curArmLEuler = new Vector3(-6f, 0f, -14f);
+        private Vector3 _curArmREuler = new Vector3(-6f, 0f, 14f);
+        private float _curForearmLPitch = -18f;
+        private float _curForearmRPitch = -18f;
+        private Vector3 _curLegLEuler = new Vector3(0f, 0f, -3f);
+        private Vector3 _curLegREuler = new Vector3(0f, 0f, 3f);
+        private float _curShinLPitch;
+        private float _curShinRPitch;
+        private float _curJawOpen;
+
+        // Elastic squash & stretch impulses (damped cosine rings)
+        private float _landingPhase;
+        private float _launchStretch;
+        private float _launchPhase;
+        private float _impactSquash;
+        private float _impactPhase;
+        private float _lastImpactDrive;
+
+        // Secondary motion drivers
+        private float _yawRate;
+        private float _bodySpinRate;
+        private float _prevBodyYaw;
+        private float _tailWhip;
+        private float _tailWildWeight;
+        private float _tailStreamWeight;
+        private float _tailProudWeight;
+        private float _earSweepWeight;
+
+        private static readonly float[] TailCurlPitches = { 22f, 19f, 15f, 8f, -2f };
+        private static readonly float[] TailStreamPitches = { 4f, -1f, -6f, -10f, -13f };
+
         // Action state machine
         private CatAnimationAction _currentOneShot = CatAnimationAction.Idle;
         private float _oneShotTimer;
@@ -187,6 +222,13 @@ namespace Nyangrak
             if (grounded && !_wasGrounded)
             {
                 _landingSquash = 1f;
+                _landingPhase = 0f;
+            }
+            else if (!grounded && _wasGrounded)
+            {
+                // Leaving the ground: explosive upward stretch impulse
+                _launchStretch = 1f;
+                _launchPhase = 0f;
             }
             _wasGrounded = grounded;
             _isGrounded = grounded;
@@ -283,13 +325,29 @@ namespace Nyangrak
             float dt = Time.deltaTime;
             _animTime += dt;
 
+            // Elastic impulse decay (phases drive damped cosine rings in LateUpdate)
             if (_landingSquash > 0f)
-                _landingSquash = Mathf.MoveTowards(_landingSquash, 0f, dt * 5.5f);
+            {
+                _landingSquash = Mathf.MoveTowards(_landingSquash, 0f, dt * 3.6f);
+                _landingPhase += dt;
+            }
+
+            if (_launchStretch > 0f)
+            {
+                _launchStretch = Mathf.MoveTowards(_launchStretch, 0f, dt * 4.5f);
+                _launchPhase += dt;
+            }
+
+            if (_impactSquash > 0f)
+            {
+                _impactSquash = Mathf.MoveTowards(_impactSquash, 0f, dt * 6.5f);
+                _impactPhase += dt;
+            }
 
             float curYaw = transform.eulerAngles.y;
-            float yawRate = dt > 0.0001f ? Mathf.DeltaAngle(_prevYaw, curYaw) / dt : 0f;
+            _yawRate = dt > 0.0001f ? Mathf.DeltaAngle(_prevYaw, curYaw) / dt : 0f;
             _prevYaw = curYaw;
-            float targetBank = Mathf.Clamp(-yawRate * 0.04f * _moveSpeed, -11f, 11f);
+            float targetBank = Mathf.Clamp(-_yawRate * 0.045f * _moveSpeed, -14f, 14f);
             _bankRoll = Mathf.Lerp(_bankRoll, targetBank, 1f - Mathf.Exp(-10f * dt));
 
             if (_hasOneShot)
@@ -299,17 +357,20 @@ namespace Nyangrak
             }
 
             CatAnimationAction active = GetActiveAction(out _);
+            bool wallRunning = active == CatAnimationAction.WallRunLeft || active == CatAnimationAction.WallRunRight;
 
             float targetWalk = (active == CatAnimationAction.Run || active == CatAnimationAction.BossCharge)
                 ? (active == CatAnimationAction.BossCharge ? 1.25f : Mathf.Clamp01(_moveSpeed))
                 : 0f;
+            if (wallRunning) targetWalk = 1.25f;
             _smoothWalk = Mathf.Lerp(_smoothWalk, targetWalk, 1f - Mathf.Exp(-12f * dt));
 
             if (_smoothWalk > 0.02f)
             {
-                float freq = active == CatAnimationAction.BossCharge
-                    ? (_isFuryMode ? 14.0f : 11.5f)
-                    : Mathf.Lerp(6.5f, 11.0f, _moveSpeed) * (_isFuryMode ? 1.22f : 1f);
+                float freq;
+                if (active == CatAnimationAction.BossCharge) freq = _isFuryMode ? 14.0f : 11.5f;
+                else if (wallRunning) freq = 18.0f; // frantic ninja wall-scramble cadence
+                else freq = Mathf.Lerp(6.5f, 12.5f, _moveSpeed) * (_isFuryMode ? 1.22f : 1f);
                 _gaitPhase += dt * freq;
             }
 
@@ -354,6 +415,14 @@ namespace Nyangrak
                 // Sharp combat gaze tracking the opponent
                 targetOpen = 0.88f;
                 targetPupil = 0.22f;
+            }
+            else if (active == CatAnimationAction.WallRunLeft
+                     || active == CatAnimationAction.WallRunRight
+                     || active == CatAnimationAction.WallJump)
+            {
+                // Sharp focused parkour gaze — pupils pinned on the line ahead
+                targetOpen = 0.88f;
+                targetPupil = 0.20f;
             }
             else if (active == CatAnimationAction.Punch1 || active == CatAnimationAction.Punch2 || active == CatAnimationAction.Punch3)
             {
@@ -408,20 +477,43 @@ namespace Nyangrak
             return CatAnimationAction.Idle;
         }
 
-        private static float StrikeEnvelope(float t, float windEnd = 0.24f, float peakAt = 0.48f)
+        /// <summary>
+        /// Anticipation → explosive snap → elastic follow-through.
+        /// Deep coil (-0.65), whip-crack overshoot (1.12) and a springy damped-cosine settle.
+        /// </summary>
+        private static float SnapStrikeEnvelope(float t, float windEnd = 0.22f, float peakAt = 0.46f)
         {
+            // 1) Coil back: deep anticipation recoil that pulls taut right before release
             if (t < windEnd)
             {
                 float u = t / Mathf.Max(0.01f, windEnd);
-                return -Mathf.Sin(u * Mathf.PI) * 0.45f;
+                return -0.65f * Mathf.Sin(u * Mathf.PI);
             }
+
+            // 2) Explosive snap: cubic ease-out = fastest on frame one (whip crack) with overshoot
             if (t < peakAt)
             {
                 float u = (t - windEnd) / Mathf.Max(0.01f, peakAt - windEnd);
-                return Mathf.Sin(u * Mathf.PI * 0.5f);
+                float e = 1f - Mathf.Pow(1f - u, 3.4f);
+                return Mathf.Lerp(0f, 1.12f, e);
             }
+
+            // 3) Elastic follow-through: damped cosine ring settles springily back to rest
             float r = (t - peakAt) / Mathf.Max(0.01f, 1f - peakAt);
-            return Mathf.Cos(r * Mathf.PI * 0.5f);
+            if (r >= 1f) return 0f;
+            float decay = 1f - r;
+            return Mathf.Cos(r * Mathf.PI * 1.7f) * 1.12f * decay * decay;
+        }
+
+        private static bool IsStrikeAction(CatAnimationAction action)
+        {
+            return action == CatAnimationAction.Punch1
+                   || action == CatAnimationAction.Punch2
+                   || action == CatAnimationAction.Punch3
+                   || action == CatAnimationAction.KungFuSpinKick
+                   || action == CatAnimationAction.KungFuPalm
+                   || action == CatAnimationAction.KungFuCraneKick
+                   || action == CatAnimationAction.KungFuSweepKick;
         }
 
         private void LateUpdate()
@@ -466,18 +558,34 @@ namespace Nyangrak
             {
                 case CatAnimationAction.Idle:
                 {
+                    // Lively martial-arts ready bounce: rhythmic knee-spring, cat-boxer guard, S-wave tail.
                     float sway = Mathf.Sin(time * 2.0f);
                     float breath = Mathf.Sin(time * 3.2f);
-                    float glance = Mathf.Sin(time * 0.8f) * 10f;
+                    float spring = Mathf.Sin(time * 2.0f + 1.1f);
+                    float glance = Mathf.Sin(time * 0.63f) * 16f;
+                    float glanceSnap = Mathf.Sin(time * 0.63f);
+                    float quickPeek = Mathf.Sin(time * 0.63f + 0.4f) * Mathf.Pow(Mathf.Max(0f, Mathf.Sin(time * 0.22f)), 3f) * 13f;
 
-                    hipsOffset.y = breath * 0.012f;
-                    torsoEuler = new Vector3(breath * 2.0f, sway * 2.5f, sway * 1.8f);
-                    headEuler = new Vector3(-breath * 1.5f, glance, -sway * 1.5f);
+                    float crouch = (0.5f + 0.5f * spring) * 0.028f;
+                    hipsOffset.y = breath * 0.012f - crouch;
+                    torsoEuler = new Vector3(breath * 2.2f + crouch * 40f, sway * 3.5f, sway * 2.2f);
 
-                    armLEuler += new Vector3(breath * 4f, 0f, -breath * 2.5f);
-                    armREuler += new Vector3(breath * 4f, 0f, breath * 2.5f);
-                    forearmLPitch -= breath * 3f;
-                    forearmRPitch -= breath * 3f;
+                    // Curious glancing head with an anticipatory lean into the look
+                    headEuler = new Vector3(-breath * 1.8f - 2f, glance + quickPeek, -sway * 2.0f - glanceSnap * 2.5f);
+
+                    // Cute cat-boxer ready guard: paws up, elbows in, forearms cocked
+                    armLEuler = new Vector3(-52f + breath * 4.5f, 12f, -26f - breath * 2.5f);
+                    forearmLPitch = -88f - breath * 4f;
+                    armREuler = new Vector3(-52f + breath * 4.5f, -12f, 26f + breath * 2.5f);
+                    forearmRPitch = -88f - breath * 4f;
+
+                    // Soft knee spring in a light ready stance
+                    legLEuler = new Vector3(-8f - crouch * 120f, 0f, -7f);
+                    shinLPitch = 13f + crouch * 150f;
+                    legREuler = new Vector3(-8f - crouch * 120f, 0f, 7f);
+                    shinRPitch = 13f + crouch * 150f;
+
+                    targetSquash = new Vector3(1f + crouch * 0.5f, 1f - crouch * 0.9f, 1f + crouch * 0.5f);
                     break;
                 }
 
@@ -489,182 +597,136 @@ namespace Nyangrak
                     float liftL = Mathf.Max(0f, c);
                     float liftR = Mathf.Max(0f, -c);
 
-                    // Crisp 10 deg athletic sprint lean + joyful bouncy bipedal stride!
-                    hipsOffset.y = Mathf.Abs(c) * 0.055f * stride;
-                    bodyEuler.z = _bankRoll + s * 3.5f * stride;
-                    torsoEuler = new Vector3(10f * stride, -s * 12f * stride, -s * 3.5f * stride);
-                    headEuler = new Vector3(-8f * stride, s * 10f * stride, 0f);
+                    // Energetic 20° sprint lean, 18° turning bank, bouncy high-knee stride!
+                    hipsOffset.y = Mathf.Abs(c) * 0.095f * stride;
+                    bodyEuler.z = Mathf.Clamp(_bankRoll * 1.3f, -18f, 18f) + s * 4f * stride;
+                    torsoEuler = new Vector3(20f * stride, -s * 20f * stride, -s * 5f * stride);
+                    headEuler = new Vector3(-15f * stride, s * 14f * stride, s * 2f * stride);
 
-                    // Clean bipedal legs: left swings forward (-pitch) while right pushes back (+pitch), knee bends (+pitch) on lift!
-                    legLEuler = new Vector3(-s * 38f * stride, 0f, -3f);
-                    shinLPitch = liftL * 54f * stride + Mathf.Max(0f, s) * 12f * stride;
+                    // High-knee leg drive: ±54° thigh, 78° shin fold
+                    legLEuler = new Vector3(-s * 54f * stride, 0f, -4f);
+                    shinLPitch = liftL * 78f * stride + Mathf.Max(0f, s) * 16f * stride;
 
-                    legREuler = new Vector3(s * 38f * stride, 0f, 3f);
-                    shinRPitch = liftR * 54f * stride + Mathf.Max(0f, -s) * 12f * stride;
+                    legREuler = new Vector3(s * 54f * stride, 0f, 4f);
+                    shinRPitch = liftR * 78f * stride + Mathf.Max(0f, -s) * 16f * stride;
 
-                    // Opposite swinging bent arms!
-                    armLEuler = new Vector3(s * 42f * stride - 6f * stride, 0f, -18f);
-                    forearmLPitch = -48f * stride - Mathf.Max(0f, -s) * 28f * stride;
+                    // Vigorous counter-pumping bent arms (±62°)
+                    armLEuler = new Vector3(s * 62f * stride - 8f * stride, -s * 8f * stride, -22f);
+                    forearmLPitch = -62f * stride - Mathf.Max(0f, -s) * 34f * stride;
 
-                    armREuler = new Vector3(-s * 42f * stride - 6f * stride, 0f, 18f);
-                    forearmRPitch = -48f * stride - Mathf.Max(0f, s) * 28f * stride;
+                    armREuler = new Vector3(-s * 62f * stride - 8f * stride, -s * 8f * stride, 22f);
+                    forearmRPitch = -62f * stride - Mathf.Max(0f, s) * 34f * stride;
+
+                    // Sprint stretch on push-off, squash on each foot plant
+                    float plant = 1f - Mathf.Abs(c);
+                    targetSquash = new Vector3(1f + plant * 0.055f * stride, 1f - plant * 0.05f * stride, 1f + Mathf.Abs(s) * 0.06f * stride);
                     break;
                 }
 
                 case CatAnimationAction.Jump:
                 {
-                    hipsOffset.y = 0.08f;
-                    torsoEuler = new Vector3(6f, 0f, 0f);
-                    targetSquash = new Vector3(0.94f, 1.08f, 0.96f);
+                    // Heroic athletic launch: stretched silhouette, lead knee high, trailing leg extended.
+                    float flutter = Mathf.Sin(_animTime * 9f);
+                    float flutter2 = Mathf.Sin(_animTime * 6.5f + 0.8f);
 
-                    armLEuler = new Vector3(-48f, 0f, -42f);
-                    forearmLPitch = -45f;
-                    armREuler = new Vector3(-48f, 0f, 42f);
-                    forearmRPitch = -45f;
+                    hipsOffset.y = 0.10f;
+                    torsoEuler = new Vector3(8f + flutter * 2.5f, flutter2 * 4f, 0f);
+                    headEuler = new Vector3(-12f - flutter * 2f, flutter2 * 5f, flutter * 1.5f);
+                    targetSquash = new Vector3(0.84f, 1.22f, 0.88f);
 
-                    legLEuler = new Vector3(-34f, 0f, -6f);
-                    shinLPitch = 58f;
-                    legREuler = new Vector3(-24f, 0f, 6f);
-                    shinRPitch = 48f;
+                    // Arms flung wide & upward for balance
+                    armLEuler = new Vector3(-96f + flutter * 6f, 0f, -74f - flutter2 * 5f);
+                    forearmLPitch = -28f + flutter * 8f;
+                    armREuler = new Vector3(-96f - flutter * 6f, 0f, 74f + flutter2 * 5f);
+                    forearmRPitch = -28f - flutter * 8f;
+
+                    // Front knee driven high, trailing leg extended back
+                    legLEuler = new Vector3(-52f + flutter * 4f, 0f, -8f);
+                    shinLPitch = 82f - flutter * 5f;
+                    legREuler = new Vector3(24f - flutter * 4f, 0f, 8f);
+                    shinRPitch = 22f + flutter2 * 6f;
                     break;
                 }
 
-                case CatAnimationAction.Dodge:
+                case CatAnimationAction.WallRunLeft:
+                case CatAnimationAction.WallRunRight:
                 {
-                    float arc = Mathf.Sin(t * Mathf.PI);
-                    hipsOffset.y = -0.09f * arc;
-                    bodyEuler = new Vector3(18f * arc, 0f, 14f * arc);
-                    torsoEuler = new Vector3(14f * arc, 0f, 0f);
-                    headEuler = new Vector3(-22f * arc, 0f, 0f);
-                    targetSquash = new Vector3(0.92f, 0.90f, 1.14f);
+                    // side = +1 → wall on the RIGHT. Local +Z roll tilts the top LEFT (away from the wall),
+                    // so the sign is side * 42f: right wall → +42 (lean left), left wall → -42 (lean right).
+                    float side = action == CatAnimationAction.WallRunRight ? 1f : -1f;
 
-                    armLEuler = new Vector3(36f * arc, 0f, -28f);
-                    armREuler = new Vector3(36f * arc, 0f, 28f);
-                    forearmLPitch = -40f * arc;
-                    forearmRPitch = -40f * arc;
+                    float s = Mathf.Sin(_gaitPhase);
+                    float c = Mathf.Cos(_gaitPhase);
+                    float liftL = Mathf.Max(0f, c);
+                    float liftR = Mathf.Max(0f, -c);
 
-                    legLEuler = new Vector3(-32f * arc, 0f, -6f);
-                    shinLPitch = 48f * arc;
-                    legREuler = new Vector3(28f * arc, 0f, 6f);
-                    shinRPitch = 30f * arc;
-                    aggressive = true;
-                    break;
-                }
+                    // Intense ninja wall-lean sprint: crouched aero torso, head locked upright on the alley
+                    hipsOffset.y = 0.02f + Mathf.Abs(c) * 0.05f;
+                    bodyEuler = new Vector3(22f, 0f, side * 48f);
+                    torsoEuler = new Vector3(14f, -s * 10f, side * 8f + s * 3f);
+                    headEuler = new Vector3(-26f, s * 8f, -side * 42f);
+                    targetSquash = new Vector3(0.94f, 1.10f, 0.92f);
 
-                case CatAnimationAction.Punch1:
-                {
-                    // Standing Right-Paw Boxing Hook!
-                    float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = StrikeEnvelope(t, 0.22f, 0.46f);
+                    // Rapid frantic bipedal paw scramble
+                    legLEuler = new Vector3(-s * 58f, 0f, -4f);
+                    shinLPitch = liftL * 84f + Mathf.Max(0f, s) * 18f;
+                    legREuler = new Vector3(s * 58f, 0f, 4f);
+                    shinRPitch = liftR * 84f + Mathf.Max(0f, -s) * 18f;
 
-                    hipsOffset.y = -0.05f * stance;
-                    bodyOffset.z = 0.14f * Mathf.Max(0f, strike);
-                    torsoEuler = new Vector3(10f * stance, -36f * strike, 7f * strike);
-                    headEuler = new Vector3(-6f * stance, 32f * strike, -5f * strike);
-                    targetSquash = new Vector3(1f + 0.05f * stance, 1f - 0.04f * stance, 1f + 0.05f * Mathf.Max(0f, strike));
+                    // Outer arm swept out dramatically for balance, wall-side arm clawing along the bricks
+                    float pump = s * 34f;
+                    float claw = Mathf.Sin(_animTime * 18f);
+                    if (side > 0f)
+                    {
+                        armLEuler = new Vector3(54f + claw * 6f, 0f, -78f - claw * 8f);
+                        forearmLPitch = -18f + claw * 10f;
+                        armREuler = new Vector3(-46f + pump, 0f, 26f);
+                        forearmRPitch = -70f - Mathf.Max(0f, -pump) * 0.7f;
+                    }
+                    else
+                    {
+                        armREuler = new Vector3(54f + claw * 6f, 0f, 78f + claw * 8f);
+                        forearmRPitch = -18f + claw * 10f;
+                        armLEuler = new Vector3(-46f - pump, 0f, -26f);
+                        forearmLPitch = -70f - Mathf.Max(0f, pump) * 0.7f;
+                    }
 
-                    // Wide planted boxer legs
-                    legLEuler = new Vector3(-22f * stance, 0f, -8f * stance);
-                    shinLPitch = 28f * stance;
-                    legREuler = new Vector3(18f * stance, 0f, 8f * stance);
-                    shinRPitch = 22f * stance;
-
-                    // Right paw winds back then whips straight across!
-                    armREuler = new Vector3(-28f * stance - 76f * strike, -36f * strike, 26f + 22f * stance);
-                    forearmRPitch = strike > 0f ? -12f : -88f * stance;
-
-                    // Left paw tight chin guard
-                    armLEuler = new Vector3(-42f * stance, 14f * stance, -20f);
-                    forearmLPitch = -96f * stance;
-
-                    jawOpen = 24f * Mathf.Max(0f, strike);
-                    aggressive = true;
-                    smoothRoot = false;
-                    break;
-                }
-
-                case CatAnimationAction.Punch2:
-                {
-                    // Standing Left-Paw Cross Hook!
-                    float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = StrikeEnvelope(t, 0.20f, 0.45f);
-
-                    hipsOffset.y = -0.05f * stance;
-                    bodyOffset.z = 0.16f * Mathf.Max(0f, strike);
-                    torsoEuler = new Vector3(12f * stance, 38f * strike, -8f * strike);
-                    headEuler = new Vector3(-6f * stance, -34f * strike, 6f * strike);
-                    targetSquash = new Vector3(1f + 0.05f * stance, 1f - 0.04f * stance, 1f + 0.05f * Mathf.Max(0f, strike));
-
-                    legREuler = new Vector3(-22f * stance, 0f, 8f * stance);
-                    shinRPitch = 28f * stance;
-                    legLEuler = new Vector3(18f * stance, 0f, -8f * stance);
-                    shinLPitch = 22f * stance;
-
-                    armLEuler = new Vector3(-28f * stance - 78f * strike, 38f * strike, -26f - 22f * stance);
-                    forearmLPitch = strike > 0f ? -12f : -88f * stance;
-
-                    armREuler = new Vector3(-42f * stance, -14f * stance, 20f);
-                    forearmRPitch = -96f * stance;
-
-                    jawOpen = 26f * Mathf.Max(0f, strike);
+                    jawOpen = 22f + Mathf.Abs(s) * 10f;
                     aggressive = true;
                     smoothRoot = false;
                     break;
                 }
 
-                case CatAnimationAction.Punch3:
+                case CatAnimationAction.WallJump:
                 {
-                    // Leaping Double-Paw Overhead Hammer SLAM Finisher!
-                    float leap = Mathf.Sin(t * Mathf.PI);
-                    float slam = StrikeEnvelope(t, 0.30f, 0.58f);
+                    // High-energy tucked front somersault: 360° pitch + corkscrew roll, paws snap out on exit.
+                    float spinPitch = Mathf.SmoothStep(0f, 360f, t);
+                    float tuck = Mathf.Sin(t * Mathf.PI);
+                    float extend = Mathf.Clamp01((t - 0.58f) / 0.42f);
 
-                    hipsOffset.y = 0.28f * leap;
-                    bodyOffset.z = 0.18f * Mathf.Max(0f, slam);
-                    torsoEuler = new Vector3(slam < 0f ? -14f * leap : Mathf.Lerp(-14f, 34f, slam), 0f, 0f);
-                    headEuler = new Vector3(slam < 0f ? 10f * leap : -18f * slam, 0f, 0f);
-                    targetSquash = slam > 0.62f
-                        ? new Vector3(1.14f, 0.85f, 1.10f)
-                        : new Vector3(0.93f, 1.10f, 0.96f);
+                    float corkscrew = Mathf.Sin(t * Mathf.PI) * 26f;
+                    hipsOffset.y = 0.14f * tuck + 0.04f;
+                    bodyEuler = new Vector3(spinPitch, corkscrew * 0.6f, corkscrew);
+                    torsoEuler = new Vector3(14f + 18f * tuck, 0f, -corkscrew * 0.35f);
+                    headEuler = new Vector3(-26f * tuck, 0f, 0f);
 
-                    float armPitch = slam < 0f ? -160f * leap : Mathf.Lerp(-160f, -32f, slam);
-                    armLEuler = new Vector3(armPitch, 0f, -24f * leap);
-                    armREuler = new Vector3(armPitch, 0f, 24f * leap);
-                    forearmLPitch = slam > 0f ? -14f : -36f * leap;
-                    forearmRPitch = slam > 0f ? -14f : -36f * leap;
+                    // Upward launch stretch at the vault peak, tight ball at the tuck
+                    float stretch = Mathf.Clamp01(1f - Mathf.Abs(tuck - 0.85f) * 2.2f);
+                    targetSquash = new Vector3(
+                        Mathf.Lerp(1.04f, 0.84f, stretch),
+                        Mathf.Lerp(0.96f, 1.22f, stretch),
+                        Mathf.Lerp(1.02f, 0.88f, stretch));
 
-                    legLEuler = new Vector3(-26f * leap, 0f, -8f);
-                    shinLPitch = 52f * leap;
-                    legREuler = new Vector3(-26f * leap, 0f, 8f);
-                    shinRPitch = 52f * leap;
+                    // Paws tucked tight at the peak, then snapping out cleanly into a landing reach
+                    armLEuler = new Vector3(Mathf.Lerp(-108f, -16f, extend), 0f, Mathf.Lerp(-14f, -40f, extend));
+                    forearmLPitch = Mathf.Lerp(-118f, -14f, extend);
+                    armREuler = new Vector3(Mathf.Lerp(-108f, -16f, extend), 0f, Mathf.Lerp(14f, 40f, extend));
+                    forearmRPitch = Mathf.Lerp(-118f, -14f, extend);
 
-                    jawOpen = 36f * leap;
-                    aggressive = true;
-                    smoothRoot = false;
-                    break;
-                }
-
-                case CatAnimationAction.Flurry:
-                {
-                    // Q: 냥냥난무 — Standing rapid cartoon boxing barrage!
-                    float rapid = Mathf.Sin(_animTime * 48f);
-                    float lPunch = Mathf.Max(0f, rapid);
-                    float rPunch = Mathf.Max(0f, -rapid);
-
-                    hipsOffset.y = -0.07f + Mathf.Abs(rapid) * 0.025f;
-                    bodyOffset.z = 0.10f;
-                    torsoEuler = new Vector3(14f, rapid * 28f, rapid * 6f);
-                    headEuler = new Vector3(-10f, -rapid * 22f, -rapid * 4f);
-
-                    legLEuler = new Vector3(-20f, 0f, -12f);
-                    shinLPitch = 36f;
-                    legREuler = new Vector3(-20f, 0f, 12f);
-                    shinRPitch = 36f;
-
-                    armLEuler = new Vector3(-34f - lPunch * 72f, lPunch * 28f, -22f - lPunch * 10f);
-                    forearmLPitch = -84f + lPunch * 72f;
-
-                    armREuler = new Vector3(-34f - rPunch * 72f, -rPunch * 28f, 22f + rPunch * 10f);
-                    forearmRPitch = -84f + rPunch * 72f;
+                    legLEuler = new Vector3(Mathf.Lerp(-96f, -14f, extend), 0f, -6f);
+                    shinLPitch = Mathf.Lerp(122f, 20f, extend);
+                    legREuler = new Vector3(Mathf.Lerp(-92f, -8f, extend), 0f, 6f);
+                    shinRPitch = Mathf.Lerp(118f, 16f, extend);
 
                     jawOpen = 34f;
                     aggressive = true;
@@ -672,67 +734,271 @@ namespace Nyangrak
                     break;
                 }
 
+                case CatAnimationAction.Dodge:
+                {
+                    // Sleek low ninja dash-roll: steep forward dive, stretched speed silhouette.
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float sharp = Mathf.Pow(Mathf.Max(0f, arc), 0.7f);
+                    float whip = Mathf.Cos(t * Mathf.PI);
+
+                    hipsOffset.y = -0.16f * arc;
+                    bodyOffset.z = 0.18f * arc;
+                    bodyEuler = new Vector3(32f * sharp, 0f, 26f * arc + whip * 4f);
+                    torsoEuler = new Vector3(22f * arc, -12f * arc, -8f * arc);
+                    headEuler = new Vector3(-30f * arc, 10f * arc, -6f * arc);
+                    targetSquash = new Vector3(0.84f, 0.80f, 1.32f);
+
+                    // Arms swept sharp back
+                    armLEuler = new Vector3(76f * arc, -18f * arc, -34f);
+                    forearmLPitch = -26f - 18f * arc;
+                    armREuler = new Vector3(76f * arc, 18f * arc, 34f);
+                    forearmRPitch = -26f - 18f * arc;
+
+                    // Legs trailing dynamically behind the dive
+                    legLEuler = new Vector3(-44f * arc, 0f, -8f);
+                    shinLPitch = 62f * arc;
+                    legREuler = new Vector3(38f * arc, 0f, 8f);
+                    shinRPitch = 40f * arc;
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
+                case CatAnimationAction.Punch1:
+                {
+                    // Heavy Right-Paw Boxing Whip-Hook!
+                    float stance = Mathf.Sin(t * Mathf.PI);
+                    float strike = SnapStrikeEnvelope(t, 0.22f, 0.44f);
+                    float hit = Mathf.Max(0f, strike);
+                    float coil = Mathf.Max(0f, -strike);
+
+                    hipsOffset.y = -0.11f * stance;
+                    bodyOffset.z = 0.28f * hit - 0.06f * coil;
+                    bodyEuler.z = -8f * hit;
+                    torsoEuler = new Vector3(10f * stance + 6f * hit, -54f * strike, 9f * hit);
+                    headEuler = new Vector3(-8f * stance - 4f * hit, 44f * hit - 8f * coil, -6f * hit);
+                    targetSquash = new Vector3(1f + 0.07f * hit, 1f - 0.07f * hit, 1f + 0.12f * hit);
+
+                    // Wide planted boxer legs with deep coiled hip drop
+                    legLEuler = new Vector3(-26f * stance, 0f, -10f * stance);
+                    shinLPitch = 34f * stance;
+                    legREuler = new Vector3(20f * stance, 0f, 10f * stance);
+                    shinRPitch = 26f * stance;
+
+                    // Right paw winds far back then whips straight across with a snapped forearm
+                    armREuler = new Vector3(
+                        Mathf.Lerp(-24f + 74f * coil, -108f, Mathf.Clamp01(hit)),
+                        -44f * hit + 24f * coil,
+                        30f + 26f * stance);
+                    forearmRPitch = Mathf.Lerp(-96f, -4f, Mathf.Clamp01(hit * 1.6f)) - 20f * coil;
+
+                    // Left paw tight at the chin
+                    armLEuler = new Vector3(-52f * stance - 14f, 18f * stance, -24f);
+                    forearmLPitch = -104f * stance - 16f;
+
+                    jawOpen = 30f * hit;
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
+                case CatAnimationAction.Punch2:
+                {
+                    // Heavy Left-Paw Cross Whip-Hook!
+                    float stance = Mathf.Sin(t * Mathf.PI);
+                    float strike = SnapStrikeEnvelope(t, 0.20f, 0.43f);
+                    float hit = Mathf.Max(0f, strike);
+                    float coil = Mathf.Max(0f, -strike);
+
+                    hipsOffset.y = -0.11f * stance;
+                    bodyOffset.z = 0.30f * hit - 0.07f * coil;
+                    bodyEuler.z = 9f * hit;
+                    torsoEuler = new Vector3(12f * stance + 7f * hit, 56f * strike, -10f * hit);
+                    headEuler = new Vector3(-8f * stance - 4f * hit, -46f * hit + 8f * coil, 7f * hit);
+                    targetSquash = new Vector3(1f + 0.07f * hit, 1f - 0.07f * hit, 1f + 0.12f * hit);
+
+                    legREuler = new Vector3(-26f * stance, 0f, 10f * stance);
+                    shinRPitch = 34f * stance;
+                    legLEuler = new Vector3(20f * stance, 0f, -10f * stance);
+                    shinLPitch = 26f * stance;
+
+                    armLEuler = new Vector3(
+                        Mathf.Lerp(-24f + 76f * coil, -110f, Mathf.Clamp01(hit)),
+                        44f * hit - 24f * coil,
+                        -30f - 26f * stance);
+                    forearmLPitch = Mathf.Lerp(-96f, -4f, Mathf.Clamp01(hit * 1.6f)) - 20f * coil;
+
+                    armREuler = new Vector3(-52f * stance - 14f, -18f * stance, 24f);
+                    forearmRPitch = -104f * stance - 16f;
+
+                    jawOpen = 32f * hit;
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
+                case CatAnimationAction.Punch3:
+                {
+                    // Soaring Double-Paw Overhead Hammer SLAM Finisher!
+                    // Leap arc peaks early (~t=0.31) so the cat is already streaking down as the smash lands.
+                    float leap = Mathf.Sin(Mathf.Clamp01(t / 0.62f) * Mathf.PI);
+                    float slam = SnapStrikeEnvelope(t, 0.28f, 0.56f);
+                    float smash = Mathf.Max(0f, slam);
+                    float windup = Mathf.Max(0f, -slam);
+
+                    hipsOffset.y = 0.42f * leap - 0.16f * smash;
+                    bodyOffset.z = 0.24f * smash;
+                    torsoEuler = new Vector3(-26f * leap + 46f * smash, 0f, 0f);
+                    headEuler = new Vector3(14f * leap - 26f * smash, 0f, 0f);
+
+                    // Volumetric stretch at the apex, deep pancake squash on impact
+                    targetSquash = new Vector3(
+                        1f + 0.24f * smash - 0.10f * windup,
+                        1f - 0.24f * smash + 0.18f * windup,
+                        1f + 0.18f * smash - 0.04f * windup);
+
+                    // Arms rack overhead through the leap, then hammer down through the smash
+                    float armPitch = Mathf.Lerp(Mathf.Lerp(-6f, -172f, leap), -26f, Mathf.Clamp01(smash * 1.45f));
+                    armLEuler = new Vector3(armPitch, 0f, -30f * leap - 10f * smash);
+                    armREuler = new Vector3(armPitch, 0f, 30f * leap + 10f * smash);
+                    forearmLPitch = Mathf.Lerp(-34f, -8f, Mathf.Clamp01(smash * 1.4f));
+                    forearmRPitch = Mathf.Lerp(-34f, -8f, Mathf.Clamp01(smash * 1.4f));
+
+                    legLEuler = new Vector3(-30f * leap - 24f * smash, 0f, -10f - 6f * smash);
+                    shinLPitch = 58f * leap + 44f * smash;
+                    legREuler = new Vector3(-30f * leap - 24f * smash, 0f, 10f + 6f * smash);
+                    shinRPitch = 58f * leap + 44f * smash;
+
+                    jawOpen = 42f * Mathf.Max(leap, smash);
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
+                case CatAnimationAction.Flurry:
+                {
+                    // Q: 냥냥난무 — Hyper-speed cartoon boxing barrage (62 rad/s)!
+                    float rapid = Mathf.Sin(_animTime * 62f);
+                    float rapid2 = Mathf.Sin(_animTime * 62f + 1.7f);
+                    float lPunch = Mathf.Max(0f, rapid);
+                    float rPunch = Mathf.Max(0f, -rapid);
+                    float vibrate = Mathf.Sin(_animTime * 96f);
+
+                    hipsOffset.y = -0.14f + Mathf.Abs(rapid) * 0.04f;
+                    bodyOffset.z = 0.14f + Mathf.Abs(rapid) * 0.05f;
+                    bodyEuler.z = vibrate * 1.6f;
+                    torsoEuler = new Vector3(16f + vibrate * 2f, rapid * 38f, rapid * 8f);
+                    headEuler = new Vector3(-12f - Mathf.Abs(rapid2) * 6f, -rapid * 26f, -rapid * 5f);
+                    targetSquash = new Vector3(
+                        1f + Mathf.Abs(rapid) * 0.05f + vibrate * 0.012f,
+                        1f - Mathf.Abs(rapid) * 0.045f,
+                        1f + Mathf.Abs(rapid) * 0.06f);
+
+                    // Wide crouched power stance
+                    legLEuler = new Vector3(-26f, 0f, -16f);
+                    shinLPitch = 46f;
+                    legREuler = new Vector3(-26f, 0f, 16f);
+                    shinRPitch = 46f;
+
+                    armLEuler = new Vector3(-40f - lPunch * 96f, lPunch * 34f, -26f - lPunch * 14f);
+                    forearmLPitch = -96f + lPunch * 88f;
+
+                    armREuler = new Vector3(-40f - rPunch * 96f, -rPunch * 34f, 26f + rPunch * 14f);
+                    forearmRPitch = -96f + rPunch * 88f;
+
+                    jawOpen = 40f + Mathf.Abs(rapid2) * 8f;
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
                 case CatAnimationAction.Laser:
                 {
-                    // E: 레이저 하악질 — Wide-legged beam roar!
-                    float tremor = Mathf.Sin(_animTime * 58f) * 2.5f;
-                    hipsOffset.y = -0.05f;
-                    bodyOffset.z = -0.06f;
-                    torsoEuler = new Vector3(-10f + tremor * 0.4f, tremor * 0.6f, 0f);
-                    headEuler = new Vector3(8f + tremor, 0f, 0f);
-                    targetSquash = new Vector3(1.07f, 1.03f, 0.96f);
+                    // E: 레이저 하악질 — High-recoil beam roar with a deep planted brace!
+                    float tremor = Mathf.Sin(_animTime * 58f);
+                    float surge = Mathf.Sin(_animTime * 17f);
+                    float power = 0.5f + 0.5f * surge;
 
-                    armLEuler = new Vector3(24f, 0f, -52f);
-                    forearmLPitch = -28f;
-                    armREuler = new Vector3(24f, 0f, 52f);
-                    forearmRPitch = -28f;
+                    hipsOffset.y = -0.16f;
+                    bodyOffset.z = -0.18f;
+                    bodyEuler.x = -6f;
+                    torsoEuler = new Vector3(-18f + tremor * 1.6f, tremor * 1.2f, 0f);
+                    headEuler = new Vector3(10f + tremor * 2.2f - power * 4f, 0f, tremor * 1.5f);
+                    targetSquash = new Vector3(1.10f + power * 0.05f, 0.95f - power * 0.03f, 1.02f + tremor * 0.02f);
 
-                    legLEuler = new Vector3(-16f, 0f, -14f);
-                    shinLPitch = 28f;
-                    legREuler = new Vector3(-16f, 0f, 14f);
-                    shinRPitch = 28f;
+                    // Arms thrown wide back, bracing the recoil
+                    armLEuler = new Vector3(46f + tremor * 3f, 0f, -68f - power * 8f);
+                    forearmLPitch = -20f - power * 10f;
+                    armREuler = new Vector3(46f - tremor * 3f, 0f, 68f + power * 8f);
+                    forearmRPitch = -20f - power * 10f;
 
-                    jawOpen = 56f + Mathf.Sin(_animTime * 42f) * 6f;
+                    // Deep planted wide brace
+                    legLEuler = new Vector3(-22f, 0f, -18f);
+                    shinLPitch = 38f;
+                    legREuler = new Vector3(-22f, 0f, 18f);
+                    shinRPitch = 38f;
+
+                    jawOpen = 68f + Mathf.Sin(_animTime * 42f) * 8f;
                     aggressive = true;
                     break;
                 }
 
                 case CatAnimationAction.BellySlam:
                 {
-                    // R: 배치기 — Mid-air puffed-belly sumo torpedo bump!
-                    hipsOffset.y = 0.24f;
-                    bodyOffset.z = 0.16f;
-                    bodyEuler = new Vector3(-24f, 0f, Mathf.Sin(_animTime * 22f) * 6f);
-                    torsoEuler = new Vector3(-14f, 0f, 0f);
-                    headEuler = new Vector3(22f, 0f, 0f);
-                    targetSquash = new Vector3(1.20f, 0.94f, 1.18f);
+                    // R: 배치기 — Comedic flying sumo torpedo belly-first!
+                    float wobble = Mathf.Sin(_animTime * 18f);
+                    float wobble2 = Mathf.Sin(_animTime * 23f + 1.1f);
+                    float propulsion = Mathf.Sin(_animTime * 26f);
 
-                    armLEuler = new Vector3(20f, 0f, -68f);
-                    armREuler = new Vector3(20f, 0f, 68f);
-                    forearmLPitch = -20f;
-                    forearmRPitch = -20f;
+                    hipsOffset.y = 0.34f + wobble * 0.03f;
+                    bodyOffset.z = 0.26f;
+                    bodyEuler = new Vector3(-34f + wobble * 3f, 0f, wobble2 * 8f);
+                    torsoEuler = new Vector3(-20f, 0f, wobble * 3f);
+                    headEuler = new Vector3(28f + wobble2 * 4f, 0f, 0f);
+                    targetSquash = new Vector3(1.34f + wobble * 0.04f, 0.88f, 1.30f);
 
-                    legLEuler = new Vector3(22f, 0f, -16f);
-                    shinLPitch = 28f;
-                    legREuler = new Vector3(22f, 0f, 16f);
-                    shinRPitch = 28f;
+                    // Flailing balance paws out wide
+                    armLEuler = new Vector3(34f + wobble * 12f, 0f, -84f - wobble2 * 8f);
+                    armREuler = new Vector3(34f - wobble * 12f, 0f, 84f + wobble2 * 8f);
+                    forearmLPitch = -16f + wobble2 * 14f;
+                    forearmRPitch = -16f - wobble2 * 14f;
 
-                    jawOpen = 38f;
+                    // Wobbling propulsion kick
+                    legLEuler = new Vector3(28f + propulsion * 16f, 0f, -18f);
+                    shinLPitch = 30f + propulsion * 20f;
+                    legREuler = new Vector3(28f - propulsion * 16f, 0f, 18f);
+                    shinRPitch = 30f - propulsion * 20f;
+
+                    jawOpen = 42f;
                     aggressive = true;
                     break;
                 }
 
                 case CatAnimationAction.Hit:
                 {
+                    // Punchy whip-back recoil: snaps back hard then wobbles forward
                     float recoil = Mathf.Sin(t * Mathf.PI);
-                    bodyOffset.z = -0.14f * recoil;
-                    torsoEuler = new Vector3(-24f * recoil, 0f, 16f * recoil);
-                    headEuler = new Vector3(-18f * recoil, 0f, 10f * recoil);
-                    targetSquash = new Vector3(1.10f, 0.90f, 0.94f);
+                    float snap = Mathf.Pow(recoil, 0.55f);
+                    float overshoot = Mathf.Sin(t * Mathf.PI * 1.6f);
 
-                    armLEuler = new Vector3(-36f * recoil, 0f, -44f * recoil);
-                    armREuler = new Vector3(-36f * recoil, 0f, 44f * recoil);
-                    jawOpen = 30f * recoil;
+                    hipsOffset.y = -0.06f * recoil;
+                    bodyOffset.z = -0.22f * snap;
+                    bodyEuler.z = -10f * recoil;
+                    torsoEuler = new Vector3(-32f * snap, -8f * snap, 22f * snap + overshoot * 5f);
+                    headEuler = new Vector3(-26f * snap, -10f * snap, 14f * snap);
+                    targetSquash = Vector3.Lerp(Vector3.one, new Vector3(1.12f, 0.88f, 0.92f), snap);
+
+                    armLEuler = new Vector3(-52f * snap, 0f, -56f * snap - 10f);
+                    forearmLPitch = -18f - 22f * snap;
+                    armREuler = new Vector3(-52f * snap, 0f, 56f * snap + 10f);
+                    forearmRPitch = -18f - 22f * snap;
+
+                    legLEuler = new Vector3(16f * snap, 0f, -8f);
+                    shinLPitch = 20f * snap;
+                    legREuler = new Vector3(-12f * snap, 0f, 10f);
+                    shinRPitch = 26f * snap;
+
+                    jawOpen = 38f * snap;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -740,83 +1006,105 @@ namespace Nyangrak
 
                 case CatAnimationAction.Stunned:
                 {
+                    // Exaggerated dizzy sway: heavy wobbling loops with drooping head
                     float wobble = Mathf.Sin(_animTime * 7.5f);
-                    hipsOffset.y = -0.05f;
-                    torsoEuler = new Vector3(16f, wobble * 12f, wobble * 14f);
-                    headEuler = new Vector3(18f, Mathf.Sin(_animTime * 10.5f) * 28f, wobble * 12f);
+                    float wobble2 = Mathf.Sin(_animTime * 5.1f + 2.1f);
+                    float stagger = Mathf.Sin(_animTime * 3.7f);
 
-                    armLEuler = new Vector3(10f + wobble * 14f, 0f, -20f);
-                    armREuler = new Vector3(10f - wobble * 14f, 0f, 20f);
-                    forearmLPitch = -10f;
-                    forearmRPitch = -10f;
-                    jawOpen = 14f;
+                    hipsOffset.y = -0.07f + wobble * 0.015f;
+                    bodyEuler.z = wobble2 * 6f;
+                    torsoEuler = new Vector3(20f + wobble2 * 6f, wobble * 18f, wobble * 22f);
+                    headEuler = new Vector3(24f + wobble * 8f, Mathf.Sin(_animTime * 10.5f) * 38f, wobble * 20f);
+
+                    armLEuler = new Vector3(14f + wobble * 22f, 0f, -30f + wobble2 * 8f);
+                    armREuler = new Vector3(14f - wobble * 22f, 0f, 30f - wobble2 * 8f);
+                    forearmLPitch = -8f - wobble * 10f;
+                    forearmRPitch = -8f + wobble * 10f;
+
+                    legLEuler = new Vector3(-6f + stagger * 8f, 0f, -10f);
+                    legREuler = new Vector3(-6f - stagger * 8f, 0f, 10f);
+                    shinLPitch = 16f;
+                    shinRPitch = 16f;
+
+                    jawOpen = 18f + wobble2 * 5f;
                     break;
                 }
 
                 case CatAnimationAction.BossWindup:
                 {
-                    float tremor = Mathf.Sin(_animTime * 36f) * 3.5f;
-                    hipsOffset.y = -0.06f;
-                    torsoEuler = new Vector3(-12f, -34f + tremor, 8f);
-                    headEuler = new Vector3(6f, 28f, -6f);
-                    targetSquash = new Vector3(1.10f, 1.06f, 1.04f);
+                    // Menacing towering roar-coil: hunched forward, paw raised, whole body trembling
+                    float tremor = Mathf.Sin(_animTime * 36f);
+                    float coil = Mathf.Sin(_animTime * 4.2f) * 0.5f + 0.5f;
 
-                    armREuler = new Vector3(-148f, 20f, 38f);
-                    forearmRPitch = -42f;
-                    armLEuler = new Vector3(-42f, -15f, -30f);
-                    forearmLPitch = -72f;
+                    hipsOffset.y = -0.10f - coil * 0.03f;
+                    bodyOffset.z = -0.05f;
+                    torsoEuler = new Vector3(-16f + tremor * 2.5f, -44f + tremor * 2f, 12f);
+                    headEuler = new Vector3(10f - tremor * 2f, 36f, -9f);
+                    targetSquash = new Vector3(1.14f + tremor * 0.008f, 1.02f, 1.08f);
 
-                    legLEuler = new Vector3(-18f, 0f, -12f);
-                    shinLPitch = 30f;
-                    legREuler = new Vector3(14f, 0f, 12f);
-                    shinRPitch = 24f;
+                    // Right claw raised high, left claw poised
+                    armREuler = new Vector3(-162f - tremor * 2f, 24f, 42f);
+                    forearmRPitch = -38f;
+                    armLEuler = new Vector3(-52f, -18f, -36f);
+                    forearmLPitch = -82f;
 
-                    jawOpen = 50f;
+                    legLEuler = new Vector3(-24f, 0f, -16f);
+                    shinLPitch = 40f;
+                    legREuler = new Vector3(18f, 0f, 16f);
+                    shinRPitch = 30f;
+
+                    jawOpen = 60f + tremor * 4f;
                     aggressive = true;
                     break;
                 }
 
                 case CatAnimationAction.BossCharge:
                 {
+                    // Thunderous stomping bull-rush with a wide low head-down bulldoze
                     float s = Mathf.Sin(_gaitPhase);
                     float c = Mathf.Cos(_gaitPhase);
                     float liftL = Mathf.Max(0f, c);
                     float liftR = Mathf.Max(0f, -c);
+                    float stomp = 1f - Mathf.Abs(c);
 
-                    hipsOffset.y = Mathf.Abs(c) * 0.08f;
-                    torsoEuler = new Vector3(18f, -s * 16f, s * 6f);
-                    headEuler = new Vector3(-14f, s * 12f, 0f);
-                    targetSquash = new Vector3(1.10f, 0.94f, 1.08f);
+                    hipsOffset.y = Mathf.Abs(c) * 0.11f - stomp * 0.04f;
+                    bodyEuler.z = s * 5f;
+                    torsoEuler = new Vector3(24f + stomp * 5f, -s * 22f, s * 9f);
+                    headEuler = new Vector3(-20f, s * 16f, -s * 4f);
+                    targetSquash = new Vector3(1.13f - stomp * 0.03f, 0.90f + stomp * 0.02f, 1.10f + stomp * 0.04f);
 
-                    legLEuler = new Vector3(-s * 44f, 0f, -8f);
-                    shinLPitch = liftL * 58f;
-                    legREuler = new Vector3(s * 44f, 0f, 8f);
-                    shinRPitch = liftR * 58f;
+                    legLEuler = new Vector3(-s * 52f, 0f, -10f);
+                    shinLPitch = liftL * 68f;
+                    legREuler = new Vector3(s * 52f, 0f, 10f);
+                    shinRPitch = liftR * 68f;
 
-                    armLEuler = new Vector3(-28f + s * 32f, 0f, -46f);
-                    forearmLPitch = -58f;
-                    armREuler = new Vector3(-28f - s * 32f, 0f, 46f);
-                    forearmRPitch = -58f;
+                    armLEuler = new Vector3(-38f + s * 42f, 0f, -54f);
+                    forearmLPitch = -62f;
+                    armREuler = new Vector3(-38f - s * 42f, 0f, 54f);
+                    forearmRPitch = -62f;
 
-                    jawOpen = 44f;
+                    jawOpen = 52f;
                     aggressive = true;
                     break;
                 }
 
                 case CatAnimationAction.Surrender:
                 {
-                    // Belly-up comedic surrender with paws curled in the air!
-                    bodyOffset = new Vector3(0f, 0.24f, 0f);
-                    bodyEuler = new Vector3(-86f, 0f, 0f);
-                    armLEuler = new Vector3(-55f, 0f, -40f);
-                    forearmLPitch = -75f;
-                    armREuler = new Vector3(-55f, 0f, 40f);
-                    forearmRPitch = -75f;
-                    legLEuler = new Vector3(-35f, 0f, -20f);
-                    shinLPitch = 65f;
-                    legREuler = new Vector3(-35f, 0f, 20f);
-                    shinRPitch = 65f;
-                    headEuler = new Vector3(32f, 0f, 0f);
+                    // Belly-up comedic surrender with wildly flailing curled paws!
+                    float flail = Mathf.Sin(_animTime * 9.5f);
+                    float flail2 = Mathf.Sin(_animTime * 7.2f + 1.4f);
+
+                    bodyOffset = new Vector3(0f, 0.24f + flail * 0.015f, 0f);
+                    bodyEuler = new Vector3(-86f + flail2 * 2f, 0f, flail * 3f);
+                    armLEuler = new Vector3(-62f + flail * 18f, 0f, -46f - flail2 * 12f);
+                    forearmLPitch = -82f + flail2 * 22f;
+                    armREuler = new Vector3(-62f - flail * 18f, 0f, 46f + flail2 * 12f);
+                    forearmRPitch = -82f - flail2 * 22f;
+                    legLEuler = new Vector3(-40f + flail2 * 14f, 0f, -24f);
+                    shinLPitch = 70f - flail * 18f;
+                    legREuler = new Vector3(-40f - flail2 * 14f, 0f, 24f);
+                    shinRPitch = 70f + flail * 18f;
+                    headEuler = new Vector3(34f + flail * 5f, flail2 * 8f, 0f);
                     break;
                 }
 
@@ -833,32 +1121,35 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuSpinKick:
                 {
-                    // 360° 선풍각 돌려차기 — crisp spinning roundhouse kick!
+                    // 360° 선풍각 돌려차기 — explosive jumping spinning roundhouse kick!
                     float arc = Mathf.Sin(t * Mathf.PI);
-                    float kick = StrikeEnvelope(t, 0.20f, 0.50f);
+                    float kick = SnapStrikeEnvelope(t, 0.20f, 0.48f);
+                    float ext = Mathf.Max(0f, kick);
+                    float coil = Mathf.Max(0f, -kick);
                     float spin = Mathf.SmoothStep(0f, 360f, t);
 
-                    hipsOffset.y = 0.10f * arc;
-                    bodyOffset.z = 0.12f * Mathf.Max(0f, kick);
-                    bodyEuler = new Vector3(-10f * arc, spin, -18f * arc);
-                    torsoEuler = new Vector3(-14f * arc, 12f * kick, -16f * arc);
-                    headEuler = new Vector3(8f * arc, -18f * arc, 10f * arc);
+                    hipsOffset.y = 0.22f * arc - 0.10f * coil;
+                    bodyOffset.z = 0.20f * ext;
+                    bodyEuler = new Vector3(-12f * arc, spin, -28f * arc - 6f * ext);
+                    torsoEuler = new Vector3(-16f * arc, 18f * kick, -20f * arc);
+                    headEuler = new Vector3(10f * arc, -24f * arc, 12f * arc);
+                    targetSquash = new Vector3(0.94f + 0.14f * ext, 1.08f - 0.16f * ext, 0.96f + 0.12f * ext);
 
-                    // Right leg whips out high and straight horizontally
-                    legREuler = new Vector3(-86f * Mathf.Max(0f, kick) - 24f * arc, 16f * arc, 34f * arc);
-                    shinRPitch = Mathf.Lerp(56f, 6f, Mathf.Max(0f, kick));
+                    // Right leg razor-straight high roundhouse
+                    legREuler = new Vector3(-102f * ext - 26f * arc, 20f * arc, 40f * arc);
+                    shinRPitch = Mathf.Lerp(62f, 2f, ext);
 
                     // Left leg pivots cleanly under the spin
-                    legLEuler = new Vector3(10f * arc, 0f, -10f);
-                    shinLPitch = 24f * arc;
+                    legLEuler = new Vector3(12f * arc, 0f, -12f);
+                    shinLPitch = Mathf.Lerp(6f, 58f, arc);
 
-                    // Kung Fu balance guard: left arm tucked across chest, right arm swept back for torque
-                    armLEuler = new Vector3(-64f * arc, 32f * arc, -44f);
-                    forearmLPitch = -102f * arc - 14f;
-                    armREuler = new Vector3(34f * arc + 6f, -28f * arc, 44f);
-                    forearmRPitch = -22f - 24f * arc;
+                    // Counterweight arm sweep: left arm tucked, right arm flung back for torque
+                    armLEuler = new Vector3(-72f * arc, 36f * arc, -50f);
+                    forearmLPitch = -108f * arc - 14f;
+                    armREuler = new Vector3(40f * arc + 6f, -34f * arc, 54f);
+                    forearmRPitch = -20f - 30f * arc;
 
-                    jawOpen = 28f * Mathf.Max(0f, kick);
+                    jawOpen = 34f * ext;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -866,38 +1157,40 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuPalm:
                 {
-                    // 마보 촌경 발경장 — deep Horse Stance then explosive palm thrust!
+                    // 마보 촌경 발경장 — deep Horse Stance, then explosive one-inch palm thrust!
                     float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = StrikeEnvelope(t, 0.28f, 0.54f);
+                    float strike = SnapStrikeEnvelope(t, 0.28f, 0.52f);
                     float thrust = Mathf.Max(0f, strike);
+                    float coil = Mathf.Max(0f, -strike);
 
-                    hipsOffset.y = -0.14f * stance;
-                    bodyOffset.z = 0.24f * thrust;
-                    torsoEuler = new Vector3(12f * stance, strike < 0f ? 32f * stance : -42f * thrust, 6f * thrust);
-                    headEuler = new Vector3(-8f * stance, strike < 0f ? -26f * stance : 36f * thrust, 0f);
-                    targetSquash = thrust > 0.45f
-                        ? new Vector3(1.12f, 0.88f, 1.14f)
-                        : new Vector3(1.06f, 0.94f, 1.0f);
+                    hipsOffset.y = -0.22f * stance - 0.04f * coil;
+                    bodyOffset.z = 0.38f * thrust;
+                    torsoEuler = new Vector3(14f * stance + 4f * thrust, -56f * strike, 8f * thrust);
+                    headEuler = new Vector3(-10f * stance, 46f * thrust, 0f);
+                    targetSquash = Vector3.Lerp(
+                        new Vector3(1.06f, 0.94f, 1.00f),
+                        new Vector3(1.18f, 0.80f, 1.24f),
+                        Mathf.Clamp01(thrust * 1.4f));
 
-                    // Wide planted Horse Stance (馬步) legs
-                    legLEuler = new Vector3(-34f * stance, -18f * stance, -24f * stance);
-                    shinLPitch = 58f * stance;
-                    legREuler = new Vector3(-34f * stance, 18f * stance, 24f * stance);
-                    shinRPitch = 58f * stance;
+                    // Deep wide Horse Stance (馬步) legs
+                    legLEuler = new Vector3(-42f * stance, -22f * stance, -30f * stance);
+                    shinLPitch = 70f * stance;
+                    legREuler = new Vector3(-42f * stance, 22f * stance, 30f * stance);
+                    shinRPitch = 70f * stance;
 
                     // Right palm winds tight to the hip then shoots straight forward
                     armREuler = strike < 0f
-                        ? new Vector3(36f * stance, 18f * stance, 24f)
-                        : new Vector3(-92f * thrust, -14f * thrust, 10f);
-                    forearmRPitch = strike < 0f ? -108f * stance : -6f;
+                        ? new Vector3(40f * stance, 22f * stance, 26f)
+                        : new Vector3(-102f * thrust, -16f * thrust, 8f);
+                    forearmRPitch = strike < 0f ? -112f * stance : -2f;
 
                     // Left arm guards forward during windup, then chambers sharply to the hip (hikite)
                     armLEuler = strike < 0f
-                        ? new Vector3(-52f * stance, 0f, -22f)
-                        : new Vector3(44f * thrust, -12f * thrust, -26f);
-                    forearmLPitch = strike < 0f ? -84f * stance : -112f;
+                        ? new Vector3(-58f * stance, 0f, -24f)
+                        : new Vector3(50f * thrust, -16f * thrust, -30f);
+                    forearmLPitch = strike < 0f ? -88f * stance : -118f;
 
-                    jawOpen = 40f * thrust;
+                    jawOpen = 48f * thrust;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -905,31 +1198,32 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuCraneKick:
                 {
-                    // 학권 도약 이단 비각 — iconic flying crane side kick!
+                    // 학권 도약 이단 비각 — soaring flying crane side kick!
                     float leap = Mathf.Sin(t * Mathf.PI);
-                    float kick = StrikeEnvelope(t, 0.24f, 0.52f);
+                    float kick = SnapStrikeEnvelope(t, 0.24f, 0.50f);
                     float ext = Mathf.Max(0f, kick);
+                    float wing = Mathf.Sin(_animTime * 7.5f);
 
-                    hipsOffset.y = 0.34f * leap;
-                    bodyOffset.z = 0.22f * ext;
-                    bodyEuler = new Vector3(-12f * leap, -52f * ext, 18f * ext);
-                    torsoEuler = new Vector3(-10f * leap, 18f * ext, -14f * ext);
-                    headEuler = new Vector3(6f * leap, 34f * ext, -8f * ext);
-                    targetSquash = new Vector3(0.94f, 1.08f, 1.06f);
+                    hipsOffset.y = 0.48f * leap;
+                    bodyOffset.z = 0.26f * ext;
+                    bodyEuler = new Vector3(-16f * leap, -58f * ext, 24f * ext + wing * 3f);
+                    torsoEuler = new Vector3(-14f * leap, 22f * ext, -20f * ext);
+                    headEuler = new Vector3(8f * leap, 40f * ext, -10f * ext);
+                    targetSquash = new Vector3(0.90f + 0.05f * ext, 1.14f - 0.06f * ext, 1.04f);
 
-                    // Arms spread wide like Crane wings
-                    armLEuler = new Vector3(-26f * leap, 0f, -86f * leap);
-                    forearmLPitch = -24f * leap;
-                    armREuler = new Vector3(-26f * leap, 0f, 86f * leap);
-                    forearmRPitch = -24f * leap;
+                    // Huge spread crane-wing arms
+                    armLEuler = new Vector3(-32f * leap, 0f, -102f * leap - 14f * ext);
+                    forearmLPitch = -22f * leap - 10f;
+                    armREuler = new Vector3(-32f * leap, 0f, 102f * leap + 14f * ext);
+                    forearmRPitch = -22f * leap - 10f;
 
-                    // Right leg shoots straight out, left leg tucks tight underneath
-                    legREuler = new Vector3(-88f * ext - 20f * leap, 0f, 20f * ext);
-                    shinRPitch = Mathf.Lerp(68f, 6f, ext);
-                    legLEuler = new Vector3(-56f * leap, 0f, -12f);
-                    shinLPitch = 98f * leap;
+                    // Right leg pierces straight out, left leg tucked tight underneath
+                    legREuler = new Vector3(-100f * ext - 22f * leap, 0f, 24f * ext);
+                    shinRPitch = Mathf.Lerp(74f, 2f, ext);
+                    legLEuler = new Vector3(-62f * leap, 0f, -14f);
+                    shinLPitch = 104f * leap;
 
-                    jawOpen = 32f * ext;
+                    jawOpen = 38f * ext;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -937,29 +1231,31 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuSweepKick:
                 {
-                    // 지당권 하단 360도 쓸어차기 — super low crouching dragon sweep!
+                    // 지당권 하단 360도 쓸어차기 — ultra-low crouching dragon ground sweep!
                     float low = Mathf.Sin(t * Mathf.PI);
+                    float whip = Mathf.Cos(t * Mathf.PI);
                     float spin = Mathf.SmoothStep(0f, -360f, t);
 
-                    hipsOffset.y = -0.26f * low;
-                    bodyEuler = new Vector3(26f * low, spin, 16f * low);
-                    torsoEuler = new Vector3(22f * low, -16f * low, 10f * low);
-                    headEuler = new Vector3(-28f * low, 14f * low, -10f * low);
-                    targetSquash = new Vector3(1.12f, 0.84f, 1.08f);
+                    hipsOffset.y = -0.34f * low;
+                    bodyOffset.y = -0.06f * low;
+                    bodyEuler = new Vector3(30f * low, spin, 20f * low + whip * 3f);
+                    torsoEuler = new Vector3(26f * low, -20f * low, 12f * low);
+                    headEuler = new Vector3(-34f * low, 18f * low, -12f * low);
+                    targetSquash = new Vector3(1.16f, 0.80f, 1.12f);
 
-                    // Left hand braces near the ground, right arm out for balance
-                    armLEuler = new Vector3(-48f * low, 0f, -36f);
-                    forearmLPitch = -12f;
-                    armREuler = new Vector3(-24f * low, 0f, 74f * low);
-                    forearmRPitch = -32f;
+                    // Left paw braced toward the asphalt, right arm whipping out for balance
+                    armLEuler = new Vector3(-64f * low, 0f, -42f);
+                    forearmLPitch = -8f;
+                    armREuler = new Vector3(-30f * low, 0f, 86f * low);
+                    forearmRPitch = -30f;
 
-                    // Left leg deeply crouched, right leg extended low sweeping the floor
-                    legLEuler = new Vector3(-58f * low, 0f, -16f);
-                    shinLPitch = 104f * low;
-                    legREuler = new Vector3(-68f * low, 16f * low, 56f * low);
-                    shinRPitch = 6f;
+                    // Left leg deeply crouched, right leg fully extended sweeping the floor
+                    legLEuler = new Vector3(-68f * low, 0f, -18f);
+                    shinLPitch = 118f * low;
+                    legREuler = new Vector3(-78f * low, 18f * low, 64f * low);
+                    shinRPitch = 2f;
 
-                    jawOpen = 24f * low;
+                    jawOpen = 28f * low;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -967,28 +1263,30 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuAirDiveKick:
                 {
-                    // 천강 공중 급강하 발차기 — dynamic 45° diagonal aerial dive kick!
+                    // 천강 공중 급강하 발차기 — screaming meteor-kick dive!
                     float pulse = Mathf.Sin(_animTime * 28f);
+                    float rush = Mathf.Sin(_animTime * 44f);
 
-                    hipsOffset.y = 0.08f;
-                    bodyEuler = new Vector3(36f, -24f, 12f + pulse * 2f);
-                    torsoEuler = new Vector3(14f, 12f, -8f);
-                    headEuler = new Vector3(-30f, 16f, 0f);
-                    targetSquash = new Vector3(0.90f, 1.14f, 0.96f);
+                    hipsOffset.y = 0.10f + pulse * 0.02f;
+                    bodyOffset.z = 0.12f;
+                    bodyEuler = new Vector3(48f + rush * 1.8f, -26f, 14f + pulse * 3f);
+                    torsoEuler = new Vector3(18f, 14f, -10f + rush * 1.5f);
+                    headEuler = new Vector3(-38f - pulse * 3f, 20f, 0f);
+                    targetSquash = new Vector3(0.84f + rush * 0.012f, 1.24f, 0.90f);
 
-                    // Arms swept back aerodynamically
-                    armLEuler = new Vector3(50f, 0f, -46f);
-                    forearmLPitch = -20f;
-                    armREuler = new Vector3(50f, 0f, 46f);
-                    forearmRPitch = -20f;
+                    // Arms swept tightly back like re-entry fins
+                    armLEuler = new Vector3(64f + rush * 3f, 0f, -52f);
+                    forearmLPitch = -16f;
+                    armREuler = new Vector3(64f - rush * 3f, 0f, 52f);
+                    forearmRPitch = -16f;
 
-                    // Right leg thrusts straight down-forward, left knee tucks tight
-                    legREuler = new Vector3(-58f, 0f, 6f);
-                    shinRPitch = 5f;
-                    legLEuler = new Vector3(-66f, 0f, -12f);
-                    shinLPitch = 96f;
+                    // Right leg thrusts straight down like a spear, left knee tucks tight
+                    legREuler = new Vector3(-70f, 0f, 6f);
+                    shinRPitch = 2f;
+                    legLEuler = new Vector3(-76f, 0f, -14f);
+                    shinLPitch = 106f;
 
-                    jawOpen = 36f;
+                    jawOpen = 46f;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -996,27 +1294,30 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuParryStance:
                 {
-                    // 태극·학권 외다리 반격 자세 — serene yet tense Crane / Tai Chi one-legged deflection stance
+                    // 태극·학권 외다리 반격 — fluid Tai Chi yin-yang figure-8 sweeping palm flow!
                     float flow = Mathf.Sin(_animTime * 5.5f);
+                    float flow2 = Mathf.Cos(_animTime * 5.5f);
+                    float breathe = Mathf.Sin(_animTime * 3.1f);
 
-                    hipsOffset.y = -0.05f + flow * 0.015f;
-                    bodyEuler = new Vector3(0f, -24f, flow * 3f);
-                    torsoEuler = new Vector3(-6f, -16f + flow * 4f, flow * 3f);
-                    headEuler = new Vector3(4f, 34f, -flow * 2f);
+                    hipsOffset.y = -0.09f + breathe * 0.016f;
+                    bodyEuler = new Vector3(0f, -26f + flow2 * 5f, flow * 5f);
+                    torsoEuler = new Vector3(-8f + breathe * 2f, -18f + flow * 7f, flow * 5f);
+                    headEuler = new Vector3(5f, 40f + flow2 * 6f, -flow * 3f);
+                    targetSquash = new Vector3(1f - breathe * 0.012f, 1f + breathe * 0.014f, 1f);
 
                     // Left leg grounded firmly, right knee lifted high in Crane stance
-                    legLEuler = new Vector3(-14f, 0f, -10f);
-                    shinLPitch = 26f;
-                    legREuler = new Vector3(-64f, 0f, 18f);
-                    shinRPitch = 90f;
+                    legLEuler = new Vector3(-18f, 0f, -12f);
+                    shinLPitch = 32f;
+                    legREuler = new Vector3(-70f + flow * 3f, 0f, 22f);
+                    shinRPitch = 98f;
 
-                    // Left arm sweeps overhead in a Tai Chi arc, right palm poised before the chest
-                    armLEuler = new Vector3(-118f + flow * 8f, 18f, -38f);
-                    forearmLPitch = -58f;
-                    armREuler = new Vector3(-64f - flow * 6f, -26f, 16f);
-                    forearmRPitch = -48f;
+                    // Both arms trace counter-phase yin-yang arcs
+                    armLEuler = new Vector3(-128f + flow * 24f, 22f + flow2 * 10f, -44f + flow2 * 10f);
+                    forearmLPitch = -62f + flow * 16f;
+                    armREuler = new Vector3(-58f - flow * 24f, -30f - flow2 * 12f, 22f - flow2 * 12f);
+                    forearmRPitch = -52f - flow * 18f;
 
-                    jawOpen = 4f;
+                    jawOpen = 6f + (0.5f + 0.5f * breathe) * 4f;
                     aggressive = true;
                     smoothRoot = true;
                     break;
@@ -1024,64 +1325,135 @@ namespace Nyangrak
 
                 case CatAnimationAction.KungFuHurricaneKick:
                 {
-                    // 소림 용권 선풍각 연속 회전 발차기 — continuous high-speed Shaolin tornado kick!
-                    float spinYaw = (_animTime * 1080f) % 360f;
-                    float bob = Mathf.Sin(_animTime * 18f);
+                    // 소림 용권 선풍각 — blazing 1440°/s hovering Shaolin tornado!
+                    float spinYaw = (_animTime * 1440f) % 360f;
+                    float bob = Mathf.Sin(_animTime * 20f);
+                    float vortex = Mathf.Sin(_animTime * 26f);
+                    float whip = Mathf.Cos(_animTime * 12f);
 
-                    hipsOffset.y = 0.24f + bob * 0.05f;
-                    bodyEuler = new Vector3(-8f, spinYaw, 14f);
-                    torsoEuler = new Vector3(-10f, 18f, -12f);
-                    headEuler = new Vector3(8f, -12f, 0f);
-                    targetSquash = new Vector3(1.06f, 0.96f, 1.06f);
+                    hipsOffset.y = 0.34f + bob * 0.06f;
+                    bodyEuler = new Vector3(-10f + vortex * 2f, spinYaw, 22f + whip * 4f);
+                    torsoEuler = new Vector3(-12f, 22f + whip * 6f, -16f);
+                    headEuler = new Vector3(10f, -16f - whip * 5f, 4f);
+                    targetSquash = new Vector3(
+                        1.08f + vortex * 0.04f,
+                        0.92f - vortex * 0.03f,
+                        1.08f + vortex * 0.04f);
 
-                    // Right leg extended horizontally at full 88°, left leg bent tight midair
-                    legREuler = new Vector3(-88f, 0f, 30f);
-                    shinRPitch = 8f;
-                    legLEuler = new Vector3(-44f, 0f, -14f);
-                    shinLPitch = 80f;
+                    // Right leg extended horizontally, whipping at full stretch
+                    legREuler = new Vector3(-94f - whip * 5f, 0f, 34f);
+                    shinRPitch = 3f;
+                    legLEuler = new Vector3(-50f, 0f, -16f);
+                    shinLPitch = 88f;
 
-                    // Arms held in a tight spinning martial guard
-                    armLEuler = new Vector3(-36f, 24f, -52f);
-                    forearmLPitch = -72f;
-                    armREuler = new Vector3(-36f, -24f, 52f);
-                    forearmRPitch = -72f;
+                    // Tight spinning martial guard
+                    armLEuler = new Vector3(-42f + whip * 5f, 28f, -58f);
+                    forearmLPitch = -78f;
+                    armREuler = new Vector3(-42f - whip * 5f, -28f, 58f);
+                    forearmRPitch = -78f;
 
-                    jawOpen = 34f;
+                    jawOpen = 40f + Mathf.Abs(bob) * 6f;
                     aggressive = true;
                     smoothRoot = false;
                     break;
                 }
             }
 
-            // Landing squash-and-stretch
+            // ---------- Elastic squash & stretch rings (landing / takeoff / strike impact) ----------
+            // Landing: boosted 0.24 elastic bounce with a damped-cosine ring so the cat visibly pancakes then rebounds.
             if (_landingSquash > 0.001f)
             {
-                float sq = Mathf.Sin(_landingSquash * Mathf.PI) * 0.15f;
-                targetSquash = new Vector3(targetSquash.x + sq, targetSquash.y - sq * 1.15f, targetSquash.z + sq * 0.7f);
+                float ring = Mathf.Cos(_landingPhase * 24f) * _landingSquash;
+                float sq = 0.24f * ring;
+                targetSquash = new Vector3(targetSquash.x + sq * 0.85f, targetSquash.y - sq * 1.2f, targetSquash.z + sq * 0.6f);
             }
 
-            float lerpRate = smoothRoot ? 1f - Mathf.Exp(-14f * dt) : 1f - Mathf.Exp(-30f * dt);
-            _curBodyOffset = Vector3.Lerp(_curBodyOffset, bodyOffset, lerpRate);
-            _curSquash = Vector3.Lerp(_curSquash, targetSquash, 1f - Mathf.Exp(-18f * dt));
+            // Takeoff: instant vertical stretch that springs back, thinning the silhouette as it launches.
+            if (_launchStretch > 0.001f)
+            {
+                float ring = Mathf.Cos(_launchPhase * 20f) * Mathf.Exp(-_launchPhase * 7f) * _launchStretch;
+                targetSquash = new Vector3(
+                    targetSquash.x - ring * 0.10f,
+                    targetSquash.y + ring * 0.16f,
+                    targetSquash.z - ring * 0.08f);
+            }
+
+            // Peak strike moment: vivo-elastic body pop that snaps outward on the hit frame.
+            float impactDrive = StrikeImpactDrive(action, t);
+            if (impactDrive > 0.72f && _lastImpactDrive <= 0.72f)
+            {
+                _impactSquash = 1f;
+                _impactPhase = 0f;
+            }
+            _lastImpactDrive = impactDrive;
+
+            if (_impactSquash > 0.001f)
+            {
+                float ring = Mathf.Cos(_impactPhase * 30f) * Mathf.Exp(-_impactPhase * 8f) * _impactSquash;
+                targetSquash = new Vector3(
+                    targetSquash.x + ring * 0.14f,
+                    targetSquash.y - ring * 0.18f,
+                    targetSquash.z + ring * 0.16f);
+            }
+
+            // ---------- Adaptive blend speeds: explosive on hits, weighty on locomotion ----------
+            float poseRate = PoseBlendRate(action);
+
+            // Combat actions get an extra surge whenever the target pose jumps hard in one frame
+            // (whip-crack strikes, flurry oscillation) so the snap reads instead of being smeared.
+            // Locomotion / idle deliberately skip this so their cycles stay fluid and weighty.
+            if (poseRate >= 30f)
+            {
+                float maxDelta = Mathf.Abs(torsoEuler.y - _curTorsoEuler.y) + Mathf.Abs(torsoEuler.x - _curTorsoEuler.x);
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(headEuler.y - _curHeadEuler.y));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(armLEuler.x - _curArmLEuler.x));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(armREuler.x - _curArmREuler.x));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(legLEuler.x - _curLegLEuler.x));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(legREuler.x - _curLegREuler.x));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(shinLPitch - _curShinLPitch));
+                maxDelta = Mathf.Max(maxDelta, Mathf.Abs(shinRPitch - _curShinRPitch));
+                poseRate = Mathf.Min(78f, poseRate + maxDelta * 0.55f);
+            }
+
+            float poseLerp = 1f - Mathf.Exp(-poseRate * dt);
+
+            float rootRate = smoothRoot ? 16f : 30f;
+            if (IsStrikeAction(action) || impactDrive > 0.02f) rootRate = 36f;
+            float rootLerp = 1f - Mathf.Exp(-rootRate * dt);
+
+            _curBodyOffset = Vector3.Lerp(_curBodyOffset, bodyOffset, rootLerp);
+            _curSquash = Vector3.Lerp(_curSquash, targetSquash, 1f - Mathf.Exp(-30f * dt));
+
+            _curHipsOffset = Vector3.Lerp(_curHipsOffset, hipsOffset, poseLerp);
+            _curTorsoEuler = Vector3.Lerp(_curTorsoEuler, torsoEuler, poseLerp);
+            _curHeadEuler = Vector3.Lerp(_curHeadEuler, headEuler, poseLerp);
+            _curArmLEuler = Vector3.Lerp(_curArmLEuler, armLEuler, poseLerp);
+            _curArmREuler = Vector3.Lerp(_curArmREuler, armREuler, poseLerp);
+            _curForearmLPitch = Mathf.Lerp(_curForearmLPitch, forearmLPitch, poseLerp);
+            _curForearmRPitch = Mathf.Lerp(_curForearmRPitch, forearmRPitch, poseLerp);
+            _curLegLEuler = Vector3.Lerp(_curLegLEuler, legLEuler, poseLerp);
+            _curLegREuler = Vector3.Lerp(_curLegREuler, legREuler, poseLerp);
+            _curShinLPitch = Mathf.Lerp(_curShinLPitch, shinLPitch, poseLerp);
+            _curShinRPitch = Mathf.Lerp(_curShinRPitch, shinRPitch, poseLerp);
 
             bool spinning = action == CatAnimationAction.KungFuSpinKick
                             || action == CatAnimationAction.KungFuSweepKick
                             || action == CatAnimationAction.KungFuHurricaneKick;
+            bool pitchSpinning = action == CatAnimationAction.WallJump;
 
-            if (spinning)
+            // Assign a spinning axis directly: a numeric lerp would take the short path
+            // (e.g. 359 -> 0) and visibly snap the body backward across the 360° wrap.
+            // Outside the spin, LerpAngle keeps the resting ±360 from unwinding backwards.
+            _curBodyEuler.x = pitchSpinning ? bodyEuler.x : Mathf.LerpAngle(_curBodyEuler.x, bodyEuler.x, rootLerp);
+            _curBodyEuler.y = spinning ? bodyEuler.y : Mathf.LerpAngle(_curBodyEuler.y, bodyEuler.y, rootLerp);
+            _curBodyEuler.z = Mathf.Lerp(_curBodyEuler.z, bodyEuler.z, rootLerp);
+
+            // Track how fast the whole body is spinning so the tail can counter-whip with real drag
+            if (dt > 0.0001f)
             {
-                // Assign spin yaw directly: Vector3.Lerp would take the numeric short path
-                // (e.g. 359 -> 0) and visibly snap the body backward across the 360° wrap.
-                _curBodyEuler.x = Mathf.Lerp(_curBodyEuler.x, bodyEuler.x, lerpRate);
-                _curBodyEuler.y = bodyEuler.y;
-                _curBodyEuler.z = Mathf.Lerp(_curBodyEuler.z, bodyEuler.z, lerpRate);
-            }
-            else
-            {
-                // LerpAngle for yaw so leaving a spin (where yaw rests at ±360) never unwinds backward.
-                _curBodyEuler.x = Mathf.Lerp(_curBodyEuler.x, bodyEuler.x, lerpRate);
-                _curBodyEuler.y = Mathf.LerpAngle(_curBodyEuler.y, bodyEuler.y, lerpRate);
-                _curBodyEuler.z = Mathf.Lerp(_curBodyEuler.z, bodyEuler.z, lerpRate);
+                float rawSpin = Mathf.Clamp(Mathf.DeltaAngle(_prevBodyYaw, _curBodyEuler.y) / dt, -1600f, 1600f);
+                _bodySpinRate = Mathf.Lerp(_bodySpinRate, rawSpin, 1f - Mathf.Exp(-14f * dt));
+                _prevBodyYaw = _curBodyEuler.y;
             }
 
             if (bodyRoot != null)
@@ -1092,27 +1464,27 @@ namespace Nyangrak
             }
 
             if (hips != null)
-                hips.localPosition = _hipsBasePos + hipsOffset;
+                hips.localPosition = _hipsBasePos + _curHipsOffset;
 
             if (torso != null)
             {
-                torso.localRotation = Quaternion.Euler(torsoEuler);
+                torso.localRotation = Quaternion.Euler(_curTorsoEuler);
                 float breathRate = aggressive ? 6.5f : 3.0f;
                 float breathAmp = aggressive ? 0.032f : 0.018f;
                 float b = 1f + Mathf.Sin(time * breathRate) * breathAmp;
                 torso.localScale = new Vector3(_torsoBaseScale.x * b, _torsoBaseScale.y, _torsoBaseScale.z * b);
             }
 
-            if (head != null) head.localRotation = Quaternion.Euler(headEuler);
-            if (leftArm != null) leftArm.localRotation = Quaternion.Euler(armLEuler);
-            if (leftForearm != null) leftForearm.localRotation = Quaternion.Euler(forearmLPitch, 0f, 0f);
-            if (rightArm != null) rightArm.localRotation = Quaternion.Euler(armREuler);
-            if (rightForearm != null) rightForearm.localRotation = Quaternion.Euler(forearmRPitch, 0f, 0f);
+            if (head != null) head.localRotation = Quaternion.Euler(_curHeadEuler);
+            if (leftArm != null) leftArm.localRotation = Quaternion.Euler(_curArmLEuler);
+            if (leftForearm != null) leftForearm.localRotation = Quaternion.Euler(_curForearmLPitch, 0f, 0f);
+            if (rightArm != null) rightArm.localRotation = Quaternion.Euler(_curArmREuler);
+            if (rightForearm != null) rightForearm.localRotation = Quaternion.Euler(_curForearmRPitch, 0f, 0f);
 
-            if (leftLeg != null) leftLeg.localRotation = Quaternion.Euler(legLEuler);
-            if (leftShin != null) leftShin.localRotation = Quaternion.Euler(shinLPitch, 0f, 0f);
-            if (rightLeg != null) rightLeg.localRotation = Quaternion.Euler(legREuler);
-            if (rightShin != null) rightShin.localRotation = Quaternion.Euler(shinRPitch, 0f, 0f);
+            if (leftLeg != null) leftLeg.localRotation = Quaternion.Euler(_curLegLEuler);
+            if (leftShin != null) leftShin.localRotation = Quaternion.Euler(_curShinLPitch, 0f, 0f);
+            if (rightLeg != null) rightLeg.localRotation = Quaternion.Euler(_curLegREuler);
+            if (rightShin != null) rightShin.localRotation = Quaternion.Euler(_curShinRPitch, 0f, 0f);
 
             // Apply skinned Kitty_001 facial bones (jaw & ears) in head mesh space
             ApplyFacialBones(jawOpen, aggressive, action, dt);
@@ -1121,20 +1493,104 @@ namespace Nyangrak
             ApplyTail(aggressive, action, time, dt);
         }
 
+        /// <summary>
+        /// Adaptive pose blend rate per action: 38-45 = explosive strike snap, 16-22 = weighty flow.
+        /// </summary>
+        private static float PoseBlendRate(CatAnimationAction action)
+        {
+            switch (action)
+            {
+                case CatAnimationAction.Punch1:
+                case CatAnimationAction.Punch2:
+                case CatAnimationAction.KungFuPalm:
+                    return 42f;
+
+                case CatAnimationAction.Punch3:
+                case CatAnimationAction.KungFuSpinKick:
+                case CatAnimationAction.KungFuCraneKick:
+                case CatAnimationAction.BellySlam:
+                    return 44f;
+
+                case CatAnimationAction.KungFuHurricaneKick:
+                case CatAnimationAction.KungFuSweepKick:
+                case CatAnimationAction.WallJump:
+                case CatAnimationAction.Jump:
+                case CatAnimationAction.Hit:
+                    return 40f;
+
+                case CatAnimationAction.Flurry:
+                case CatAnimationAction.Laser:
+                case CatAnimationAction.BossWindup:
+                case CatAnimationAction.BossCharge:
+                case CatAnimationAction.KungFuAirDiveKick:
+                case CatAnimationAction.Dodge:
+                    return 38f;
+
+                case CatAnimationAction.Run:
+                case CatAnimationAction.WallRunLeft:
+                case CatAnimationAction.WallRunRight:
+                    return 22f;
+
+                case CatAnimationAction.Idle:
+                    return 19f;
+
+                case CatAnimationAction.KungFuParryStance:
+                    return 16f;
+
+                case CatAnimationAction.Stunned:
+                    return 12f;
+
+                case CatAnimationAction.Dead:
+                case CatAnimationAction.Surrender:
+                    return 10f;
+
+                default:
+                    return 26f;
+            }
+        }
+
+        /// <summary>Sharp near-peak window used to fire the body's impact squash impulse.</summary>
+        private static float StrikeImpactDrive(CatAnimationAction action, float t)
+        {
+            switch (action)
+            {
+                case CatAnimationAction.Punch1: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.22f, 0.44f));
+                case CatAnimationAction.Punch2: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.20f, 0.43f));
+                case CatAnimationAction.Punch3: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.28f, 0.56f));
+                case CatAnimationAction.KungFuSpinKick: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.20f, 0.48f));
+                case CatAnimationAction.KungFuPalm: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.28f, 0.52f));
+                case CatAnimationAction.KungFuCraneKick: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.24f, 0.50f));
+                default: return 0f;
+            }
+        }
+
         private void ApplyFacialBones(float jawOpen, bool aggressive, CatAnimationAction action, float dt)
         {
             Transform refFrame = _headMeshRoot != null ? _headMeshRoot : head;
             if (refFrame == null) return;
 
+            // Jaw: smooth toward the target so roars swell and snap rather than popping.
+            float jawRate = jawOpen > _curJawOpen ? 30f : 20f;
+            _curJawOpen = Mathf.Lerp(_curJawOpen, jawOpen, 1f - Mathf.Exp(-jawRate * dt));
+
             if (jaw != null)
             {
                 jaw.localRotation = _jawBaseRot;
-                if (jawOpen > 0.01f)
-                    jaw.rotation = Quaternion.AngleAxis(jawOpen, refFrame.TransformDirection(Vector3.right)) * jaw.rotation;
+                if (_curJawOpen > 0.01f)
+                    jaw.rotation = Quaternion.AngleAxis(_curJawOpen, refFrame.TransformDirection(Vector3.right)) * jaw.rotation;
             }
 
             bool flat = aggressive || action == CatAnimationAction.Hit || action == CatAnimationAction.Stunned;
-            _earFlatWeight = Mathf.MoveTowards(_earFlatWeight, flat ? 1f : 0f, dt * 8f);
+            _earFlatWeight = Mathf.MoveTowards(_earFlatWeight, flat ? 1f : 0f, dt * 9f);
+
+            // Wind/sprint ear-sweep: parkour & dive actions plaster the ears flat with extra sting
+            bool earSwept = action == CatAnimationAction.WallRunLeft
+                            || action == CatAnimationAction.WallRunRight
+                            || action == CatAnimationAction.KungFuAirDiveKick
+                            || action == CatAnimationAction.Jump
+                            || (action == CatAnimationAction.Run && _moveSpeed > 0.75f)
+                            || action == CatAnimationAction.KungFuHurricaneKick;
+            _earSweepWeight = Mathf.MoveTowards(_earSweepWeight, earSwept ? 1f : 0f, dt * 6f);
 
             float twitch = 0f;
             if (!flat && action != CatAnimationAction.Dead && action != CatAnimationAction.Surrender)
@@ -1142,26 +1598,35 @@ namespace Nyangrak
                 _earTwitchTimer -= dt;
                 if (_earTwitchTimer <= 0f)
                 {
-                    _earTwitchTimer = Random.Range(2.4f, 6.2f);
+                    _earTwitchTimer = Random.Range(1.8f, 4.6f);
                     _earTwitchElapsed = 0f;
                     _earTwitchSide = Random.value < 0.5f ? 0 : 1;
                 }
                 _earTwitchElapsed += dt;
                 if (_earTwitchElapsed < 0.16f)
-                    twitch = Mathf.Sin(_earTwitchElapsed / 0.16f * Mathf.PI) * 24f;
+                    twitch = Mathf.Sin(_earTwitchElapsed / 0.16f * Mathf.PI) * 28f;
             }
+
+            // Heroic / ferocious finishers fold the ears hardest
+            bool bigRoar = action == CatAnimationAction.BossWindup
+                           || action == CatAnimationAction.Laser
+                           || action == CatAnimationAction.BossCharge
+                           || action == CatAnimationAction.KungFuPalm
+                           || action == CatAnimationAction.Flurry;
+            float foldAngle = Mathf.Lerp(38f, 62f, bigRoar ? 1f : 0f) + _earSweepWeight * 14f;
+            float backSweep = _earSweepWeight * 26f;
 
             if (earLeft != null)
             {
                 earLeft.localRotation = _earLBaseRot;
-                earLeft.rotation = Quaternion.AngleAxis(_earFlatWeight * 38f + (_earTwitchSide == 0 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earLeft.rotation;
-                earLeft.rotation = Quaternion.AngleAxis(-_earFlatWeight * 38f, refFrame.TransformDirection(Vector3.right)) * earLeft.rotation;
+                earLeft.rotation = Quaternion.AngleAxis(_earFlatWeight * foldAngle + (_earTwitchSide == 0 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earLeft.rotation;
+                earLeft.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right)) * earLeft.rotation;
             }
             if (earRight != null)
             {
                 earRight.localRotation = _earRBaseRot;
-                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * 38f - (_earTwitchSide == 1 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earRight.rotation;
-                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * 38f, refFrame.TransformDirection(Vector3.right)) * earRight.rotation;
+                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - (_earTwitchSide == 1 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earRight.rotation;
+                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right)) * earRight.rotation;
             }
         }
 
@@ -1170,24 +1635,68 @@ namespace Nyangrak
             if (tailSegments == null || tailSegments.Length == 0 || action == CatAnimationAction.Dead)
                 return;
 
+            bool wild = action == CatAnimationAction.Flurry
+                        || action == CatAnimationAction.Laser
+                        || action == CatAnimationAction.BossWindup
+                        || action == CatAnimationAction.BossCharge
+                        || action == CatAnimationAction.KungFuHurricaneKick
+                        || action == CatAnimationAction.Punch3
+                        || action == CatAnimationAction.Hit;
+
+            bool stream = action == CatAnimationAction.Run
+                          || action == CatAnimationAction.WallRunLeft
+                          || action == CatAnimationAction.WallRunRight
+                          || action == CatAnimationAction.KungFuAirDiveKick
+                          || action == CatAnimationAction.KungFuHurricaneKick
+                          || action == CatAnimationAction.BellySlam
+                          || action == CatAnimationAction.Dodge
+                          || action == CatAnimationAction.BossCharge;
+
+            bool proud = action == CatAnimationAction.Idle
+                         || action == CatAnimationAction.KungFuParryStance
+                         || action == CatAnimationAction.Surrender;
+
             bool lash = aggressive
                         || action == CatAnimationAction.Laser
                         || action == CatAnimationAction.BossWindup
-                        || action == CatAnimationAction.KungFuHurricaneKick
-                        || action == CatAnimationAction.KungFuParryStance
-                        || action == CatAnimationAction.KungFuPalm;
-            _tailLashWeight = Mathf.MoveTowards(_tailLashWeight, lash ? 1f : 0f, dt * 5f);
+                        || action == CatAnimationAction.KungFuPalm
+                        || action == CatAnimationAction.WallJump;
 
-            float freq = Mathf.Lerp(2.3f, 9.5f, _tailLashWeight);
-            float amp = Mathf.Lerp(10f, 26f, _tailLashWeight);
+            _tailLashWeight = Mathf.MoveTowards(_tailLashWeight, lash ? 1f : 0f, dt * 5f);
+            _tailWildWeight = Mathf.MoveTowards(_tailWildWeight, wild ? 1f : 0f, dt * 7f);
+            _tailStreamWeight = Mathf.MoveTowards(_tailStreamWeight, stream ? 1f : 0f, dt * 4.5f);
+            _tailProudWeight = Mathf.MoveTowards(_tailProudWeight, proud ? 1f : 0f, dt * 3.5f);
+
+            // Torso yaw drives a lagging counter-whip; body spin pushes the tail wide behind.
+            float torsoYawDrive = _curTorsoEuler.y * 0.55f;
+            float spinDrive = Mathf.Clamp(_bodySpinRate * 0.045f, -70f, 70f);
+            float targetWhip = torsoYawDrive + spinDrive + _yawRate * 0.05f;
+            _tailWhip = Mathf.Lerp(_tailWhip, targetWhip, 1f - Mathf.Exp(-12f * dt));
+
+            float freq = Mathf.Lerp(2.3f, 11.5f, _tailLashWeight) + _tailWildWeight * 14f + _tailStreamWeight * 5f;
+            float amp = Mathf.Lerp(10f, 26f, _tailLashWeight) + _tailWildWeight * 26f;
 
             for (int i = 0; i < tailSegments.Length; i++)
             {
                 Transform seg = tailSegments[i];
                 if (seg == null) continue;
-                float sway = Mathf.Sin(time * freq - i * 0.65f) * amp * (0.45f + i * 0.18f);
-                // Graceful upward cat-tail S-curve behind upright hips!
-                float pitch = i == 0 ? 18f : (i == 1 ? 16f : (i == 2 ? 12f : (i == 3 ? 6f : -4f)));
+
+                int idx = Mathf.Min(i, TailCurlPitches.Length - 1);
+                float curlPitch = TailCurlPitches[idx];
+                float streamPitch = TailStreamPitches[idx];
+
+                // Idle/parry curl proudly upward, Run/Dive stream sleekly back
+                float pitch = curlPitch;
+                pitch = Mathf.Lerp(pitch, streamPitch, _tailStreamWeight);
+                pitch = Mathf.Lerp(pitch, curlPitch + 12f, _tailProudWeight);
+                pitch += _tailWildWeight * Mathf.Sin(time * freq * 1.35f - i * 0.9f) * 10f;
+
+                // Lag along the chain: each segment trails the one before it
+                float lag = Mathf.Sin(time * freq - i * 0.72f);
+                float sway = lag * amp * (0.45f + i * 0.18f);
+                sway += _tailWhip * (0.35f + i * 0.22f);
+                sway += _tailStreamWeight * Mathf.Sin(time * 3.1f - i * 0.4f) * 6f;
+
                 seg.localRotation = Quaternion.Euler(pitch, sway, 0f);
             }
         }
