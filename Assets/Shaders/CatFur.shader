@@ -334,7 +334,7 @@ Shader "StrayGodHand/CatFur"
                 float ch = _Char * 1.15;
                 float charMask = 0.0;
                 float charEdge = 0.0;
-                half3 emberGlow = half3(0);
+                half3 emberGlow = half3(0, 0, 0);
                 if (_Char > 0.001)
                 {
                     float cn = vnoise(sp * 30.0) * 0.6 + vnoise(sp * 90.0) * 0.4;
