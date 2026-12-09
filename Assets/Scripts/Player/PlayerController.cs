@@ -74,6 +74,8 @@ namespace Nyangrak
         public event System.Action OnWallRunStart;
         /// <summary>벽 점프를 발동할 때 발동.</summary>
         public event System.Action OnWallJump;
+        /// <summary>공격/스킬/패링 등 진행 중인 액션이 회피·피격·사망으로 중단될 때 발동.</summary>
+        public event System.Action OnActionInterrupted;
 
         /// <summary>공격 중이더라도 회피로 캔슬 가능한 상태인지.</summary>
         public bool CanCancelIntoDodge => IsAlive && (CurrentState == PlayerState.Attack || CurrentState == PlayerState.Idle || CurrentState == PlayerState.Move || CurrentState == PlayerState.WallRun || CurrentState == PlayerState.Jump);
@@ -128,6 +130,9 @@ namespace Nyangrak
         private float _minAirVelY;
         private float _footstepTimer;
         private float _dustTimer;
+
+        // Zero-GC wall-run probe overlap buffer (IsProbeOriginClear runs several times per frame).
+        private readonly Collider[] _probeBuffer = new Collider[8];
 
         private void Awake()
         {
@@ -209,7 +214,7 @@ namespace Nyangrak
             {
                 _externalImpulseTimer -= dt;
                 _cc.Move(_externalImpulse * dt);
-                _externalImpulse = Vector3.Lerp(_externalImpulse, Vector3.zero, 4f * dt);
+                _externalImpulse = Vector3.Lerp(_externalImpulse, Vector3.zero, 1f - Mathf.Exp(-4f * dt));
             }
 
             // ---- Wall run active ----
@@ -355,7 +360,7 @@ namespace Nyangrak
             if (moveDir.sqrMagnitude > 0.01f)
             {
                 Quaternion targetRot = Quaternion.LookRotation(moveDir);
-                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSmoothSpeed * dt);
+                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 1f - Mathf.Exp(-turnSmoothSpeed * dt));
                 if (allowJump && grounded)
                 {
                     CurrentState = PlayerState.Move;
@@ -746,7 +751,7 @@ namespace Nyangrak
 
             Quaternion targetRot = Quaternion.LookRotation(_wallRunDir);
             float rotSpeed = _cornerBlendTimer > 0f ? 16f : turnSmoothSpeed;
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotSpeed * dt);
+            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 1f - Mathf.Exp(-rotSpeed * dt));
 
             Animator?.SetMoveSpeed(1f);
             Animator?.SetGrounded(false);
@@ -860,10 +865,10 @@ namespace Nyangrak
         /// </summary>
         private bool IsProbeOriginClear(Vector3 origin)
         {
-            Collider[] overlaps = Physics.OverlapSphere(origin, 0.08f, ~0, QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < overlaps.Length; i++)
+            int count = Physics.OverlapSphereNonAlloc(origin, 0.08f, _probeBuffer, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
             {
-                Collider other = overlaps[i];
+                Collider other = _probeBuffer[i];
                 if (other == null) continue;
                 if (other.transform.IsChildOf(transform)) continue;
                 return false;
@@ -1037,6 +1042,7 @@ namespace Nyangrak
             _actionLockTimer = 0f;
             _allowSlowMoveDuringLock = false;
             _parryTimer = 0f;
+            OnActionInterrupted?.Invoke();
             StartDodge();
         }
 
@@ -1112,6 +1118,8 @@ namespace Nyangrak
         public void TakeDamage(float amount, Vector3 hitPoint, Vector3 knockbackForce = default, float stunDuration = 0f, bool isStagger = false)
         {
             if (!IsAlive) return;
+            // 승리/게임오버 연출이 이미 잠긴 뒤에는 추가 피해가 결과를 뒤집지 못하게 한다.
+            if (GameManager.Instance != null && GameManager.Instance.IsOutcomeLocked) return;
 
             // ---- 태극 반격 (Parry) ----
             // 무적 판정보다 먼저 검사해야 반격 창 동안 들어온 공격이 회피로 새지 않는다.
@@ -1175,8 +1183,17 @@ namespace Nyangrak
 
             if (CurrentHP <= 0f)
             {
+                CurrentHP = 0f;
+                _dodgeTimer = 0f;
+                _actionLockTimer = 0f;
+                _allowSlowMoveDuringLock = false;
+                _parryTimer = 0f;
+                _externalImpulseTimer = 0f;
+                _externalImpulse = Vector3.zero;
                 _horizontalVelocity = Vector3.zero;
+                if (IsWallRunning) StopWallRun();
                 CurrentState = PlayerState.Dead;
+                OnActionInterrupted?.Invoke();
                 Animator?.SetLoopAction(CatAnimationAction.Dead);
                 GameManager.Instance?.NotifyPlayerDead();
             }
@@ -1185,6 +1202,7 @@ namespace Nyangrak
                 float lockDur = Mathf.Max(0.22f, stunDuration);
                 ApplyActionLock(PlayerState.Hit, lockDur, false);
                 Animator?.PlayAction(CatAnimationAction.Hit, lockDur);
+                OnActionInterrupted?.Invoke();
             }
         }
 
@@ -1193,13 +1211,26 @@ namespace Nyangrak
         {
             if (_bulletTimeActive) yield break;
             _bulletTimeActive = true;
-            Time.timeScale = 0.25f;
+
+            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale("BulletTime", 0.25f);
+            else Time.timeScale = 0.25f;
+
             yield return new WaitForSecondsRealtime(0.26f);
-            if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Victory)
-            {
-                Time.timeScale = 1f;
-            }
+
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("BulletTime");
+            else Time.timeScale = 1f;
             _bulletTimeActive = false;
+        }
+
+        /// <summary>
+        /// 비활성화/파괴 시 슬로우모션이 남아 게임이 멈춘 채로 남지 않도록 배율 요청을 회수한다.
+        /// </summary>
+        private void OnDisable()
+        {
+            if (!_bulletTimeActive) return;
+            _bulletTimeActive = false;
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("BulletTime");
+            else Time.timeScale = 1f;
         }
     }
 }

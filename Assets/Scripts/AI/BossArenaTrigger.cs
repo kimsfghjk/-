@@ -10,7 +10,7 @@ namespace Nyangrak
     {
         public BossAI targetBoss;
 
-        [Tooltip("비워두면 보스 인트로 시작 시 보스 구역 입구를 막아 되돌아가지 못하게 한다.")]
+        [Tooltip("체크하면 보스 인트로 시작 시 보스 구역 입구를 막아 되돌아가지 못하게 한다.")]
         public bool closeEntranceBehind = false;
         public Collider entranceBlocker;
 
@@ -26,27 +26,48 @@ namespace Nyangrak
         {
             var col = GetComponent<Collider>();
             if (col != null) col.isTrigger = true;
+
+            ResolveBoss();
         }
 
         private void Start()
         {
-            if (targetBoss == null)
-            {
-                GameManager gm = GameManager.Instance;
-                if (gm != null && gm.boss != null) targetBoss = gm.boss;
-                if (targetBoss == null) targetBoss = FindAnyObjectByType<BossAI>();
-            }
+            ResolveBoss();
+        }
+
+        private void ResolveBoss()
+        {
+            if (targetBoss != null) return;
+
+            GameManager gm = GameManager.Instance;
+            if (gm != null && gm.boss != null) targetBoss = gm.boss;
+            if (targetBoss == null) targetBoss = FindAnyObjectByType<BossAI>();
         }
 
         private void OnTriggerEnter(Collider other)
         {
-            if (_triggered) return;
+            TryTrigger(other);
+        }
+
+        private void OnTriggerStay(Collider other)
+        {
+            TryTrigger(other);
+        }
+
+        private void TryTrigger(Collider other)
+        {
+            if (_triggered || other == null) return;
 
             PlayerController player = other.GetComponent<PlayerController>();
             if (player == null) player = other.GetComponentInParent<PlayerController>();
-            if (player == null) return;
+            if (player == null || !player.IsAlive) return;
 
-            if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing) return;
+            if (targetBoss == null) ResolveBoss();
+            if (targetBoss == null) return;
+
+            GameManager gm = GameManager.Instance;
+            if (gm == null) return;
+            if (gm.CurrentState != GameState.Playing) return;
 
             _triggered = true;
 
@@ -55,7 +76,7 @@ namespace Nyangrak
                 entranceBlocker.enabled = true;
             }
 
-            GameManager.Instance?.TriggerBossIntro(targetBoss);
+            gm.TriggerBossIntro(targetBoss);
         }
 
         private void OnDrawGizmos()

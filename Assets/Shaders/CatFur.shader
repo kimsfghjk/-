@@ -60,6 +60,34 @@ Shader "StrayGodHand/CatFur"
         float4 _WoundPos[12];
         float4 _WoundInfo[12];
         float _WoundCount;
+
+        float hash13(float3 p)
+        {
+            p = frac(p * 0.1031);
+            p += dot(p, p.zyx + 31.32);
+            return frac((p.x + p.y) * p.z);
+        }
+        float vnoise(float3 p)
+        {
+            float3 i = floor(p), f = frac(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float n000 = hash13(i), n100 = hash13(i + float3(1,0,0)), n010 = hash13(i + float3(0,1,0)), n110 = hash13(i + float3(1,1,0));
+            float n001 = hash13(i + float3(0,0,1)), n101 = hash13(i + float3(1,0,1)), n011 = hash13(i + float3(0,1,1)), n111 = hash13(i + float3(1,1,1));
+            return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y),
+                        lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
+        }
+
+        // Shared shell coverage test so DepthNormals writes normals exactly where ForwardLit keeps a shell.
+        void CatFurClipShells(float3 bindPos, float3 normalWS, float3 positionWS, float shellK)
+        {
+        #ifdef _FURSHELL
+            float3 sp = bindPos + _Seed * 1.7;
+            float strand = vnoise(sp * 1500.0) * 0.7 + vnoise(sp * 240.0) * 0.3;
+            float facing = saturate(dot(normalize(normalWS), GetWorldSpaceNormalizeViewDir(positionWS)));
+            clip(strand - (0.28 + shellK * 0.5 + smoothstep(0.3, 0.75, facing) * 0.45));
+            clip(0.3 - (_Char * 1.5 + _Roast + _Frost + _Shock));
+        #endif
+        }
         ENDHLSL
 
         Pass
@@ -72,6 +100,10 @@ Shader "StrayGodHand/CatFur"
             #pragma fragment frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
+            // _CLUSTER_LIGHT_LOOP is Unity 6's replacement for the old _FORWARD_PLUS keyword:
+            // it drives URP's LIGHT_LOOP_BEGIN in both Forward and Forward+ renderers.
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile_local _ _FURSHELL // runtime-only keyword (CatFurShells): must not be stripped from builds
             #pragma multi_compile_instancing // M28: CatFurShells draws all shells of a cat as one instanced call
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
@@ -87,23 +119,10 @@ Shader "StrayGodHand/CatFur"
             #ifdef _FURSHELL
                 float shellK : TEXCOORD4;
             #endif
+            #ifdef _ADDITIONAL_LIGHTS_VERTEX
+                half3 vertexLight : TEXCOORD5;
+            #endif
             };
-
-            float hash13(float3 p)
-            {
-                p = frac(p * 0.1031);
-                p += dot(p, p.zyx + 31.32);
-                return frac((p.x + p.y) * p.z);
-            }
-            float vnoise(float3 p)
-            {
-                float3 i = floor(p), f = frac(p);
-                f = f * f * (3.0 - 2.0 * f);
-                float n000 = hash13(i), n100 = hash13(i + float3(1,0,0)), n010 = hash13(i + float3(0,1,0)), n110 = hash13(i + float3(1,1,0));
-                float n001 = hash13(i + float3(0,0,1)), n101 = hash13(i + float3(1,0,1)), n011 = hash13(i + float3(0,1,1)), n111 = hash13(i + float3(1,1,1));
-                return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y),
-                            lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
-            }
 
             Varyings vert(Attributes v)
             {
@@ -128,6 +147,9 @@ Shader "StrayGodHand/CatFur"
                 o.normalWS = TransformObjectToWorldNormal(v.normalOS);
                 o.bindPos = v.bindPos;
                 o.bindNormal = v.bindNormal;
+            #ifdef _ADDITIONAL_LIGHTS_VERTEX
+                o.vertexLight = VertexLighting(pi.positionWS, o.normalWS);
+            #endif
                 return o;
             }
 
@@ -139,13 +161,8 @@ Shader "StrayGodHand/CatFur"
                 float nMid = vnoise(sp * 60.0);
                 float nBig = vnoise(sp * 22.0);
             #ifdef _FURSHELL
-                // strands thin out toward the tips; burnt / roasted / frozen / x-rayed coats have no loose fur
-                float strand = vnoise(sp * 1500.0) * 0.7 + vnoise(sp * 240.0) * 0.3;
-                // M29: surfaces facing the camera keep only a hint of fur (seen head-on the shells read as grain / felt,
-                // a plush toy); the full coat shows toward the silhouette, where it softens the low-poly outline
-                float facing = saturate(dot(normalize(i.normalWS), GetWorldSpaceNormalizeViewDir(i.positionWS)));
-                clip(strand - (0.28 + i.shellK * 0.5 + smoothstep(0.3, 0.75, facing) * 0.45));
-                clip(0.3 - (_Char * 1.5 + _Roast + _Frost + _Shock));
+                // Strand thinning, facing fade and burnt/frozen shell clipping are shared with DepthNormals.
+                CatFurClipShells(p, i.normalWS, i.positionWS, i.shellK);
             #endif
 
                 // ---- regions (bind space) ----
@@ -238,94 +255,109 @@ Shader "StrayGodHand/CatFur"
                 col *= _BaseColor.rgb;
 
                 // ---- roast (M19): fur turns golden-brown, darker in the crevices (coarse noise), glazed below
-                half3 roastCol = lerp(half3(0.45, 0.2, 0.07), half3(0.8, 0.47, 0.17), smoothstep(0.25, 0.75, nMid))
-                               * (0.85 + nFine * 0.3);
-                col = lerp(col, roastCol, saturate(_Roast) * (1.0 - inEye * 0.3));
+                if (_Roast > 0.001)
+                {
+                    half3 roastCol = lerp(half3(0.45, 0.2, 0.07), half3(0.8, 0.47, 0.17), smoothstep(0.25, 0.75, nMid))
+                                   * (0.85 + nFine * 0.3);
+                    col = lerp(col, roastCol, saturate(_Roast) * (1.0 - inEye * 0.3));
+                }
 
                 // ---- wound marks (M21), glued to bind space
                 float woundGloss = 0.0;
-                int wc = (int)_WoundCount;
-                for (int wi = 0; wi < 12; wi++)
+                // Short-circuit: an unwounded cat (the common case) skips the whole 12-slot loop on every shell.
+                if (_WoundCount > 0.5)
                 {
-                    if (wi >= wc) break;
-                    float4 wp = _WoundPos[wi];
-                    float kind = _WoundInfo[wi].x;
-                    float3 dv = p - wp.xyz;
-                    float edge = (nMid - 0.5) * 0.5;
-                    float dd = length(dv) / wp.w + edge;
-                    float blot = 1.0 - smoothstep(0.55, 1.0, dd);
-                    if (kind < 0.5)
+                    int wc = min((int)_WoundCount, 12);
+                    for (int wi = 0; wi < wc; wi++)
                     {
-                        // stab: dark hole, bloody ring, a trickle running down (bind -y)
-                        float hole = 1.0 - smoothstep(0.15, 0.35, dd);
-                        float drip = (1.0 - smoothstep(0.0, wp.w * (0.25 + nFine * 0.2), abs(dv.x + dv.z * 0.2)))
-                                   * step(dv.y, 0.0) * (1.0 - smoothstep(wp.w * 1.5, wp.w * 4.0, -dv.y));
-                        col = lerp(col, half3(0.45, 0.03, 0.03), saturate(blot * 0.9 + drip * 0.85));
-                        col = lerp(col, half3(0.08, 0.0, 0.0), hole);
-                        woundGloss += saturate(blot + drip);
-                    }
-                    else if (kind < 1.5)
-                    {
-                        // fur ripped out: raw pink skin, red dots
-                        half3 raw = lerp(half3(0.85, 0.45, 0.42), half3(0.7, 0.15, 0.12), step(0.8, nFine));
-                        col = lerp(col, raw, blot);
-                        woundGloss += blot * 0.6;
-            #ifdef _FURSHELL
-                        clip(0.4 - blot);
-            #endif
-                    }
-                    else if (kind < 2.5)
-                    {
-                        // burn blister: black crust, angry red rim
-                        float rim = saturate(blot - (1.0 - smoothstep(0.35, 0.7, dd)));
-                        col = lerp(col, half3(0.6, 0.12, 0.06), rim);
-                        col = lerp(col, half3(0.05, 0.03, 0.02), 1.0 - smoothstep(0.3, 0.7, dd));
-                    }
-                    else if (kind < 3.5)
-                    {
-                        // frostbite: pale bluish-white, purple edge
-                        col = lerp(col, half3(0.45, 0.3, 0.5), blot);
-                        col = lerp(col, half3(0.85, 0.9, 0.97), 1.0 - smoothstep(0.2, 0.65, dd));
-                    }
-                    else if (kind > 4.5)
-                    {
-                        // acid melt: slimy yellow-green rim, raw dissolving flesh, bone showing through in the middle
-                        float rim = saturate(blot - (1.0 - smoothstep(0.55, 0.85, dd)));
-                        col = lerp(col, half3(0.55, 0.6, 0.12), rim * 0.9);
-                        float flesh = 1.0 - smoothstep(0.5, 0.8, dd);
-                        col = lerp(col, lerp(half3(0.55, 0.06, 0.05), half3(0.8, 0.3, 0.25), nFine), flesh);
-                        float bone = (1.0 - smoothstep(0.18, 0.4, dd + (nMid - 0.5) * 0.3));
-                        col = lerp(col, half3(0.9, 0.86, 0.75) * (0.8 + nFine * 0.3), bone);
-                        woundGloss += blot * 1.3;
-                    }
-                    else
-                    {
-                        // scrape: streaky red abrasion
-                        float streak = step(0.5, frac(dv.z / wp.w * 3.0 + nFine));
-                        col = lerp(col, lerp(half3(0.6, 0.1, 0.08), half3(0.8, 0.35, 0.3), streak), blot);
+                        float4 wp = _WoundPos[wi];
+                        float kind = _WoundInfo[wi].x;
+                        float3 dv = p - wp.xyz;
+                        float edge = (nMid - 0.5) * 0.5;
+                        float dd = length(dv) / wp.w + edge;
+                        float blot = 1.0 - smoothstep(0.55, 1.0, dd);
+                        if (kind < 0.5)
+                        {
+                            // stab: dark hole, bloody ring, a trickle running down (bind -y)
+                            float hole = 1.0 - smoothstep(0.15, 0.35, dd);
+                            float drip = (1.0 - smoothstep(0.0, wp.w * (0.25 + nFine * 0.2), abs(dv.x + dv.z * 0.2)))
+                                       * step(dv.y, 0.0) * (1.0 - smoothstep(wp.w * 1.5, wp.w * 4.0, -dv.y));
+                            col = lerp(col, half3(0.45, 0.03, 0.03), saturate(blot * 0.9 + drip * 0.85));
+                            col = lerp(col, half3(0.08, 0.0, 0.0), hole);
+                            woundGloss += saturate(blot + drip);
+                        }
+                        else if (kind < 1.5)
+                        {
+                            // fur ripped out: raw pink skin, red dots
+                            half3 raw = lerp(half3(0.85, 0.45, 0.42), half3(0.7, 0.15, 0.12), step(0.8, nFine));
+                            col = lerp(col, raw, blot);
+                            woundGloss += blot * 0.6;
+                #ifdef _FURSHELL
+                            clip(0.4 - blot);
+                #endif
+                        }
+                        else if (kind < 2.5)
+                        {
+                            // burn blister: black crust, angry red rim
+                            float rim = saturate(blot - (1.0 - smoothstep(0.35, 0.7, dd)));
+                            col = lerp(col, half3(0.6, 0.12, 0.06), rim);
+                            col = lerp(col, half3(0.05, 0.03, 0.02), 1.0 - smoothstep(0.3, 0.7, dd));
+                        }
+                        else if (kind < 3.5)
+                        {
+                            // frostbite: pale bluish-white, purple edge
+                            col = lerp(col, half3(0.45, 0.3, 0.5), blot);
+                            col = lerp(col, half3(0.85, 0.9, 0.97), 1.0 - smoothstep(0.2, 0.65, dd));
+                        }
+                        else if (kind > 4.5)
+                        {
+                            // acid melt: slimy yellow-green rim, raw dissolving flesh, bone showing through in the middle
+                            float rim = saturate(blot - (1.0 - smoothstep(0.55, 0.85, dd)));
+                            col = lerp(col, half3(0.55, 0.6, 0.12), rim * 0.9);
+                            float flesh = 1.0 - smoothstep(0.5, 0.8, dd);
+                            col = lerp(col, lerp(half3(0.55, 0.06, 0.05), half3(0.8, 0.3, 0.25), nFine), flesh);
+                            float bone = (1.0 - smoothstep(0.18, 0.4, dd + (nMid - 0.5) * 0.3));
+                            col = lerp(col, half3(0.9, 0.86, 0.75) * (0.8 + nFine * 0.3), bone);
+                            woundGloss += blot * 1.3;
+                        }
+                        else
+                        {
+                            // scrape: streaky red abrasion
+                            float streak = step(0.5, frac(dv.z / wp.w * 3.0 + nFine));
+                            col = lerp(col, lerp(half3(0.6, 0.1, 0.08), half3(0.8, 0.35, 0.3), streak), blot);
+                        }
                     }
                 }
 
                 // ---- scorch (M16): burnt patches spread over the noise field as _Char rises. Charcoal fur,
                 // raw singed-red rim around each patch, glowing ember cracks while _Ember is on.
-                float burnt = step(0.001, _Char);
                 float ch = _Char * 1.15;
-                float cn = vnoise(sp * 30.0) * 0.6 + vnoise(sp * 90.0) * 0.4;
-                float charMask = smoothstep(cn - 0.02, cn + 0.12, ch) * burnt;
-                float charEdge = smoothstep(cn - 0.14, cn - 0.01, ch) * (1.0 - charMask) * burnt;
-                half3 charCol = lerp(half3(0.03, 0.026, 0.024), half3(0.1, 0.085, 0.075), nFine);
-                col = lerp(col, half3(0.42, 0.11, 0.07) * (0.6 + nMid * 0.4), charEdge * 0.85);
-                col = lerp(col, charCol, charMask);
-                // sparse cracks: thin lines of one noise, only where a second, coarser noise is high
-                float crack = (1.0 - smoothstep(0.0, 0.035, abs(vnoise(sp * 70.0) - 0.5)))
-                            * smoothstep(0.5, 0.7, vnoise(sp * 18.0 + 7.3)) * charMask;
-                half3 emberGlow = half3(1.0, 0.32, 0.05) * (crack * 2.2 + charEdge * 0.9) * _Ember;
+                float charMask = 0.0;
+                float charEdge = 0.0;
+                half3 emberGlow = half3(0);
+                if (_Char > 0.001)
+                {
+                    float cn = vnoise(sp * 30.0) * 0.6 + vnoise(sp * 90.0) * 0.4;
+                    charMask = smoothstep(cn - 0.02, cn + 0.12, ch);
+                    charEdge = smoothstep(cn - 0.14, cn - 0.01, ch) * (1.0 - charMask);
+                    half3 charCol = lerp(half3(0.03, 0.026, 0.024), half3(0.1, 0.085, 0.075), nFine);
+                    col = lerp(col, half3(0.42, 0.11, 0.07) * (0.6 + nMid * 0.4), charEdge * 0.85);
+                    col = lerp(col, charCol, charMask);
+                    // sparse cracks: thin lines of one noise, only where a second, coarser noise is high
+                    float crack = (1.0 - smoothstep(0.0, 0.035, abs(vnoise(sp * 70.0) - 0.5)))
+                                * smoothstep(0.5, 0.7, vnoise(sp * 18.0 + 7.3)) * charMask;
+                    emberGlow = half3(1.0, 0.32, 0.05) * (crack * 2.2 + charEdge * 0.9) * _Ember;
+                }
                 float eyeGlow = inEye * (1.0 - charMask);
 
                 // ---- frost (M21): the coat ices over, frozen spikes of fur, bluish-white
-                float frost = saturate(_Frost);
-                half3 iceCol = lerp(half3(0.62, 0.78, 0.92), half3(0.92, 0.97, 1.0), nFine) * lerp(1.0, 0.85, nMid);
-                col = lerp(col, lerp(col * half3(0.7, 0.85, 1.05), iceCol, 0.75), frost);
+                float frost = 0.0;
+                if (_Frost > 0.001)
+                {
+                    frost = saturate(_Frost);
+                    half3 iceCol = lerp(half3(0.62, 0.78, 0.92), half3(0.92, 0.97, 1.0), nFine) * lerp(1.0, 0.85, nMid);
+                    col = lerp(col, lerp(col * half3(0.7, 0.85, 1.05), iceCol, 0.75), frost);
+                }
 
                 // ---- lighting (wrapped diffuse = soft fur, + ambient, rim, sheen) ----
                 float3 N = normalize(i.normalWS);
@@ -340,6 +372,25 @@ Shader "StrayGodHand/CatFur"
                 col *= lerp(0.88, 1.02, i.shellK); // deeper layers sit in the coat's own shadow (M29: gentle, a strong step reads as grain)
             #endif
                 half3 lit = col * (diffuse + ambient);
+
+                // ---- URP additional lights (alley neon, VFX point lights) with the same fur wrap ----
+            #if defined(_ADDITIONAL_LIGHTS)
+                // InputData exists for LIGHT_LOOP_BEGIN: the Forward+ cluster path reads normalizedScreenSpaceUV.
+                InputData inputData = (InputData)0;
+                inputData.positionWS = i.positionWS;
+                inputData.normalWS = N;
+                inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(i.positionCS);
+                uint pixelLightCount = GetAdditionalLightsCount();
+                LIGHT_LOOP_BEGIN(pixelLightCount)
+                    Light addLight = GetAdditionalLight(lightIndex, i.positionWS);
+                    float nl = dot(N, addLight.direction);
+                    float addWrap = saturate((nl + _Wrap) / (1.0 + _Wrap));
+                    lit += col * addLight.color * (addWrap * addLight.distanceAttenuation);
+                LIGHT_LOOP_END
+            #elif defined(_ADDITIONAL_LIGHTS_VERTEX)
+                lit += col * i.vertexLight;
+            #endif
+
                 float fres = pow(1.0 - saturate(dot(N, V)), 3.0);
                 lit += col * fres * _RimStrength * (ambient + mainLight.color * 0.5 * mainLight.shadowAttenuation);
                 float3 H = normalize(mainLight.direction + V);
@@ -426,6 +477,45 @@ Shader "StrayGodHand/CatFur"
             struct Varyings { float4 positionCS : SV_POSITION; };
             Varyings vert(Attributes v) { Varyings o; o.positionCS = TransformObjectToHClip(v.positionOS.xyz); return o; }
             half4 frag(Varyings i) : SV_Target { return 0; }
+            ENDHLSL
+        }
+
+        // URP SSAO (Source: DepthNormals) needs this pass to reconstruct normals & depth for the cats.
+        // The shell layers are drawn imperatively with Graphics.RenderMeshInstanced, which bypasses the
+        // SRP prepass, so this pass only ever runs for the real (base) cat renderers, writing their
+        // un-offset normals and depth — exactly what SSAO needs.
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode"="DepthNormals" }
+            ZWrite On Cull Back
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct Varyings { float4 positionCS : SV_POSITION; float3 normalWS : TEXCOORD0; };
+            Varyings vert(Attributes v)
+            {
+                Varyings o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
+                o.normalWS = TransformObjectToWorldNormal(v.normalOS);
+                return o;
+            }
+            half4 frag(Varyings i) : SV_Target
+            {
+                float3 normalWS = NormalizeNormalPerPixel(i.normalWS);
+            #if defined(_GBUFFER_NORMALS_OCT)
+                // 8-bit octahedron encoding, matching URP's own Lit DepthNormals output.
+                float2 octNormalWS = saturate(PackNormalOctQuadEncode(normalWS) * 0.5 + 0.5);
+                return half4(PackFloat2To888(octNormalWS), 0.0);
+            #else
+                return half4(normalWS, 0.0);
+            #endif
+            }
             ENDHLSL
         }
     }

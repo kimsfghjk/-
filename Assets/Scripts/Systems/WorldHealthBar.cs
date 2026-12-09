@@ -40,6 +40,7 @@ namespace Nyangrak
         private int _lastTier = -1;
         private bool _built;
         private bool _visible = true;
+        private bool _hasHealth;
 
         private void Awake()
         {
@@ -62,12 +63,13 @@ namespace Nyangrak
 
         private void LateUpdate()
         {
-            if (!faceCamera) return;
+            // 숨겨진 동안에는 매 프레임 카메라를 찾거나 회전을 갱신할 이유가 없다.
+            if (!faceCamera || !_visible || !_hasHealth) return;
 
-            if (_camera == null)
+            if (_camera == null || !_camera.isActiveAndEnabled)
             {
                 _camera = Camera.main;
-                if (_camera == null) return;
+                if (_camera == null || !_camera.isActiveAndEnabled) return;
             }
 
             transform.rotation = _camera.transform.rotation;
@@ -81,6 +83,8 @@ namespace Nyangrak
             float safeMax = Mathf.Max(0.0001f, max);
             float ratio = Mathf.Clamp01(Mathf.Clamp(current, 0f, safeMax) / safeMax);
 
+            _hasHealth = current > 0f;
+
             if (_fill != null)
             {
                 float fillWidth = Mathf.Max(0.001f, barWidth * ratio);
@@ -89,7 +93,7 @@ namespace Nyangrak
             }
 
             ApplyTierColor(ratio);
-            ApplyVisibility(_visible && ratio > 0.001f);
+            ApplyVisibility(_visible && _hasHealth);
         }
 
         /// <summary>연출용으로 바 전체를 켜고 끈다.</summary>
@@ -97,7 +101,7 @@ namespace Nyangrak
         {
             EnsureBuilt();
             _visible = visible;
-            ApplyVisibility(visible);
+            ApplyVisibility(_visible && _hasHealth);
         }
 
         private void ApplyVisibility(bool visible)
@@ -133,7 +137,7 @@ namespace Nyangrak
             _fillRenderer = fill.GetComponent<Renderer>();
 
             _lastTier = 0;
-            SetVisible(_visible);
+            ApplyVisibility(_visible && _hasHealth);
         }
 
         private GameObject CreateQuad(string quadName, Material material, Vector3 localScale, Vector3 localPosition)
@@ -184,9 +188,9 @@ namespace Nyangrak
             Material material = VFXHelper.CreateUrpUnlitMaterial(color);
 
             // 어느 쪽에서 바라봐도 보이도록 양면 렌더링 (Quad 앞/뒷면 이슈 방지).
-            if (material.HasProperty("_Cull")) material.SetFloat("_Cull", (float)CullMode.Off);
-            if (material.HasProperty("_CullMode")) material.SetFloat("_CullMode", (float)CullMode.Off);
-            if (material.HasProperty("_CullModeForward")) material.SetFloat("_CullModeForward", (float)CullMode.Off);
+            if (material != null && material.HasProperty("_Cull")) material.SetFloat("_Cull", (float)CullMode.Off);
+            if (material != null && material.HasProperty("_CullMode")) material.SetFloat("_CullMode", (float)CullMode.Off);
+            if (material != null && material.HasProperty("_CullModeForward")) material.SetFloat("_CullModeForward", (float)CullMode.Off);
 
             return material;
         }

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Nyangrak
@@ -9,18 +10,28 @@ namespace Nyangrak
     [DisallowMultipleComponent]
     public class SoundManager : MonoBehaviour
     {
-        public static SoundManager Instance { get; private set; }
-
         private const int SampleRate = 44100;
         private const float TwoPi = Mathf.PI * 2f;
+        private const int SfxPoolSize = 8;
+        private const float RetriggerCooldown = 0.035f;
+
+        public static SoundManager Instance { get; private set; }
 
         [Header("Mix")]
         [Range(0f, 1f)] public float masterVolume = 0.85f;
         [Range(0f, 1f)] public float sfxVolume = 1f;
 
-        private AudioSource _source;
+        private AudioSource[] _sfxPool;
         private AudioSource _stepSource;
-        private readonly System.Random _rng = new System.Random(20261203);
+        private int _nextPoolIndex;
+        private readonly List<AudioClip> _ownedClips = new List<AudioClip>(24);
+
+        // Per-cue retrigger throttles so a whole combo in one frame cannot stack.
+        private float _lastHitTime = -999f;
+        private float _lastPunchTime = -999f;
+        private float _lastFlurryTime = -999f;
+        private float _lastFootstepTime = -999f;
+        private float _lastWallRunStepTime = -999f;
 
         private AudioClip _punch;
         private AudioClip _flurry;
@@ -57,6 +68,13 @@ namespace Nyangrak
             go.AddComponent<SoundManager>();
         }
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            // Domain Reload가 꺼진 환경에서도 이전 씬의 파괴된 인스턴스를 물고 있지 않도록 한다.
+            Instance = null;
+        }
+
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -73,17 +91,34 @@ namespace Nyangrak
             {
                 DontDestroyOnLoad(gameObject);
             }
-            AudioSource[] sources = GetComponents<AudioSource>();
-            _source = sources.Length > 0 ? sources[0] : gameObject.AddComponent<AudioSource>();
 
-            // Footsteps get their own source: their random pitch can then never bend an
-            // in-flight laser / victory / boss-roar cue that is still playing on the main one.
-            _stepSource = sources.Length > 1 ? sources[1] : gameObject.AddComponent<AudioSource>();
-
-            ConfigureSource(_source, 0);
-            ConfigureSource(_stepSource, 64);
+            // 호스트에 이미 붙어 있는 AudioSource는 절대 건드리지 않고, 전용 풀을 따로 만든다.
+            BuildSourcePool();
 
             BuildClipBank();
+        }
+
+        /// <summary>
+        /// Creates the dedicated child "SFX_AudioPool" with 8 pooled one-shot sources plus
+        /// one step source, so a random footstep pitch can never bend a long laser cue.
+        /// </summary>
+        private void BuildSourcePool()
+        {
+            GameObject poolRoot = new GameObject("SFX_AudioPool");
+            poolRoot.transform.SetParent(transform, false);
+
+            _sfxPool = new AudioSource[SfxPoolSize];
+            for (int i = 0; i < SfxPoolSize; i++)
+            {
+                AudioSource source = poolRoot.AddComponent<AudioSource>();
+                ConfigureSource(source, i == 0 ? 32 : 64 + i);
+                _sfxPool[i] = source;
+            }
+
+            _nextPoolIndex = 0;
+
+            _stepSource = poolRoot.AddComponent<AudioSource>();
+            ConfigureSource(_stepSource, 64);
         }
 
         private static void ConfigureSource(AudioSource source, int priority)
@@ -102,17 +137,31 @@ namespace Nyangrak
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
+
+            // 절차 합성으로 만든 22개 클립을 모두 정리해 씬 재로드 시 누수를 막는다.
+            for (int i = 0; i < _ownedClips.Count; i++)
+            {
+                AudioClip clip = _ownedClips[i];
+                if (clip != null) Destroy(clip);
+            }
+            _ownedClips.Clear();
         }
 
         // ------------------------------------------------------------------
         // Public playback API (called from GameManager / combat scripts)
         // ------------------------------------------------------------------
 
-        public void PlayPunch() => Play(_punch, 1f);
+        public void PlayPunch()
+        {
+            if (!TryThrottle(ref _lastPunchTime)) return;
+            Play(_punch, 0.78f);
+        }
 
-        /// <summary>Combo-step punch: 1 = light, 2 = sharper, 3 = heavy finisher.</summary>
+        /// <summary>Combo-step punch: 1 = light, 2 = sharper, 3 = heavy finisher, 4 = finisher echo.</summary>
         public void PlayPunch(int comboStep)
         {
+            if (!TryThrottle(ref _lastPunchTime)) return;
+
             float pitch = 1f;
             float volumeScale = 1f;
 
@@ -120,48 +169,82 @@ namespace Nyangrak
             {
                 case 1:
                     pitch = 0.96f;
+                    volumeScale = 0.78f;
                     break;
                 case 2:
                     pitch = 1.08f;
+                    volumeScale = 0.80f;
                     break;
                 case 3:
                     pitch = 0.82f;
-                    volumeScale = 1.18f;
+                    volumeScale = 0.96f;
                     break;
                 case 4:
                     pitch = 0.76f;
-                    volumeScale = 1.22f;
+                    volumeScale = 1f;
                     break;
             }
 
             PlayWithPitch(_punch, volumeScale, pitch);
         }
 
-        public void PlayFlurry() => Play(_flurry, 0.95f);
-        public void PlayLaser() => Play(_laser, 0.9f);
-        public void PlayBellySlam() => Play(_bellySlam, 1f);
-        public void PlaySwarmSummon() => Play(_swarmSummon, 0.95f);
-        public void PlayDodge() => Play(_dodge, 0.8f);
-        public void PlayPerfectDodge() => Play(_perfectDodge, 1f);
-        public void PlayHit() => PlayWithPitch(_hit, 0.95f, Random.Range(0.96f, 1.04f));
-        public void PlayPickup() => Play(_pickup, 0.85f);
-        public void PlayHeal() => Play(_heal, 0.95f);
-        public void PlayBossRoar() => Play(_bossRoar, 1f);
-        public void PlayVictory() => Play(_victory, 1f);
-        public void PlayGameOver() => Play(_gameOver, 1f);
-        public void PlayShopBuy() => Play(_shopBuy, 0.9f);
+        public void PlayFlurry()
+        {
+            if (!TryThrottle(ref _lastFlurryTime)) return;
+            Play(_flurry, 0.76f);
+        }
+
+        public void PlayLaser() => Play(_laser, 0.82f);
+        public void PlayBellySlam() => Play(_bellySlam, 0.94f);
+        public void PlaySwarmSummon() => Play(_swarmSummon, 0.76f);
+        public void PlayDodge() => Play(_dodge, 0.74f);
+        public void PlayPerfectDodge() => Play(_perfectDodge, 0.90f);
+
+        public void PlayHit()
+        {
+            if (!TryThrottle(ref _lastHitTime)) return;
+            PlayWithPitch(_hit, 0.80f, Random.Range(0.96f, 1.04f));
+        }
+
+        public void PlayPickup() => Play(_pickup, 0.78f);
+        public void PlayHeal() => Play(_heal, 0.82f);
+        public void PlayBossRoar() => Play(_bossRoar, 0.96f);
+        public void PlayVictory() => Play(_victory, 0.92f);
+        public void PlayGameOver() => Play(_gameOver, 0.90f);
+        public void PlayShopBuy() => Play(_shopBuy, 0.80f);
 
         // ---- 쿵푸 무술 (냥권) ----
-        public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 1.05f, Random.Range(0.96f, 1.04f));
-        public void PlayKungFuPalm() => PlayWithPitch(_kungFuPalm, 1.02f, Random.Range(0.96f, 1.04f));
-        public void PlayKungFuParry() => PlayWithPitch(_kungFuParry, 1.08f, 1f);
+        public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 0.86f, Random.Range(0.96f, 1.04f));
+        public void PlayKungFuPalm() => PlayWithPitch(_kungFuPalm, 0.92f, Random.Range(0.96f, 1.04f));
+        public void PlayKungFuParry() => Play(_kungFuParry, 0.94f);
 
         // ---- 이동 / 벽타기 / 스킬 ----
-        public void PlayWallRunStep() => PlayStep(_wallRunStep, 0.52f, 0.90f, 1.14f);
-        public void PlayFootstep() => PlayStep(_footstep, 0.36f, 0.88f, 1.12f);
-        public void PlayWallJump() => PlayWithPitch(_wallJump, 0.92f, 1f);
-        public void PlaySkillCast() => PlayWithPitch(_skillCast, 0.88f, 1f);
-        public void PlayHeavyImpact() => PlayWithPitch(_heavyImpact, 1f, 1f);
+        public void PlayWallRunStep()
+        {
+            if (!TryThrottle(ref _lastWallRunStepTime)) return;
+            PlayStep(_wallRunStep, 0.52f, 0.90f, 1.14f);
+        }
+
+        public void PlayFootstep()
+        {
+            if (!TryThrottle(ref _lastFootstepTime)) return;
+            PlayStep(_footstep, 0.36f, 0.88f, 1.12f);
+        }
+
+        public void PlayWallJump() => Play(_wallJump, 0.82f);
+        public void PlaySkillCast() => Play(_skillCast, 0.80f);
+
+        /// <summary>Heavy finisher impact: the loudest cue, kept clear of the normal base range.</summary>
+        public void PlayHeavyImpact() => Play(_heavyImpact, 0.98f);
+
+        /// <summary>Returns false when the same cue was triggered within the throttle window.</summary>
+        private static bool TryThrottle(ref float lastTime)
+        {
+            float now = Time.unscaledTime;
+            if (now - lastTime < RetriggerCooldown) return false;
+            lastTime = now;
+            return true;
+        }
 
         /// <summary>
         /// Footsteps run on the dedicated step source so their random pitch never
@@ -178,21 +261,50 @@ namespace Nyangrak
 
         private void Play(AudioClip clip, float volumeScale)
         {
-            if (clip == null || _source == null) return;
-            float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
-            if (volume <= 0.0001f) return;
-            // Neutral pitch for every regular cue so combo-step punches never bleed over.
-            _source.pitch = 1f;
-            _source.PlayOneShot(clip, volume);
+            PlayWithPitch(clip, volumeScale, 1f);
         }
 
         private void PlayWithPitch(AudioClip clip, float volumeScale, float pitch)
         {
-            if (clip == null || _source == null) return;
+            if (clip == null) return;
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
-            _source.pitch = Mathf.Clamp(pitch, 0.1f, 3f);
-            _source.PlayOneShot(clip, volume);
+
+            AudioSource source = RentPooledSource();
+            if (source == null) return;
+
+            source.pitch = Mathf.Clamp(pitch, 0.1f, 3f);
+            source.PlayOneShot(clip, volume);
+        }
+
+        /// <summary>
+        /// First idle pool source, otherwise the oldest used one (round-robin), so a
+        /// pitch change can never bleed into another still-playing cue.
+        /// </summary>
+        private AudioSource RentPooledSource()
+        {
+            if (_sfxPool == null || _sfxPool.Length == 0) return null;
+
+            for (int i = 0; i < _sfxPool.Length; i++)
+            {
+                int index = (_nextPoolIndex + i) % _sfxPool.Length;
+                AudioSource source = _sfxPool[index];
+                if (source == null) continue;
+                if (!source.isPlaying)
+                {
+                    _nextPoolIndex = (index + 1) % _sfxPool.Length;
+                    return source;
+                }
+            }
+
+            AudioSource fallback = _sfxPool[_nextPoolIndex];
+            _nextPoolIndex = (_nextPoolIndex + 1) % _sfxPool.Length;
+            if (fallback != null)
+            {
+                fallback.Stop();
+                fallback.pitch = 1f;
+            }
+            return fallback;
         }
 
         // ------------------------------------------------------------------
@@ -201,36 +313,49 @@ namespace Nyangrak
 
         private void BuildClipBank()
         {
-            _punch = BuildPunch();
-            _flurry = BuildFlurry();
-            _perfectDodge = BuildPerfectDodge();
-            _laser = BuildLaser();
-            _bellySlam = BuildBellySlam();
-            _swarmSummon = BuildSwarmSummon();
-            _dodge = BuildDodge();
-            _hit = BuildHit();
-            _pickup = BuildPickup();
-            _heal = BuildHeal();
-            _bossRoar = BuildBossRoar();
-            _victory = BuildVictory();
-            _gameOver = BuildGameOver();
-            _shopBuy = BuildShopBuy();
-            _kungFuKick = BuildKungFuKick();
-            _kungFuPalm = BuildKungFuPalm();
-            _kungFuParry = BuildKungFuParry();
-            _wallRunStep = BuildWallRunStep();
-            _wallJump = BuildWallJump();
-            _footstep = BuildFootstep();
-            _skillCast = BuildSkillCast();
-            _heavyImpact = BuildHeavyImpact();
+            _ownedClips.Clear();
+
+            // 한 개의 재사용 스크래치 버퍼(최장 클립 2.25s)로 LOH 반복 할당을 없앤다.
+            float[] scratch = new float[Mathf.CeilToInt(SampleRate * 2.25f)];
+            System.Random rng = new System.Random(20260417);
+
+            _punch = Track(BuildPunch(scratch, rng));
+            _flurry = Track(BuildFlurry(scratch, rng));
+            _perfectDodge = Track(BuildPerfectDodge(scratch, rng));
+            _laser = Track(BuildLaser(scratch, rng));
+            _bellySlam = Track(BuildBellySlam(scratch, rng));
+            _swarmSummon = Track(BuildSwarmSummon(scratch, rng));
+            _dodge = Track(BuildDodge(scratch, rng));
+            _hit = Track(BuildHit(scratch, rng));
+            _pickup = Track(BuildPickup(scratch, rng));
+            _heal = Track(BuildHeal(scratch, rng));
+            _bossRoar = Track(BuildBossRoar(scratch, rng));
+            _victory = Track(BuildVictory(scratch, rng));
+            _gameOver = Track(BuildGameOver(scratch, rng));
+            _shopBuy = Track(BuildShopBuy(scratch, rng));
+            _kungFuKick = Track(BuildKungFuKick(scratch, rng));
+            _kungFuPalm = Track(BuildKungFuPalm(scratch, rng));
+            _kungFuParry = Track(BuildKungFuParry(scratch, rng));
+            _wallRunStep = Track(BuildWallRunStep(scratch, rng));
+            _wallJump = Track(BuildWallJump(scratch, rng));
+            _footstep = Track(BuildFootstep(scratch, rng));
+            _skillCast = Track(BuildSkillCast(scratch, rng));
+            _heavyImpact = Track(BuildHeavyImpact(scratch, rng));
         }
 
-        private AudioClip BuildPunch()
+        private AudioClip Track(AudioClip clip)
+        {
+            if (clip != null) _ownedClips.Add(clip);
+            return clip;
+        }
+
+        private AudioClip BuildPunch(float[] scratch, System.Random rng)
         {
             const float duration = 0.16f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float phase = 0f;
             float noiseState = 0f;
+            float noiseStateAlpha = LowPassAlpha(1900f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
@@ -240,7 +365,7 @@ namespace Nyangrak
                 phase += freq / SampleRate;
 
                 float body = Mathf.Sin(phase * TwoPi) * bodyEnv;
-                float noise = LowPass(ref noiseState, Noise(), 1900f) * Mathf.Exp(-t * 55f);
+                float noise = LowPassFast(ref noiseState, Noise(rng), noiseStateAlpha) * Mathf.Exp(-t * 55f);
                 float click = Mathf.Sin(t * TwoPi * 1450f) * Mathf.Exp(-t * 180f) * 0.18f;
                 float sub = Mathf.Sin(phase * TwoPi * 0.5f) * bodyEnv * 0.25f;
 
@@ -250,23 +375,24 @@ namespace Nyangrak
             return MakeClip("SFX_Punch", buffer, 0.9f);
         }
 
-        private AudioClip BuildFlurry()
+        private AudioClip BuildFlurry(float[] scratch, System.Random rng)
         {
             const float duration = 0.55f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float whooshState = 0f;
+            float whooshStateAlpha = LowPassAlpha(2600f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
                 float window = Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / duration));
-                buffer[i] += LowPass(ref whooshState, Noise(), 2600f) * window * 0.18f;
+                buffer[i] += LowPassFast(ref whooshState, Noise(rng), whooshStateAlpha) * window * 0.18f;
             }
 
             const int hitCount = 6;
             for (int hit = 0; hit < hitCount; hit++)
             {
-                float startTime = 0.012f + hit * 0.078f + (float)_rng.NextDouble() * 0.01f;
+                float startTime = 0.012f + hit * 0.078f + (float)rng.NextDouble() * 0.01f;
                 int start = Mathf.RoundToInt(startTime * SampleRate);
                 int length = Mathf.RoundToInt(0.08f * SampleRate);
                 float phase = 0f;
@@ -282,7 +408,7 @@ namespace Nyangrak
                     phase += freq / SampleRate;
 
                     float body = Mathf.Sin(phase * TwoPi) * 0.8f;
-                    float slap = Noise() * 0.5f;
+                    float slap = Noise(rng) * 0.5f;
                     buffer[index] += (body + slap) * env * 0.45f;
                 }
             }
@@ -290,10 +416,10 @@ namespace Nyangrak
             return MakeClip("SFX_Flurry", buffer, 0.86f);
         }
 
-        private AudioClip BuildPerfectDodge()
+        private AudioClip BuildPerfectDodge(float[] scratch, System.Random rng)
         {
             const float duration = 0.85f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             // Bright rising chime: E6 -> B6 -> E7, plus a shimmering octave.
             AddTone(buffer, 0.00f, 0.12f, 1318.51f, 0.40f, WaveKind.Sine, 0.002f, 12f);
@@ -303,6 +429,7 @@ namespace Nyangrak
 
             // Slow-motion "swooosh": a low sine sweeping down while noise washes past.
             float sweepState = 0f;
+            float sweepStateAlpha = LowPassAlpha(280f);
             float sweepPhase = 0f;
             float noiseState = 0f;
 
@@ -317,24 +444,24 @@ namespace Nyangrak
                 float sweep = Mathf.Sin(sweepPhase * TwoPi) * sweepEnv * 0.32f;
 
                 // Airy rush that peaks early and tails off, like time stretching out.
-                float rush = LowPass(ref noiseState, Noise(), Mathf.Lerp(4200f, 900f, progress)) *
+                float rush = LowPass(ref noiseState, Noise(rng), Mathf.Lerp(4200f, 900f, progress)) *
                              Mathf.Clamp01(progress / 0.04f) *
                              Mathf.Exp(-progress * 4.2f) * 0.22f;
 
                 buffer[i] += sweep + rush;
 
                 // Faint sub tail to sell the slow-down.
-                sweepState = LowPass(ref sweepState, sweep, 280f);
+                LowPassFast(ref sweepState, sweep, sweepStateAlpha);
                 buffer[i] += sweepState * 0.35f * (1f - progress);
             }
 
             return MakeClip("SFX_PerfectDodge", buffer, 0.9f);
         }
 
-        private AudioClip BuildLaser()
+        private AudioClip BuildLaser(float[] scratch, System.Random rng)
         {
             const float duration = 0.5f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float phase = 0f;
 
             for (int i = 0; i < buffer.Length; i++)
@@ -353,7 +480,7 @@ namespace Nyangrak
                 float tone = Mathf.Sin(phase * TwoPi) +
                              0.35f * Mathf.Sin(phase * TwoPi * 0.5f) +
                              0.12f * Square(phase);
-                float zap = Noise() * Mathf.Exp(-t * 10f) * 0.12f;
+                float zap = Noise(rng) * Mathf.Exp(-t * 10f) * 0.12f;
 
                 buffer[i] = (tone + zap) * env * 0.6f;
             }
@@ -361,13 +488,14 @@ namespace Nyangrak
             return MakeClip("SFX_Laser", buffer, 0.88f);
         }
 
-        private AudioClip BuildBellySlam()
+        private AudioClip BuildBellySlam(float[] scratch, System.Random rng)
         {
             const float duration = 0.8f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float phase = 0f;
             float squishPhase = 0f;
             float rumbleState = 0f;
+            float rumbleStateAlpha = LowPassAlpha(420f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
@@ -379,7 +507,7 @@ namespace Nyangrak
                 phase += freq / SampleRate;
 
                 float boom = Mathf.Sin(phase * TwoPi) * Mathf.Exp(-t * 5.2f);
-                float rumble = LowPass(ref rumbleState, Noise(), 420f) * Mathf.Exp(-t * 6f);
+                float rumble = LowPassFast(ref rumbleState, Noise(rng), rumbleStateAlpha) * Mathf.Exp(-t * 6f);
 
                 float squishFreq = Mathf.Lerp(240f, 110f, Mathf.Clamp01(t * 2.2f));
                 squishPhase += squishFreq / SampleRate;
@@ -391,10 +519,10 @@ namespace Nyangrak
             return MakeClip("SFX_BellySlam", buffer, 0.95f);
         }
 
-        private AudioClip BuildSwarmSummon()
+        private AudioClip BuildSwarmSummon(float[] scratch, System.Random rng)
         {
             const float duration = 1.15f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             AddMeow(buffer, 0.00f, 0.42f, 470f, 0.55f);
             AddMeow(buffer, 0.16f, 0.36f, 555f, 0.42f);
@@ -404,21 +532,23 @@ namespace Nyangrak
             AddMeow(buffer, 0.88f, 0.24f, 660f, 0.30f);
 
             float scurryState = 0f;
+            float scurryStateAlpha = LowPassAlpha(3500f);
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
                 float window = Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / duration));
-                buffer[i] += LowPass(ref scurryState, Noise(), 3500f) * window * 0.06f;
+                buffer[i] += LowPassFast(ref scurryState, Noise(rng), scurryStateAlpha) * window * 0.06f;
             }
 
             return MakeClip("SFX_SwarmSummon", buffer, 0.86f);
         }
 
-        private AudioClip BuildDodge()
+        private AudioClip BuildDodge(float[] scratch, System.Random rng)
         {
             const float duration = 0.36f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float whooshState = 0f;
+            float whooshStateAlpha = LowPassAlpha(2800f);
             float boingPhase = 0f;
 
             for (int i = 0; i < buffer.Length; i++)
@@ -426,7 +556,7 @@ namespace Nyangrak
                 float t = i / (float)SampleRate;
                 float progress = t / duration;
 
-                float whoosh = LowPass(ref whooshState, Noise(), 2800f) *
+                float whoosh = LowPassFast(ref whooshState, Noise(rng), whooshStateAlpha) *
                                Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress / 0.75f)) * 0.35f;
 
                 float freq = Mathf.Lerp(920f, 240f, Mathf.Clamp01(progress * 1.5f));
@@ -442,18 +572,19 @@ namespace Nyangrak
             return MakeClip("SFX_Dodge", buffer, 0.85f);
         }
 
-        private AudioClip BuildHit()
+        private AudioClip BuildHit(float[] scratch, System.Random rng)
         {
             const float duration = 0.32f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float crunchState = 0f;
+            float crunchStateAlpha = LowPassAlpha(3200f);
             float squeakPhase = 0f;
 
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
 
-                float crunch = LowPass(ref crunchState, Noise(), 3200f) *
+                float crunch = LowPassFast(ref crunchState, Noise(rng), crunchStateAlpha) *
                                Mathf.Exp(-t * 32f) * 0.55f;
 
                 float freq = Mathf.Lerp(1350f, 480f, Mathf.Clamp01(t * 5f));
@@ -469,10 +600,10 @@ namespace Nyangrak
             return MakeClip("SFX_Hit", buffer, 0.9f);
         }
 
-        private AudioClip BuildPickup()
+        private AudioClip BuildPickup(float[] scratch, System.Random rng)
         {
             const float duration = 0.42f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             AddTone(buffer, 0.00f, 0.10f, 987.77f, 0.50f, WaveKind.Square, 0.003f, 9f);
             AddTone(buffer, 0.075f, 0.30f, 1318.51f, 0.45f, WaveKind.Square, 0.003f, 8f);
@@ -480,20 +611,21 @@ namespace Nyangrak
             AddTone(buffer, 0.075f, 0.30f, 1975.53f, 0.10f, WaveKind.Sine, 0.003f, 9f);
 
             float shimmerState = 0f;
+            float shimmerStateAlpha = LowPassAlpha(6000f);
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
-                buffer[i] += LowPass(ref shimmerState, Noise(), 6000f) *
+                buffer[i] += LowPassFast(ref shimmerState, Noise(rng), shimmerStateAlpha) *
                              Mathf.Exp(-t * 14f) * 0.07f;
             }
 
             return MakeClip("SFX_Pickup", buffer, 0.88f);
         }
 
-        private AudioClip BuildHeal()
+        private AudioClip BuildHeal(float[] scratch, System.Random rng)
         {
             const float duration = 0.8f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float[] notes = { 523.25f, 659.25f, 783.99f, 1046.50f };
 
             for (int i = 0; i < notes.Length; i++)
@@ -506,11 +638,12 @@ namespace Nyangrak
             AddTone(buffer, 0.34f, 0.45f, 1567.98f, 0.16f, WaveKind.Sine, 0.02f, 3f);
 
             float airState = 0f;
+            float airStateAlpha = LowPassAlpha(3000f);
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
-                float n = Noise();
-                float low = LowPass(ref airState, n, 3000f);
+                float n = Noise(rng);
+                float low = LowPassFast(ref airState, n, airStateAlpha);
                 float air = (n - low) * Mathf.Clamp01(t * 2f) *
                             Mathf.Clamp01((duration - t) / 0.2f) * 0.06f;
                 buffer[i] += air;
@@ -519,12 +652,13 @@ namespace Nyangrak
             return MakeClip("SFX_Heal", buffer, 0.88f);
         }
 
-        private AudioClip BuildBossRoar()
+        private AudioClip BuildBossRoar(float[] scratch, System.Random rng)
         {
             const float duration = 1.4f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float phase = 0f;
             float growlState = 0f;
+            float growlStateAlpha = LowPassAlpha(520f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
@@ -542,7 +676,7 @@ namespace Nyangrak
                 float growl = SoftClip(Mathf.Sin(phase * TwoPi) * 2.4f) * 0.75f;
                 float sub = Mathf.Sin(phase * TwoPi * 0.5f) * 0.4f;
                 float formant = Mathf.Sin(phase * TwoPi * 3.1f) * 0.12f;
-                float noise = LowPass(ref growlState, Noise(), 520f) * 0.75f;
+                float noise = LowPassFast(ref growlState, Noise(rng), growlStateAlpha) * 0.75f;
 
                 buffer[i] = (growl + sub + formant + noise) * env;
             }
@@ -550,10 +684,10 @@ namespace Nyangrak
             return MakeClip("SFX_BossRoar", buffer, 0.95f);
         }
 
-        private AudioClip BuildVictory()
+        private AudioClip BuildVictory(float[] scratch, System.Random rng)
         {
             const float duration = 1.95f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             AddTone(buffer, 0.00f, 0.16f, 523.25f, 0.36f, WaveKind.Square, 0.005f, 4f);
             AddTone(buffer, 0.15f, 0.16f, 659.25f, 0.36f, WaveKind.Square, 0.005f, 4f);
@@ -578,10 +712,10 @@ namespace Nyangrak
             return MakeClip("SFX_Victory", buffer, 0.9f);
         }
 
-        private AudioClip BuildGameOver()
+        private AudioClip BuildGameOver(float[] scratch, System.Random rng)
         {
             const float duration = 2.15f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             AddTone(buffer, 0.00f, 0.34f, 311.13f, 0.32f, WaveKind.Saw, 0.03f, 2.2f, 5.5f, 0.012f);
             AddTone(buffer, 0.28f, 0.34f, 293.66f, 0.32f, WaveKind.Saw, 0.02f, 2.2f, 5.5f, 0.012f);
@@ -591,6 +725,7 @@ namespace Nyangrak
             int length = Mathf.RoundToInt(1.2f * SampleRate);
             float phase = 0f;
             float smoothState = 0f;
+            float smoothStateAlpha = LowPassAlpha(1500f);
 
             for (int i = 0; i < length; i++)
             {
@@ -609,7 +744,7 @@ namespace Nyangrak
                             Mathf.Exp(-t * 0.4f);
 
                 float tone = Mathf.Sin(phase * TwoPi) * 0.6f + Saw(phase) * 0.25f;
-                buffer[index] += LowPass(ref smoothState, tone, 1500f) * env * 0.45f;
+                buffer[index] += LowPassFast(ref smoothState, tone, smoothStateAlpha) * env * 0.45f;
             }
 
             AddTone(buffer, 0.82f, 1.1f, 130.81f, 0.16f, WaveKind.Sine, 0.05f, 1.5f);
@@ -617,10 +752,10 @@ namespace Nyangrak
             return MakeClip("SFX_GameOver", buffer, 0.9f);
         }
 
-        private AudioClip BuildShopBuy()
+        private AudioClip BuildShopBuy(float[] scratch, System.Random rng)
         {
             const float duration = 0.52f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             AddTone(buffer, 0.00f, 0.08f, 120f, 0.30f, WaveKind.Sine, 0.002f, 25f);
             AddTone(buffer, 0.02f, 0.09f, 1567.98f, 0.30f, WaveKind.Square, 0.002f, 11f);
@@ -629,10 +764,11 @@ namespace Nyangrak
             AddTone(buffer, 0.10f, 0.35f, 4186.01f, 0.05f, WaveKind.Sine, 0.002f, 9f);
 
             float rattleState = 0f;
+            float rattleStateAlpha = LowPassAlpha(5000f);
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
-                buffer[i] += LowPass(ref rattleState, Noise(), 5000f) *
+                buffer[i] += LowPassFast(ref rattleState, Noise(rng), rattleStateAlpha) *
                              Mathf.Exp(-t * 20f) * 0.1f;
             }
 
@@ -643,10 +779,10 @@ namespace Nyangrak
         // Kung Fu (냥권) — wind-whip kick, chi palm boom, bronze gong parry
         // ------------------------------------------------------------------
 
-        private AudioClip BuildKungFuKick()
+        private AudioClip BuildKungFuKick(float[] scratch, System.Random rng)
         {
             const float duration = 0.24f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float whooshPhase = 0f;
             float noiseState = 0f;
 
@@ -657,7 +793,7 @@ namespace Nyangrak
 
                 // 발차기 궤적을 그리는 바람 휘슬: 좁은 대역 노이즈가 위로 스윕한다.
                 float sweep = Mathf.Lerp(900f, 3400f, Mathf.Clamp01(progress * 1.6f));
-                float whistle = LowPass(ref noiseState, Noise(), sweep) *
+                float whistle = LowPass(ref noiseState, Noise(rng), sweep) *
                                 Mathf.Clamp01(progress / 0.10f) *
                                 Mathf.Exp(-progress * 2.6f) * 0.55f;
                 buffer[i] += whistle;
@@ -675,7 +811,9 @@ namespace Nyangrak
             float thumpPhase = 0f;
             float snapPhase = 0f;
             float crackState = 0f;
+            float crackStateAlpha = LowPassAlpha(7200f);
             float clothState = 0f;
+            float clothStateAlpha = LowPassAlpha(1500f);
 
             for (int i = 0; i < length; i++)
             {
@@ -689,11 +827,11 @@ namespace Nyangrak
                 float thump = Mathf.Sin(thumpPhase * TwoPi) * Mathf.Exp(-t * 38f) * 0.95f;
 
                 // "짝!" 하는 단단한 크래크: 고역 노이즈 + 금속성 사인.
-                float crack = LowPass(ref crackState, Noise(), 7200f) * Mathf.Exp(-t * 120f) * 0.85f;
+                float crack = LowPassFast(ref crackState, Noise(rng), crackStateAlpha) * Mathf.Exp(-t * 120f) * 0.85f;
                 snapPhase += 2350f / SampleRate;
                 float snap = Mathf.Sin(snapPhase * TwoPi) * Mathf.Exp(-t * 130f) * 0.45f;
 
-                float cloth = LowPass(ref clothState, Noise(), 1500f) * Mathf.Exp(-t * 55f) * 0.30f;
+                float cloth = LowPassFast(ref clothState, Noise(rng), clothStateAlpha) * Mathf.Exp(-t * 55f) * 0.30f;
 
                 buffer[index] += thump + crack + snap + cloth;
             }
@@ -701,12 +839,13 @@ namespace Nyangrak
             return MakeClip("SFX_KungFuKick", buffer, 0.92f);
         }
 
-        private AudioClip BuildKungFuPalm()
+        private AudioClip BuildKungFuPalm(float[] scratch, System.Random rng)
         {
             const float duration = 0.42f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             float boomState = 0f;
+            float boomStateAlpha = LowPassAlpha(260f);
             float boomPhase = 0f;
             float airState = 0f;
 
@@ -719,11 +858,11 @@ namespace Nyangrak
                 float boomFreq = Mathf.Lerp(95f, 34f, Mathf.Clamp01(t * 5.5f));
                 boomPhase += boomFreq / SampleRate;
                 float boom = Mathf.Sin(boomPhase * TwoPi) * Mathf.Exp(-t * 7.2f);
-                boomState = LowPass(ref boomState, boom, 260f);
+                LowPassFast(ref boomState, boom, boomStateAlpha);
                 buffer[i] += boom * 0.72f + boomState * 0.55f;
 
                 // 손바닥을 밀어내는 공기 마찰.
-                float whoosh = LowPass(ref airState, Noise(), Mathf.Lerp(2600f, 900f, progress)) *
+                float whoosh = LowPass(ref airState, Noise(rng), Mathf.Lerp(2600f, 900f, progress)) *
                                Mathf.Clamp01(t / 0.05f) *
                                Mathf.Exp(-t * 9f) * 0.34f;
                 buffer[i] += whoosh;
@@ -733,6 +872,7 @@ namespace Nyangrak
             int start = Mathf.RoundToInt(0.055f * SampleRate);
             int length = Mathf.RoundToInt(0.18f * SampleRate);
             float crackState = 0f;
+            float crackStateAlpha = LowPassAlpha(900f);
 
             for (int i = 0; i < length; i++)
             {
@@ -741,8 +881,8 @@ namespace Nyangrak
 
                 float t = i / (float)SampleRate;
 
-                float band = Noise();
-                float low = LowPass(ref crackState, band, 900f);
+                float band = Noise(rng);
+                float low = LowPassFast(ref crackState, band, crackStateAlpha);
                 float high = (band - low) * Mathf.Exp(-t * 42f) * 0.9f;
                 buffer[index] += high;
 
@@ -757,10 +897,10 @@ namespace Nyangrak
             return MakeClip("SFX_KungFuPalm", buffer, 0.94f);
         }
 
-        private AudioClip BuildKungFuParry()
+        private AudioClip BuildKungFuParry(float[] scratch, System.Random rng)
         {
             const float duration = 0.68f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
 
             // 중국 무술 청동 징("챙~!"): 비화성 배음이 겹쳐 금속 울림을 만든다.
             float[] partials = { 1f, 1.51f, 2.03f, 2.76f, 3.42f, 5.40f, 8.93f };
@@ -781,11 +921,12 @@ namespace Nyangrak
 
             // 금속 타격 자체의 어택 트랜지언트.
             float strikeState = 0f;
+            float strikeStateAlpha = LowPassAlpha(2400f);
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
-                float band = Noise();
-                float low = LowPass(ref strikeState, band, 2400f);
+                float band = Noise(rng);
+                float low = LowPassFast(ref strikeState, band, strikeStateAlpha);
                 float strike = (band - low) * Mathf.Exp(-t * 220f) * 0.55f;
                 buffer[i] += strike;
             }
@@ -803,20 +944,22 @@ namespace Nyangrak
         // Movement / wall-run / skill cues
         // ------------------------------------------------------------------
 
-        private AudioClip BuildWallRunStep()
+        private AudioClip BuildWallRunStep(float[] scratch, System.Random rng)
         {
             const float duration = 0.16f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float tapPhase = 0f;
             float gritState = 0f;
+            float gritStateAlpha = LowPassAlpha(3200f);
             float clickState = 0f;
+            float clickStateAlpha = LowPassAlpha(1800f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
                 float t = i / (float)SampleRate;
 
                 // 발바닥이 벽돌을 긁고 지나가는 짧은 마찰.
-                float grit = LowPass(ref gritState, Noise(), 3200f) * Mathf.Exp(-t * 34f) * 0.40f;
+                float grit = LowPassFast(ref gritState, Noise(rng), gritStateAlpha) * Mathf.Exp(-t * 34f) * 0.40f;
 
                 // "톡" 하고 벽에 박히는 발소리.
                 float tapFreq = Mathf.Lerp(420f, 190f, Mathf.Clamp01(t * 30f));
@@ -824,8 +967,8 @@ namespace Nyangrak
                 float tap = Mathf.Sin(tapPhase * TwoPi) * Mathf.Exp(-t * 46f) * 0.80f;
 
                 // 아주 짧은 고역 클릭으로 또각거리는 질감을 만든다.
-                float band = Noise();
-                float low = LowPass(ref clickState, band, 1800f);
+                float band = Noise(rng);
+                float low = LowPassFast(ref clickState, band, clickStateAlpha);
                 float click = (band - low) * Mathf.Exp(-t * 150f) * 0.34f;
 
                 buffer[i] = grit + tap + click;
@@ -834,10 +977,10 @@ namespace Nyangrak
             return MakeClip("SFX_WallRunStep", buffer, 0.82f);
         }
 
-        private AudioClip BuildWallJump()
+        private AudioClip BuildWallJump(float[] scratch, System.Random rng)
         {
             const float duration = 0.5f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float thumpPhase = 0f;
             float whooshState = 0f;
 
@@ -853,7 +996,7 @@ namespace Nyangrak
 
                 // 위로 솟구치는 공기 소용돌이.
                 float sweep = Mathf.Lerp(700f, 4200f, Mathf.Clamp01(progress * 1.4f));
-                float whoosh = LowPass(ref whooshState, Noise(), sweep) *
+                float whoosh = LowPass(ref whooshState, Noise(rng), sweep) *
                                Mathf.Clamp01(t / 0.04f) *
                                Mathf.Exp(-t * 5.5f) * 0.42f;
 
@@ -868,12 +1011,13 @@ namespace Nyangrak
             return MakeClip("SFX_WallJump", buffer, 0.9f);
         }
 
-        private AudioClip BuildFootstep()
+        private AudioClip BuildFootstep(float[] scratch, System.Random rng)
         {
             const float duration = 0.13f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float thudPhase = 0f;
             float softState = 0f;
+            float softStateAlpha = LowPassAlpha(1200f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
@@ -885,7 +1029,7 @@ namespace Nyangrak
                 float thud = Mathf.Sin(thudPhase * TwoPi) * Mathf.Exp(-t * 52f) * 0.85f;
 
                 // 살짝 깔리는 저역 노이즈로 무게를 준다.
-                float soft = LowPass(ref softState, Noise(), 1200f) * Mathf.Exp(-t * 70f) * 0.40f;
+                float soft = LowPassFast(ref softState, Noise(rng), softStateAlpha) * Mathf.Exp(-t * 70f) * 0.40f;
 
                 buffer[i] = thud + soft;
             }
@@ -893,10 +1037,10 @@ namespace Nyangrak
             return MakeClip("SFX_Footstep", buffer, 0.68f);
         }
 
-        private AudioClip BuildSkillCast()
+        private AudioClip BuildSkillCast(float[] scratch, System.Random rng)
         {
             const float duration = 0.55f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float windState = 0f;
             float chiPhase = 0f;
             float subPhase = 0f;
@@ -908,7 +1052,7 @@ namespace Nyangrak
 
                 // 아래에서 위로 쓸어 올라가는 바람.
                 float sweep = Mathf.Lerp(420f, 5200f, Mathf.Clamp01(progress * 1.25f));
-                float wind = LowPass(ref windState, Noise(), sweep) *
+                float wind = LowPass(ref windState, Noise(rng), sweep) *
                              Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress)) * 0.50f;
 
                 // 기(氣)를 끌어모으는 상승음.
@@ -935,14 +1079,16 @@ namespace Nyangrak
             return MakeClip("SFX_SkillCast", buffer, 0.9f);
         }
 
-        private AudioClip BuildHeavyImpact()
+        private AudioClip BuildHeavyImpact(float[] scratch, System.Random rng)
         {
             const float duration = 0.85f;
-            float[] buffer = NewBuffer(duration);
+            SampleBuffer buffer = RentBuffer(scratch, duration);
             float subPhase = 0f;
             float bodyPhase = 0f;
             float crunchState = 0f;
+            float crunchStateAlpha = LowPassAlpha(7000f);
             float rumbleState = 0f;
+            float rumbleStateAlpha = LowPassAlpha(320f);
 
             for (int i = 0; i < buffer.Length; i++)
             {
@@ -958,10 +1104,10 @@ namespace Nyangrak
                 float body = Mathf.Sin(bodyPhase * TwoPi) * Mathf.Exp(-t * 9f) * 0.65f;
 
                 // 뼈가 부러지는 듯한 날카로운 크런치.
-                float crunch = LowPass(ref crunchState, Noise(), 7000f) * Mathf.Exp(-t * 46f) * 0.75f;
+                float crunch = LowPassFast(ref crunchState, Noise(rng), crunchStateAlpha) * Mathf.Exp(-t * 46f) * 0.75f;
 
                 // 잔향처럼 남는 낮은 럼블.
-                float rumble = LowPass(ref rumbleState, Noise(), 320f) * Mathf.Exp(-t * 5f) * 0.50f;
+                float rumble = LowPassFast(ref rumbleState, Noise(rng), rumbleStateAlpha) * Mathf.Exp(-t * 5f) * 0.50f;
 
                 buffer[i] = sub + body + crunch + rumble;
             }
@@ -992,14 +1138,47 @@ namespace Nyangrak
             Saw
         }
 
-        private float[] NewBuffer(float seconds)
+        /// <summary>
+        /// Window over the shared scratch array. Slim struct so every synth loop can keep
+        /// writing <c>buffer[i]</c> / reading <c>buffer.Length</c> while allocating nothing.
+        /// </summary>
+        private readonly struct SampleBuffer
         {
-            return new float[Mathf.Max(16, Mathf.CeilToInt(seconds * SampleRate))];
+            private readonly float[] _data;
+
+            public SampleBuffer(float[] data, int length)
+            {
+                _data = data;
+                Length = length;
+            }
+
+            public int Length { get; }
+
+            public float[] Data => _data;
+
+            public float this[int index]
+            {
+                get => _data[index];
+                set => _data[index] = value;
+            }
         }
 
-        private float Noise()
+        private static int BufferLength(float seconds)
         {
-            return (float)(_rng.NextDouble() * 2.0 - 1.0);
+            return Mathf.Max(16, Mathf.CeilToInt(seconds * SampleRate));
+        }
+
+        /// <summary>Clears and lends a window of the shared scratch buffer for one clip build.</summary>
+        private static SampleBuffer RentBuffer(float[] scratch, float seconds)
+        {
+            int count = Mathf.Min(scratch.Length, BufferLength(seconds));
+            System.Array.Clear(scratch, 0, count);
+            return new SampleBuffer(scratch, count);
+        }
+
+        private static float Noise(System.Random rng)
+        {
+            return (float)(rng.NextDouble() * 2.0 - 1.0);
         }
 
         private static float Square(float phase)
@@ -1024,7 +1203,8 @@ namespace Nyangrak
             return value / (1f + Mathf.Abs(value));
         }
 
-        private void AddMeow(float[] buffer, float startTime, float duration, float baseFreq, float gain)
+        private void AddMeow(SampleBuffer buffer, float startTime, float duration, float baseFreq,
+            float gain)
         {
             int start = Mathf.RoundToInt(startTime * SampleRate);
             int length = Mathf.RoundToInt(duration * SampleRate);
@@ -1056,7 +1236,7 @@ namespace Nyangrak
         }
 
         private static void AddTone(
-            float[] buffer,
+            SampleBuffer buffer,
             float startTime,
             float duration,
             float frequency,
@@ -1113,16 +1293,29 @@ namespace Nyangrak
         /// <summary>One-pole low-pass filter, used to shape noise into body/rumble.</summary>
         private static float LowPass(ref float state, float input, float cutoffHz)
         {
-            float cutoff = Mathf.Clamp(cutoffHz, 20f, SampleRate * 0.45f);
-            float alpha = 1f - Mathf.Exp(-TwoPi * cutoff / SampleRate);
+            float alpha = LowPassAlpha(cutoffHz);
             state += alpha * (input - state);
             return state;
         }
 
-        private static void Normalize(float[] samples, float peak)
+        /// <summary>Precomputed one-pole coefficient for a fixed cutoff (no per-sample Exp).</summary>
+        private static float LowPassAlpha(float cutoffHz)
+        {
+            float cutoff = Mathf.Clamp(cutoffHz, 20f, SampleRate * 0.45f);
+            return 1f - Mathf.Exp(-TwoPi * cutoff / SampleRate);
+        }
+
+        /// <summary>Same filter with the coefficient hoisted out of the sample loop.</summary>
+        private static float LowPassFast(ref float state, float input, float alpha)
+        {
+            state += alpha * (input - state);
+            return state;
+        }
+
+        private static void Normalize(SampleBuffer samples, int count, float peak)
         {
             float max = 0f;
-            for (int i = 0; i < samples.Length; i++)
+            for (int i = 0; i < count; i++)
             {
                 float abs = Mathf.Abs(samples[i]);
                 if (abs > max) max = abs;
@@ -1131,27 +1324,29 @@ namespace Nyangrak
             if (max < 0.0001f) return;
 
             float scale = peak / max;
-            for (int i = 0; i < samples.Length; i++)
+            for (int i = 0; i < count; i++)
             {
                 samples[i] *= scale;
             }
         }
 
-        private static AudioClip MakeClip(string name, float[] samples, float peak)
+        private static AudioClip MakeClip(string name, SampleBuffer samples, float peak)
         {
-            Normalize(samples, peak);
+            int count = samples.Length;
+            Normalize(samples, count, peak);
 
             // Soft 4 ms edge fades eliminate clicks on start/stop.
-            int fade = Mathf.Min(samples.Length / 4, Mathf.CeilToInt(0.004f * SampleRate));
+            int fade = Mathf.Min(count / 4, Mathf.CeilToInt(0.004f * SampleRate));
             for (int i = 0; i < fade; i++)
             {
                 float k = i / (float)fade;
                 samples[i] *= k;
-                samples[samples.Length - 1 - i] *= k;
+                samples[count - 1 - i] *= k;
             }
 
-            AudioClip clip = AudioClip.Create(name, samples.Length, 1, SampleRate, false);
-            clip.SetData(samples, 0);
+            AudioClip clip = AudioClip.Create(name, count, 1, SampleRate, false);
+            // 공용 스크래치의 앞부분만 ReadOnlySpan으로 넘겨 추가 배열 할당이 없다.
+            clip.SetData(new System.ReadOnlySpan<float>(samples.Data, 0, count), 0);
             return clip;
         }
     }

@@ -5,10 +5,12 @@ namespace Nyangrak
 {
     /// <summary>
     /// 암거래상 '양말이'. 플레이어가 가까이 오면 G 상호작용 프롬프트를 띄우고,
-    /// G로 상점을 열고, 상점 상태에서는 G/Esc로 닫는다.
+    /// G로 상점을 연다. 상점 닫기는 SimpleShopUI가 담당한다(중복 처리 방지).
     /// </summary>
     public class ShopNPC : MonoBehaviour
     {
+        private const float MissingPlayerSearchInterval = 0.5f;
+
         public float interactRange = 3.6f;
         public string interactMessage = "[G] 양말이 간이 암시장 열기";
         public float turnSpeed = 6f;
@@ -18,7 +20,9 @@ namespace Nyangrak
         public Transform player;
 
         private Transform _playerTransform;
+        private PlayerController _playerController;
         private bool _promptVisible;
+        private float _nextPlayerSearchTime;
 
         private void Awake()
         {
@@ -32,37 +36,32 @@ namespace Nyangrak
             GameManager gm = GameManager.Instance;
             GameState state = gm != null ? gm.CurrentState : GameState.Playing;
 
+            // 상점 상태에서는 GameManager.OpenShop이 이미 프롬프트를 껐다.
+            // SetInteractPrompt를 다시 호출하면 중복 이벤트가 되므로 내부 상태만 맞춘다.
+            if (state == GameState.Shop)
+            {
+                _promptVisible = false;
+                return;
+            }
+
             float dist = _playerTransform != null
                 ? FlatDistance(_playerTransform.position)
                 : float.MaxValue;
             bool playerNear = dist <= interactRange;
+            bool playerBusy = _playerController != null && !CanInteract(_playerController);
 
-            // 상점이 아닌 상태에서는 범위 안에 있을 때만 프롬프트를 켠다.
-            // Shop 상태에서는 GameManager.OpenShop이 프롬프트를 끄므로 건드리지 않는다.
             if (state == GameState.Playing)
             {
-                SetPrompt(playerNear);
+                SetPrompt(playerNear && !playerBusy);
             }
             else
             {
                 SetPrompt(false);
             }
 
-            if (state == GameState.Shop)
-            {
-                bool gPressed = Keyboard.current != null && Keyboard.current.gKey.wasPressedThisFrame;
-                bool escPressed = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
-                if (gPressed || escPressed)
-                {
-                    _promptVisible = false; // 다음 프레임에 범위 내라면 프롬프트를 다시 켠다.
-                    gm?.CloseShop();
-                }
-                return;
-            }
-
             if (state != GameState.Playing) return;
 
-            if (playerNear)
+            if (playerNear && !playerBusy)
             {
                 if (Keyboard.current != null && Keyboard.current.gKey.wasPressedThisFrame)
                 {
@@ -71,6 +70,15 @@ namespace Nyangrak
             }
 
             if (animator != null) animator.SetMoveSpeed(0f);
+        }
+
+        private static bool CanInteract(PlayerController controller)
+        {
+            if (!controller.IsAlive) return false;
+            if (controller.IsWallRunning) return false;
+            if (controller.CurrentState == PlayerState.Skill) return false;
+            if (controller.CurrentState == PlayerState.Attack) return false;
+            return true;
         }
 
         private void LateUpdate()
@@ -106,7 +114,14 @@ namespace Nyangrak
 
         private void EnsurePlayer()
         {
-            if (_playerTransform != null) return;
+            if (_playerTransform != null)
+            {
+                if (_playerController == null) _playerController = _playerTransform.GetComponent<PlayerController>();
+                return;
+            }
+
+            if (Time.time < _nextPlayerSearchTime) return;
+            _nextPlayerSearchTime = Time.time + MissingPlayerSearchInterval;
 
             GameManager gm = GameManager.Instance;
             if (player != null) _playerTransform = player;
@@ -115,6 +130,11 @@ namespace Nyangrak
             {
                 PlayerController found = FindAnyObjectByType<PlayerController>();
                 if (found != null) _playerTransform = found.transform;
+            }
+
+            if (_playerTransform != null)
+            {
+                _playerController = _playerTransform.GetComponent<PlayerController>();
             }
         }
 

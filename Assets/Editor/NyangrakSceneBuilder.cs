@@ -131,6 +131,11 @@ namespace Nyangrak.EditorTools
             // 10. Complete UI Canvas (Title, HUD, Shop, Boss Bar, Victory, Game Over)
             BuildUICanvas();
 
+            // 10.5 Bake NavMesh before saving so enemies/boss have a valid walkable surface.
+#pragma warning disable CS0618
+            UnityEditor.AI.NavMeshBuilder.BuildNavMesh();
+#pragma warning restore CS0618
+
             // 11. Save Scene & Register in Build Settings
             EditorSceneManager.SaveScene(scene, ScenePath);
             RegisterSceneInBuildSettings(ScenePath);
@@ -1479,41 +1484,63 @@ namespace Nyangrak.EditorTools
 
             // High-quality skinned Kitty_001 Head (eyes, ears, jaw, muzzle, CatFur shader!)
             const float headScale = 3.55f;
-            GameObject kittyHeadInst = (GameObject)PrefabUtility.InstantiatePrefab(fbxPrefab);
-            kittyHeadInst.name = "Mesh_KittyHead";
-            kittyHeadInst.transform.SetParent(headPivot.transform, false);
-            kittyHeadInst.transform.localPosition = new Vector3(0f, -0.192f * headScale, -0.138f * headScale);
-            kittyHeadInst.transform.localRotation = Quaternion.identity;
-            kittyHeadInst.transform.localScale = Vector3.one * headScale;
 
-            Animator unityAnim = kittyHeadInst.GetComponent<Animator>();
-            if (unityAnim != null)
+            Animator unityAnim = null;
+            Transform skull = null;
+            Transform jaw = null;
+            Transform earL = null;
+            Transform earR = null;
+            float s = headScale * bodyScale.x;
+            Quaternion BaseRot = Quaternion.identity;
+            Transform bindBase = null;
+
+            if (fbxPrefab == null)
             {
-                unityAnim.applyRootMotion = false;
-                unityAnim.enabled = false;
+                Debug.LogWarning("[NyangrakSceneBuilder] Kitty FBX missing at " + KittyFbxPath +
+                                 " — built '" + name + "' without the skinned head mesh.");
+            }
+            else
+            {
+                GameObject kittyHeadInst = (GameObject)PrefabUtility.InstantiatePrefab(fbxPrefab);
+                kittyHeadInst.name = "Mesh_KittyHead";
+                kittyHeadInst.transform.SetParent(headPivot.transform, false);
+                kittyHeadInst.transform.localPosition = new Vector3(0f, -0.192f * headScale, -0.138f * headScale);
+                kittyHeadInst.transform.localRotation = Quaternion.identity;
+                kittyHeadInst.transform.localScale = Vector3.one * headScale;
+
+                unityAnim = kittyHeadInst.GetComponent<Animator>();
+                if (unityAnim != null)
+                {
+                    unityAnim.applyRootMotion = false;
+                    unityAnim.enabled = false;
+                }
+
+                SkinnedMeshRenderer smr = kittyHeadInst.GetComponentInChildren<SkinnedMeshRenderer>();
+                if (smr != null)
+                {
+                    if (_kittyHeadMesh != null) smr.sharedMesh = _kittyHeadMesh;
+                    smr.sharedMaterial = furMat;
+                    smr.shadowCastingMode = ShadowCastingMode.On;
+                    smr.updateWhenOffscreen = true;
+                }
+
+                // Back-head suture cap: seals the open rear seam left by the head-only extraction.
+                CreateMeshPart(_bipedalBackHeadCapMesh, headPivot.transform, "BackHeadCap", new Vector3(0f, 0.165f, -0.028f), Quaternion.identity, Vector3.one, furMat, false, false);
+
+                skull = FindDeep(kittyHeadInst.transform, "scull");
+                jaw = FindDeep(kittyHeadInst.transform, "jaw");
+                earL = FindDeep(kittyHeadInst.transform, "ear.L");
+                earR = FindDeep(kittyHeadInst.transform, "ear.R");
+
+                s = smr != null ? smr.transform.lossyScale.x : headScale * bodyScale.x;
+                BaseRot = smr != null ? smr.transform.rotation : kittyHeadInst.transform.rotation;
+                bindBase = smr != null ? smr.transform : kittyHeadInst.transform;
             }
 
-            SkinnedMeshRenderer smr = kittyHeadInst.GetComponentInChildren<SkinnedMeshRenderer>();
-            if (smr != null)
-            {
-                if (_kittyHeadMesh != null) smr.sharedMesh = _kittyHeadMesh;
-                smr.sharedMaterial = furMat;
-                smr.shadowCastingMode = ShadowCastingMode.On;
-                smr.updateWhenOffscreen = true;
-            }
-
-            // Back-head suture cap: seals the open rear seam left by the head-only extraction.
-            CreateMeshPart(_bipedalBackHeadCapMesh, headPivot.transform, "BackHeadCap", new Vector3(0f, 0.165f, -0.028f), Quaternion.identity, Vector3.one, furMat, false, false);
-
-            Transform skull = FindDeep(kittyHeadInst.transform, "scull");
-            Transform jaw = FindDeep(kittyHeadInst.transform, "jaw");
-            Transform earL = FindDeep(kittyHeadInst.transform, "ear.L");
-            Transform earR = FindDeep(kittyHeadInst.transform, "ear.R");
-
-            float s = smr != null ? smr.transform.lossyScale.x : headScale * bodyScale.x;
-            Vector3 BindToWorld(Vector3 bind) => smr != null ? smr.transform.TransformPoint(bind) : kittyHeadInst.transform.TransformPoint(bind);
-            Vector3 BindDir(Vector3 d) => smr != null ? smr.transform.TransformDirection(d) : kittyHeadInst.transform.TransformDirection(d);
-            Quaternion BaseRot = smr != null ? smr.transform.rotation : kittyHeadInst.transform.rotation;
+            if (bindBase == null) bindBase = headPivot.transform;
+            Transform faceBindBase = bindBase;
+            Vector3 BindToWorld(Vector3 bind) => faceBindBase.TransformPoint(bind);
+            Vector3 BindDir(Vector3 d) => faceBindBase.TransformDirection(d);
 
             // 4. Bipedal Arms (hanging cleanly from sides of shoulders!)
             GameObject armLUpper = CreateMeshPart(_bipedalUpperArmMesh, torsoObj.transform, "ArmL_Upper", new Vector3(-0.175f, 0.40f, 0.00f), Quaternion.Euler(-6f, 0f, -14f), Vector3.one, furMat, false, false);
@@ -1874,6 +1901,7 @@ namespace Nyangrak.EditorTools
 
             // 3. TITLE SCREEN PANEL
             GameObject titlePanel = CreatePanel(canvasObj.transform, "TitlePanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.06f, 0.04f, 0.09f, 0.62f));
+            StretchFull(titlePanel.GetComponent<RectTransform>());
             titleEndingUI.titlePanel = titlePanel;
 
             GameObject titleCard = CreatePanel(titlePanel.transform, "TitleCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(860f, 640f), new Color(0.11f, 0.08f, 0.14f, 0.90f));
@@ -1883,7 +1911,7 @@ namespace Nyangrak.EditorTools
             string controlsGuide =
                 "조작 안내\n" +
                 "WASD : 이동  |  마우스 : 시점 회전  |  Space : 점프  |  Shift : 회피\n" +
-                "좌클릭 : 냥냥펀치 (3연타)  |  G : 양말이 암시장  |  1 : 참치캔 회복\n" +
+                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  G : 양말이 암시장  |  1 : 참치캔 회복\n" +
                 "Q : 냥냥난무 (5연타)  |  E : 레이저 하악질  |  R : 배치기 (넉백+기절)\n" +
                 "F : 필살기 '냥떼 습격' (타격으로 100% 충전 시 부하 고양이 돌격!)";
             CreateLabel(titleCard.transform, "ControlsInfo", controlsGuide, krFont, 21, FontStyle.Normal, new Color(0.86f, 0.90f, 0.96f), TextAnchor.MiddleCenter, new Vector2(40f, -210f), new Vector2(780f, 200f));
@@ -1892,6 +1920,7 @@ namespace Nyangrak.EditorTools
 
             // 4. VICTORY SCREEN PANEL
             GameObject victoryPanel = CreatePanel(canvasObj.transform, "VictoryPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.08f, 0.05f, 0.03f, 0.78f));
+            StretchFull(victoryPanel.GetComponent<RectTransform>());
             titleEndingUI.victoryPanel = victoryPanel;
 
             GameObject victoryCard = CreatePanel(victoryPanel.transform, "VictoryCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(780f, 480f), new Color(0.14f, 0.10f, 0.06f, 0.95f));
@@ -1903,6 +1932,7 @@ namespace Nyangrak.EditorTools
 
             // 5. GAME OVER SCREEN PANEL
             GameObject gameOverPanel = CreatePanel(canvasObj.transform, "GameOverPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.10f, 0.02f, 0.03f, 0.82f));
+            StretchFull(gameOverPanel.GetComponent<RectTransform>());
             titleEndingUI.gameOverPanel = gameOverPanel;
 
             GameObject goCard = CreatePanel(gameOverPanel.transform, "GameOverCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(720f, 420f), new Color(0.15f, 0.06f, 0.08f, 0.95f));

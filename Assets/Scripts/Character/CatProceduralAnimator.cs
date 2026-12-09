@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -49,6 +48,12 @@ namespace Nyangrak
         private static readonly int EmberId = Shader.PropertyToID("_Ember");
         private static readonly int CharId = Shader.PropertyToID("_Char");
 
+        // CatFur.shader drops shell layers at `0.3 - _Char * 1.5 <= 0` (i.e. _Char >= 0.20),
+        // so Fury must stay just under that to keep the lush silhouette with an ember glow.
+        private const float FuryScorch = 0.16f;
+        private const float HitFlashDuration = 0.11f;
+        private const float EyeMpbEpsilon = 0.001f;
+
         private Vector3 _bodyBasePos;
         private Quaternion _bodyBaseRot;
         private Vector3 _bodyBaseScale = Vector3.one;
@@ -68,6 +73,10 @@ namespace Nyangrak
         private float _landingSquash;
         private float _animTime;
         private float _seed;
+        private float _tailPhase;
+        private float _tailWavePhase;
+        private float _breathPhase;
+        private float _hurricaneYaw;
 
         private float _prevYaw;
         private float _bankRoll;
@@ -113,6 +122,7 @@ namespace Nyangrak
         private float _bodySpinRate;
         private float _prevBodyYaw;
         private float _tailWhip;
+        private float _tailDeadWeight;
         private float _tailWildWeight;
         private float _tailStreamWeight;
         private float _tailProudWeight;
@@ -129,16 +139,21 @@ namespace Nyangrak
 
         private CatAnimationAction _loopAction = CatAnimationAction.Idle;
         private bool _hasLoopAction;
+        private CatAnimationAction _lastAction = CatAnimationAction.Idle;
 
         // Fur renderers (head SMR + all sculpted bipedal body parts sharing StrayGodHand/CatFur)
         private readonly List<Renderer> _furRenderers = new List<Renderer>();
         private MaterialPropertyBlock _furBlock;
-        private readonly List<Renderer> _fallbackRenderers = new List<Renderer>();
-        private readonly List<Color> _fallbackColors = new List<Color>();
+        private Renderer _headFurRenderer;
 
         private bool _isFuryMode;
         private bool _isFlashingHit;
-        private Coroutine _hitFlashCoroutine;
+        private float _hitFlashTimer;
+        private float _bigRoarWeight;
+
+        // Last values pushed into the fur MPB, so per-frame eye writes only happen on change
+        private float _lastEyeOpen = -1f;
+        private float _lastPupilValue = -1f;
 
         private void Awake()
         {
@@ -155,6 +170,9 @@ namespace Nyangrak
             _blinkTimer = Random.Range(2.0f, 4.8f);
             _earTwitchTimer = Random.Range(2.2f, 5.5f);
             _prevYaw = transform.eulerAngles.y;
+            _tailPhase = _seed;
+            _tailWavePhase = _seed;
+            _breathPhase = _seed;
 
             CacheBasePose();
             CacheRenderers();
@@ -184,8 +202,9 @@ namespace Nyangrak
         private void CacheRenderers()
         {
             _furRenderers.Clear();
-            _fallbackRenderers.Clear();
-            _fallbackColors.Clear();
+            _headFurRenderer = null;
+            _lastEyeOpen = -1f;
+            _lastPupilValue = -1f;
             _furBlock = new MaterialPropertyBlock();
 
             foreach (var rend in GetComponentsInChildren<Renderer>(true))
@@ -200,14 +219,8 @@ namespace Nyangrak
                     && rend.sharedMaterial.shader.name == "StrayGodHand/CatFur")
                 {
                     _furRenderers.Add(rend);
-                }
-                else
-                {
-                    _fallbackRenderers.Add(rend);
-                    if (rend.sharedMaterial != null && rend.sharedMaterial.HasProperty("_BaseColor"))
-                        _fallbackColors.Add(rend.sharedMaterial.GetColor("_BaseColor"));
-                    else
-                        _fallbackColors.Add(Color.white);
+                    if (_headFurRenderer == null && rend is SkinnedMeshRenderer)
+                        _headFurRenderer = rend;
                 }
             }
         }
@@ -223,6 +236,11 @@ namespace Nyangrak
             {
                 _landingSquash = 1f;
                 _landingPhase = 0f;
+
+                // Early landing (e.g. wall-jump clipped by geometry) must not leave the cat
+                // stuck holding an airborne one-shot pose until its timer runs out.
+                if (_hasOneShot && (_currentOneShot == CatAnimationAction.Jump || _currentOneShot == CatAnimationAction.WallJump))
+                    _hasOneShot = false;
             }
             else if (!grounded && _wasGrounded)
             {
@@ -253,11 +271,20 @@ namespace Nyangrak
                 whiteFlagVisual.SetActive(action == CatAnimationAction.Surrender);
         }
 
-        public void ClearLoopAction()
+        /// <summary>
+        /// Clears the looping action. Unless <paramref name="force"/> is true, a Death or Surrender loop is
+        /// sticky: generic cleanup paths (stun expiry, ability end) must never resurrect a defeated cat.
+        /// </summary>
+        public void ClearLoopAction(bool force = false)
         {
+            if (!force && _hasLoopAction
+                && (_loopAction == CatAnimationAction.Dead || _loopAction == CatAnimationAction.Surrender))
+                return;
+
             _hasLoopAction = false;
             _loopAction = CatAnimationAction.Idle;
             if (stunStarsVisual != null) stunStarsVisual.SetActive(false);
+            if (whiteFlagVisual != null) whiteFlagVisual.SetActive(false);
         }
 
         public void SetPollockEquipped(bool equipped)
@@ -277,35 +304,56 @@ namespace Nyangrak
         public void FlashHit()
         {
             if (!gameObject.activeInHierarchy) return;
-            if (_hitFlashCoroutine != null) StopCoroutine(_hitFlashCoroutine);
-            _hitFlashCoroutine = StartCoroutine(HitFlashRoutine());
+            _isFlashingHit = true;
+            _hitFlashTimer = HitFlashDuration;
+            ApplySurfaceTint();
         }
 
-        private IEnumerator HitFlashRoutine()
+        /// <summary>
+        /// Ticks the hit flash on unscaled time so a long HitStop still returns the coat to normal,
+        /// and short-circuits when nothing is flashing (zero per-frame cost in the common case).
+        /// </summary>
+        private void TickHitFlash()
         {
-            _isFlashingHit = true;
-            ApplySurfaceTint();
-            yield return new WaitForSeconds(0.11f);
+            if (_hitFlashTimer <= 0f) return;
+
+            _hitFlashTimer -= Time.unscaledDeltaTime;
+            if (_hitFlashTimer > 0f) return;
+
+            _hitFlashTimer = 0f;
             _isFlashingHit = false;
             ApplySurfaceTint();
-            _hitFlashCoroutine = null;
+        }
+
+        private void OnDisable()
+        {
+            _isFlashingHit = false;
+            _hitFlashTimer = 0f;
+            ApplySurfaceTint();
         }
 
         private void ApplySurfaceTint()
         {
+            if (_furBlock == null) return;
+
             Color tint = Color.white;
             float ember = 0f;
             float scorch = 0f;
 
-            if (_isFlashingHit)
-            {
-                tint = new Color(1.75f, 0.72f, 0.72f, 1f);
-            }
-            else if (_isFuryMode)
+            if (_isFuryMode)
             {
                 tint = new Color(1.28f, 0.58f, 0.44f, 1f);
                 ember = 0.90f;
-                scorch = 0.25f;
+                // CatFur clips shells when _Char >= 0.20: stay below so Fury keeps its fur silhouette.
+                scorch = FuryScorch;
+            }
+
+            if (_isFlashingHit)
+            {
+                // Blend the flash over the fury tint rather than replacing it, so in Phase 2 the fur
+                // shells and embers never pop out for the duration of the flash.
+                Color flash = new Color(1.75f, 0.72f, 0.72f, 1f);
+                tint = _isFuryMode ? Color.Lerp(tint, flash, 0.75f) : flash;
             }
 
             for (int i = 0; i < _furRenderers.Count; i++)
@@ -324,6 +372,8 @@ namespace Nyangrak
         {
             float dt = Time.deltaTime;
             _animTime += dt;
+
+            TickHitFlash();
 
             // Elastic impulse decay (phases drive damped cosine rings in LateUpdate)
             if (_landingSquash > 0f)
@@ -345,7 +395,7 @@ namespace Nyangrak
             }
 
             float curYaw = transform.eulerAngles.y;
-            _yawRate = dt > 0.0001f ? Mathf.DeltaAngle(_prevYaw, curYaw) / dt : 0f;
+            _yawRate = dt > 0.0001f ? Mathf.Clamp(Mathf.DeltaAngle(_prevYaw, curYaw) / dt, -720f, 720f) : 0f;
             _prevYaw = curYaw;
             float targetBank = Mathf.Clamp(-_yawRate * 0.045f * _moveSpeed, -14f, 14f);
             _bankRoll = Mathf.Lerp(_bankRoll, targetBank, 1f - Mathf.Exp(-10f * dt));
@@ -383,6 +433,7 @@ namespace Nyangrak
 
             float targetOpen = 1f;
             float targetPupil = 0.34f;
+            bool blinkSuppressed = true;
 
             if (active == CatAnimationAction.Dead || active == CatAnimationAction.Surrender)
             {
@@ -401,7 +452,9 @@ namespace Nyangrak
             }
             else if (active == CatAnimationAction.KungFuHurricaneKick
                      || active == CatAnimationAction.KungFuAirDiveKick
-                     || active == CatAnimationAction.KungFuPalm)
+                     || active == CatAnimationAction.KungFuPalm
+                     || active == CatAnimationAction.BellySlam
+                     || active == CatAnimationAction.Dodge)
             {
                 // Focused / fierce killer intent
                 targetOpen = 0.82f;
@@ -440,17 +493,28 @@ namespace Nyangrak
                 _blinkElapsed += dt;
                 float blink = _blinkElapsed < 0.15f ? Mathf.Sin(_blinkElapsed / 0.15f * Mathf.PI) : 0f;
                 targetOpen *= (1f - blink);
+                blinkSuppressed = false;
             }
 
-            for (int i = 0; i < _furRenderers.Count; i++)
-            {
-                Renderer r = _furRenderers[i];
-                if (r == null || !(r is SkinnedMeshRenderer)) continue;
-                r.GetPropertyBlock(_furBlock);
-                _furBlock.SetFloat(EyeOpenId, targetOpen);
-                _furBlock.SetFloat(PupilId, targetPupil);
-                r.SetPropertyBlock(_furBlock);
-            }
+            // Non-idle actions suppress blinking for their whole duration; parking the timer past
+            // the blink window keeps returning to Idle from resuming a half-finished blink.
+            if (blinkSuppressed)
+                _blinkElapsed = 1f;
+
+            // Dirty-checked MPB writes: the eye values only change a few times per second.
+            if (Mathf.Abs(targetOpen - _lastEyeOpen) < EyeMpbEpsilon
+                && Mathf.Abs(targetPupil - _lastPupilValue) < EyeMpbEpsilon)
+                return;
+
+            _lastEyeOpen = targetOpen;
+            _lastPupilValue = targetPupil;
+
+            Renderer headRend = _headFurRenderer;
+            if (headRend == null) return;
+            headRend.GetPropertyBlock(_furBlock);
+            _furBlock.SetFloat(EyeOpenId, targetOpen);
+            _furBlock.SetFloat(PupilId, targetPupil);
+            headRend.SetPropertyBlock(_furBlock);
         }
 
         private CatAnimationAction GetActiveAction(out float progress)
@@ -494,7 +558,8 @@ namespace Nyangrak
             if (t < peakAt)
             {
                 float u = (t - windEnd) / Mathf.Max(0.01f, peakAt - windEnd);
-                float e = 1f - Mathf.Pow(1f - u, 3.4f);
+                // Clamp before Pow: at u == 1 float32 can round 1-u to a tiny negative, and Pow(negative, frac) = NaN.
+                float e = 1f - Mathf.Pow(Mathf.Max(0f, 1f - u), 3.4f);
                 return Mathf.Lerp(0f, 1.12f, e);
             }
 
@@ -529,6 +594,23 @@ namespace Nyangrak
 
             CatAnimationAction action = GetActiveAction(out float t);
 
+            // Hurricane entry: seed the accumulated spin from the body's current yaw so taking the
+            // ability never teleports the cat to a fresh 0-degree heading.
+            if (action == CatAnimationAction.KungFuHurricaneKick && _lastAction != CatAnimationAction.KungFuHurricaneKick)
+            {
+                _hurricaneYaw = _curBodyEuler.y;
+            }
+            else if (_lastAction == CatAnimationAction.KungFuHurricaneKick && action != CatAnimationAction.KungFuHurricaneKick)
+            {
+                // Fold the accumulated spin back into [-180, 180] on exit: same orientation, so no jump,
+                // but the yaw cannot grow without bound across repeated casts. The previous-yaw tracker is
+                // folded too, otherwise the wrap would read as a one-frame spin spike in the tail drag.
+                _curBodyEuler.y = Mathf.Repeat(_curBodyEuler.y + 180f, 360f) - 180f;
+                _prevBodyYaw = Mathf.Repeat(_prevBodyYaw + 180f, 360f) - 180f;
+                _hurricaneYaw = _curBodyEuler.y;
+            }
+            _lastAction = action;
+
             // ==================== CLEAN BIPEDAL POSE TARGETS ====================
             Vector3 bodyOffset = Vector3.zero;
             Vector3 bodyEuler = Vector3.zero;
@@ -553,6 +635,9 @@ namespace Nyangrak
             float jawOpen = 0f;
             bool aggressive = _isFuryMode;
             bool smoothRoot = true;
+            // Set by flips whose pitch sweeps through Euler gimbal lock (x = 90°/270°): the body rotation
+            // is then composed around world X instead of through Quaternion.Euler.
+            bool flipComposed = false;
 
             switch (action)
             {
@@ -706,7 +791,11 @@ namespace Nyangrak
 
                     float corkscrew = Mathf.Sin(t * Mathf.PI) * 26f;
                     hipsOffset.y = 0.14f * tuck + 0.04f;
+                    // A 360° pitch passes straight through x = 90°/270°, where Euler composition gimbal-locks
+                    // and the corkscrew terms spin the whole body wildly. Compose the flip around world X
+                    // with the corkscrew layered on cleanly instead.
                     bodyEuler = new Vector3(spinPitch, corkscrew * 0.6f, corkscrew);
+                    flipComposed = true;
                     torsoEuler = new Vector3(14f + 18f * tuck, 0f, -corkscrew * 0.35f);
                     headEuler = new Vector3(-26f * tuck, 0f, 0f);
 
@@ -978,7 +1067,9 @@ namespace Nyangrak
                 {
                     // Punchy whip-back recoil: snaps back hard then wobbles forward
                     float recoil = Mathf.Sin(t * Mathf.PI);
-                    float snap = Mathf.Pow(recoil, 0.55f);
+                    // Mathf.Sin(Mathf.PI) in float32 is ~-8.7e-8, and Pow(negative, 0.55) = NaN, which would
+                    // permanently poison every IIR-smoothed bone. Clamp the base to keep Pow valid.
+                    float snap = Mathf.Pow(Mathf.Max(0f, recoil), 0.55f);
                     float overshoot = Mathf.Sin(t * Mathf.PI * 1.6f);
 
                     hipsOffset.y = -0.06f * recoil;
@@ -1095,7 +1186,9 @@ namespace Nyangrak
                     float flail2 = Mathf.Sin(_animTime * 7.2f + 1.4f);
 
                     bodyOffset = new Vector3(0f, 0.24f + flail * 0.015f, 0f);
-                    bodyEuler = new Vector3(-86f + flail2 * 2f, 0f, flail * 3f);
+                    // Keep the pelvis tilt well away from x = -90°: the flail roll would gimbal-lock there
+                    // and let the smallest wobble flip the whole body around.
+                    bodyEuler = new Vector3(-76f + flail2 * 2f, 0f, flail * 3f);
                     armLEuler = new Vector3(-62f + flail * 18f, 0f, -46f - flail2 * 12f);
                     forearmLPitch = -82f + flail2 * 22f;
                     armREuler = new Vector3(-62f - flail * 18f, 0f, 46f + flail2 * 12f);
@@ -1105,6 +1198,7 @@ namespace Nyangrak
                     legREuler = new Vector3(-40f - flail2 * 14f, 0f, 24f);
                     shinRPitch = 70f + flail * 18f;
                     headEuler = new Vector3(34f + flail * 5f, flail2 * 8f, 0f);
+                    aggressive = false;
                     break;
                 }
 
@@ -1116,6 +1210,7 @@ namespace Nyangrak
                     armREuler = new Vector3(18f, 0f, 24f);
                     legLEuler = new Vector3(-14f, 0f, -8f);
                     legREuler = new Vector3(14f, 0f, 8f);
+                    aggressive = false;
                     break;
                 }
 
@@ -1178,17 +1273,24 @@ namespace Nyangrak
                     legREuler = new Vector3(-42f * stance, 22f * stance, 30f * stance);
                     shinRPitch = 70f * stance;
 
-                    // Right palm winds tight to the hip then shoots straight forward
-                    armREuler = strike < 0f
-                        ? new Vector3(40f * stance, 22f * stance, 26f)
-                        : new Vector3(-102f * thrust, -16f * thrust, 8f);
-                    forearmRPitch = strike < 0f ? -112f * stance : -2f;
+                    // Right palm winds tight to the hip then shoots straight forward.
+                    // Branching on `strike < 0f` would re-trigger the windup whenever the elastic
+                    // follow-through envelope dips negative in the tail of the clip (t ~= 0.66-0.94),
+                    // snapping both arms back. Drive the pose from a monotonic release window instead so
+                    // the follow-through stays extended and simply relaxes as `thrust` decays.
+                    float palmThrust = Mathf.Clamp01(thrust);
+                    float release = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((t - 0.22f) / 0.10f));
+
+                    Vector3 palmWindupR = new Vector3(40f * stance, 22f * stance, 26f);
+                    Vector3 palmThrustR = new Vector3(-102f * palmThrust, -16f * palmThrust, 8f);
+                    armREuler = Vector3.Lerp(palmWindupR, palmThrustR, release);
+                    forearmRPitch = Mathf.Lerp(-112f * stance, Mathf.Lerp(-112f * stance, -2f, palmThrust), release);
 
                     // Left arm guards forward during windup, then chambers sharply to the hip (hikite)
-                    armLEuler = strike < 0f
-                        ? new Vector3(-58f * stance, 0f, -24f)
-                        : new Vector3(50f * thrust, -16f * thrust, -30f);
-                    forearmLPitch = strike < 0f ? -88f * stance : -118f;
+                    Vector3 palmWindupL = new Vector3(-58f * stance, 0f, -24f);
+                    Vector3 palmChamberL = new Vector3(50f * palmThrust, -16f * palmThrust, -30f);
+                    armLEuler = Vector3.Lerp(palmWindupL, palmChamberL, release);
+                    forearmLPitch = Mathf.Lerp(-88f * stance, Mathf.Lerp(-88f * stance, -118f, palmThrust), release);
 
                     jawOpen = 48f * thrust;
                     aggressive = true;
@@ -1326,7 +1428,10 @@ namespace Nyangrak
                 case CatAnimationAction.KungFuHurricaneKick:
                 {
                     // 소림 용권 선풍각 — blazing 1440°/s hovering Shaolin tornado!
-                    float spinYaw = (_animTime * 1440f) % 360f;
+                    // Continuous accumulation (seeded from the current body yaw on entry) instead of
+                    // (_animTime * 1440) % 360, which jumped the body to an arbitrary yaw each frame.
+                    _hurricaneYaw += 1440f * dt;
+                    float spinYaw = _hurricaneYaw;
                     float bob = Mathf.Sin(_animTime * 20f);
                     float vortex = Mathf.Sin(_animTime * 26f);
                     float whip = Mathf.Cos(_animTime * 12f);
@@ -1456,10 +1561,24 @@ namespace Nyangrak
                 _prevBodyYaw = _curBodyEuler.y;
             }
 
+            // Flips composed around world X (see flipComposed) avoid the Euler singularity at 90°/270°,
+            // where the corkscrew yaw/roll would otherwise whip the body around. Smoothed Euler values are
+            // still used for the corkscrew components so the flip keeps its damping.
+            Quaternion bodyRot;
+            if (flipComposed)
+            {
+                bodyRot = Quaternion.AngleAxis(_curBodyEuler.x, Vector3.right)
+                          * Quaternion.Euler(0f, _curBodyEuler.y, _curBodyEuler.z);
+            }
+            else
+            {
+                bodyRot = Quaternion.Euler(_curBodyEuler);
+            }
+
             if (bodyRoot != null)
             {
                 bodyRoot.localPosition = _bodyBasePos + _curBodyOffset;
-                bodyRoot.localRotation = _bodyBaseRot * Quaternion.Euler(_curBodyEuler);
+                bodyRoot.localRotation = _bodyBaseRot * bodyRot;
                 bodyRoot.localScale = Vector3.Scale(_bodyBaseScale, _curSquash);
             }
 
@@ -1469,10 +1588,20 @@ namespace Nyangrak
             if (torso != null)
             {
                 torso.localRotation = Quaternion.Euler(_curTorsoEuler);
-                float breathRate = aggressive ? 6.5f : 3.0f;
-                float breathAmp = aggressive ? 0.032f : 0.018f;
-                float b = 1f + Mathf.Sin(time * breathRate) * breathAmp;
-                torso.localScale = new Vector3(_torsoBaseScale.x * b, _torsoBaseScale.y, _torsoBaseScale.z * b);
+                if (action == CatAnimationAction.Dead)
+                {
+                    torso.localScale = _torsoBaseScale;
+                }
+                else
+                {
+                    float breathRate = aggressive ? 6.5f : 3.0f;
+                    float breathAmp = aggressive ? 0.032f : 0.018f;
+                    // Integrate the phase so aggressive<->calm rate changes glide instead of
+                    // jumping the sine argument (which popped the chest scale mid-breath).
+                    _breathPhase += dt * breathRate;
+                    float b = 1f + Mathf.Sin(_breathPhase) * breathAmp;
+                    torso.localScale = new Vector3(_torsoBaseScale.x * b, _torsoBaseScale.y, _torsoBaseScale.z * b);
+                }
             }
 
             if (head != null) head.localRotation = Quaternion.Euler(_curHeadEuler);
@@ -1593,7 +1722,14 @@ namespace Nyangrak
             _earSweepWeight = Mathf.MoveTowards(_earSweepWeight, earSwept ? 1f : 0f, dt * 6f);
 
             float twitch = 0f;
-            if (!flat && action != CatAnimationAction.Dead && action != CatAnimationAction.Surrender)
+            bool earTwitchSuppressed = flat || action == CatAnimationAction.Dead || action == CatAnimationAction.Surrender;
+            if (earTwitchSuppressed)
+            {
+                // Park the elapsed timer past the twitch window so relaxing out of combat doesn't
+                // immediately replay the tail of a twitch that was suppressed mid-animation.
+                _earTwitchElapsed = 1f;
+            }
+            else
             {
                 _earTwitchTimer -= dt;
                 if (_earTwitchTimer <= 0f)
@@ -1607,33 +1743,43 @@ namespace Nyangrak
                     twitch = Mathf.Sin(_earTwitchElapsed / 0.16f * Mathf.PI) * 28f;
             }
 
-            // Heroic / ferocious finishers fold the ears hardest
+            // Heroic / ferocious finishers fold the ears hardest; smooth so the fold swells instead of popping.
             bool bigRoar = action == CatAnimationAction.BossWindup
                            || action == CatAnimationAction.Laser
                            || action == CatAnimationAction.BossCharge
                            || action == CatAnimationAction.KungFuPalm
                            || action == CatAnimationAction.Flurry;
-            float foldAngle = Mathf.Lerp(38f, 62f, bigRoar ? 1f : 0f) + _earSweepWeight * 14f;
+            _bigRoarWeight = Mathf.MoveTowards(_bigRoarWeight, bigRoar ? 1f : 0f, dt * 5f);
+            float foldAngle = Mathf.Lerp(38f, 62f, _bigRoarWeight) + _earSweepWeight * 14f;
             float backSweep = _earSweepWeight * 26f;
 
+            // One composed world rotation per ear instead of two sequential AngleAxis writes.
+            // Composition order matches the old chained writes (right-fold applied outermost).
             if (earLeft != null)
             {
                 earLeft.localRotation = _earLBaseRot;
-                earLeft.rotation = Quaternion.AngleAxis(_earFlatWeight * foldAngle + (_earTwitchSide == 0 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earLeft.rotation;
-                earLeft.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right)) * earLeft.rotation;
+                float leftTwist = _earFlatWeight * foldAngle + (_earTwitchSide == 0 ? twitch : 0f);
+                Quaternion leftFold = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right))
+                                      * Quaternion.AngleAxis(leftTwist, refFrame.TransformDirection(Vector3.forward));
+                earLeft.rotation = leftFold * earLeft.rotation;
             }
             if (earRight != null)
             {
                 earRight.localRotation = _earRBaseRot;
-                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - (_earTwitchSide == 1 ? twitch : 0f), refFrame.TransformDirection(Vector3.forward)) * earRight.rotation;
-                earRight.rotation = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right)) * earRight.rotation;
+                float rightTwist = -_earFlatWeight * foldAngle - (_earTwitchSide == 1 ? twitch : 0f);
+                Quaternion rightFold = Quaternion.AngleAxis(-_earFlatWeight * foldAngle - backSweep, refFrame.TransformDirection(Vector3.right))
+                                       * Quaternion.AngleAxis(rightTwist, refFrame.TransformDirection(Vector3.forward));
+                earRight.rotation = rightFold * earRight.rotation;
             }
         }
 
         private void ApplyTail(bool aggressive, CatAnimationAction action, float time, float dt)
         {
-            if (tailSegments == null || tailSegments.Length == 0 || action == CatAnimationAction.Dead)
+            if (tailSegments == null || tailSegments.Length == 0)
                 return;
+
+            // Death: smoothly settle the tail into a neutral droop instead of freezing it mid-lash.
+            _tailDeadWeight = Mathf.MoveTowards(_tailDeadWeight, action == CatAnimationAction.Dead ? 1f : 0f, dt * 3.5f);
 
             bool wild = action == CatAnimationAction.Flurry
                         || action == CatAnimationAction.Laser
@@ -1653,8 +1799,7 @@ namespace Nyangrak
                           || action == CatAnimationAction.BossCharge;
 
             bool proud = action == CatAnimationAction.Idle
-                         || action == CatAnimationAction.KungFuParryStance
-                         || action == CatAnimationAction.Surrender;
+                         || action == CatAnimationAction.KungFuParryStance;
 
             bool lash = aggressive
                         || action == CatAnimationAction.Laser
@@ -1668,13 +1813,22 @@ namespace Nyangrak
             _tailProudWeight = Mathf.MoveTowards(_tailProudWeight, proud ? 1f : 0f, dt * 3.5f);
 
             // Torso yaw drives a lagging counter-whip; body spin pushes the tail wide behind.
+            // Clamp: an instant 180° turn can otherwise coil the whip right through the torso.
             float torsoYawDrive = _curTorsoEuler.y * 0.55f;
             float spinDrive = Mathf.Clamp(_bodySpinRate * 0.045f, -70f, 70f);
-            float targetWhip = torsoYawDrive + spinDrive + _yawRate * 0.05f;
+            float targetWhip = Mathf.Clamp(torsoYawDrive + spinDrive + _yawRate * 0.05f, -65f, 65f);
             _tailWhip = Mathf.Lerp(_tailWhip, targetWhip, 1f - Mathf.Exp(-12f * dt));
 
             float freq = Mathf.Lerp(2.3f, 11.5f, _tailLashWeight) + _tailWildWeight * 14f + _tailStreamWeight * 5f;
             float amp = Mathf.Lerp(10f, 26f, _tailLashWeight) + _tailWildWeight * 26f;
+
+            // Integrate the wave phase rather than evaluating sin(time * freq): freq blends with the
+            // action weights, and multiplying a growing time by a changing frequency would spin the
+            // sine argument into violent high-frequency jitter the longer the game runs.
+            _tailPhase += dt * freq;
+            // The wild wave runs at 1.35x the sway frequency: integrate it too, otherwise its phase
+            // (phase * 1.35) would drift against the sway and the two layers would beat against each other.
+            _tailWavePhase += dt * freq * 1.35f;
 
             for (int i = 0; i < tailSegments.Length; i++)
             {
@@ -1689,13 +1843,20 @@ namespace Nyangrak
                 float pitch = curlPitch;
                 pitch = Mathf.Lerp(pitch, streamPitch, _tailStreamWeight);
                 pitch = Mathf.Lerp(pitch, curlPitch + 12f, _tailProudWeight);
-                pitch += _tailWildWeight * Mathf.Sin(time * freq * 1.35f - i * 0.9f) * 10f;
+                pitch += _tailWildWeight * Mathf.Sin(_tailWavePhase - i * 0.9f) * 10f;
 
                 // Lag along the chain: each segment trails the one before it
-                float lag = Mathf.Sin(time * freq - i * 0.72f);
+                float lag = Mathf.Sin(_tailPhase - i * 0.72f);
                 float sway = lag * amp * (0.45f + i * 0.18f);
                 sway += _tailWhip * (0.35f + i * 0.22f);
                 sway += _tailStreamWeight * Mathf.Sin(time * 3.1f - i * 0.4f) * 6f;
+
+                // Dead: relax the whole chain into a limp, slightly drooping neutral pose.
+                if (_tailDeadWeight > 0.001f)
+                {
+                    pitch = Mathf.Lerp(pitch, streamPitch - 6f, _tailDeadWeight);
+                    sway = Mathf.Lerp(sway, 0f, _tailDeadWeight);
+                }
 
                 seg.localRotation = Quaternion.Euler(pitch, sway, 0f);
             }

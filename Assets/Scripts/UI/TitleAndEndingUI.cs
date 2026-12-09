@@ -30,9 +30,9 @@ namespace Nyangrak
         private GameManager _gm;
         private bool _subscribed;
 
-        private PanelTarget _titleTarget;
-        private PanelTarget _victoryTarget;
-        private PanelTarget _gameOverTarget;
+        private NyangrakUIKit.UIPanelTarget _titleTarget;
+        private NyangrakUIKit.UIPanelTarget _victoryTarget;
+        private NyangrakUIKit.UIPanelTarget _gameOverTarget;
 
         private float _statsTimer;
         private float _victoryTime;
@@ -49,6 +49,19 @@ namespace Nyangrak
         private Vector2 _titleCtaBase;
         private Image _titleCtaGlow;
 
+        private RectTransform _titleSlabRt;
+        private RectTransform _titleContentRt;
+        private RectTransform _titleTapeTopRt;
+        private RectTransform _titleTapeBottomRt;
+        private Vector2 _lastPanelSize;
+        private float _shearShift;
+        private float _titleContentTopPad = 66f;
+
+        private const float TitleSlabSkew = -0.11f;
+        private const float TitleSlabFallbackWidth = 820f;
+        private const float TitleContentDesignWidth = 646f;
+        private const float TitleContentDesignHeight = 900f;
+
         private RectTransform _victorySplash;
         private RectTransform _gameOverSplash;
         private float _victoryPop = 1f;
@@ -60,7 +73,6 @@ namespace Nyangrak
 
         private void Awake()
         {
-            ApplyFonts();
             CachePanels();
             BuildNeoSeoulScreens();
             ApplyFonts();
@@ -70,6 +82,25 @@ namespace Nyangrak
         {
             _gm = GameManager.Instance;
 
+            RegisterButtonListeners();
+
+            Subscribe();
+
+            if (_gm != null)
+            {
+                ApplyState(_gm.CurrentState);
+            }
+            else
+            {
+                // GameManager가 아직 없다면 타이틀만 보여준다.
+                _titleTarget.Set(true);
+                _victoryTarget.Set(false);
+                _gameOverTarget.Set(false);
+            }
+        }
+
+        private void RegisterButtonListeners()
+        {
             if (startButton != null)
             {
                 startButton.onClick.RemoveListener(OnStartClicked);
@@ -87,21 +118,6 @@ namespace Nyangrak
                 gameOverRestartButton.onClick.RemoveListener(OnRestartClicked);
                 gameOverRestartButton.onClick.AddListener(OnRestartClicked);
             }
-
-            ApplyFonts();
-            Subscribe();
-
-            if (_gm != null)
-            {
-                ApplyState(_gm.CurrentState);
-            }
-            else
-            {
-                // GameManager가 아직 없다면 타이틀만 보여준다.
-                _titleTarget.Set(true);
-                _victoryTarget.Set(false);
-                _gameOverTarget.Set(false);
-            }
         }
 
         private void OnEnable()
@@ -117,6 +133,10 @@ namespace Nyangrak
         private void OnDestroy()
         {
             Unsubscribe();
+
+            if (startButton != null) startButton.onClick.RemoveListener(OnStartClicked);
+            if (victoryRestartButton != null) victoryRestartButton.onClick.RemoveListener(OnRestartClicked);
+            if (gameOverRestartButton != null) gameOverRestartButton.onClick.RemoveListener(OnRestartClicked);
         }
 
         // ──────────────────────────────────────────────
@@ -157,57 +177,9 @@ namespace Nyangrak
 
         private void CachePanels()
         {
-            _titleTarget = new PanelTarget(titlePanel, transform);
-            _victoryTarget = new PanelTarget(victoryPanel, transform);
-            _gameOverTarget = new PanelTarget(gameOverPanel, transform);
-        }
-
-        /// <summary>
-        /// 패널이 이 컴포넌트를 포함하면 SetActive(false) 시 스크립트가 함께 꺼져
-        /// 다시 켤 수 없게 되므로 CanvasGroup으로 표시/숨김을 처리한다.
-        /// </summary>
-        private sealed class PanelTarget
-        {
-            private readonly GameObject _go;
-            private readonly CanvasGroup _group;
-
-            public PanelTarget(GameObject go, Transform self)
-            {
-                _go = go;
-                if (go == null) return;
-
-                bool containsSelf = go.transform == self || self.IsChildOf(go.transform);
-                if (!containsSelf) return;
-
-                _group = go.GetComponent<CanvasGroup>();
-                if (_group == null) _group = go.AddComponent<CanvasGroup>();
-            }
-
-            public bool IsVisible
-            {
-                get
-                {
-                    if (_go == null) return false;
-                    return _group != null ? _group.alpha > 0.5f : _go.activeSelf;
-                }
-            }
-
-            public void Set(bool visible)
-            {
-                if (_go == null) return;
-
-                if (_group != null)
-                {
-                    if (!_go.activeSelf) _go.SetActive(true);
-                    _group.alpha = visible ? 1f : 0f;
-                    _group.interactable = visible;
-                    _group.blocksRaycasts = visible;
-                }
-                else if (_go.activeSelf != visible)
-                {
-                    _go.SetActive(visible);
-                }
-            }
+            _titleTarget = new NyangrakUIKit.UIPanelTarget(titlePanel, transform);
+            _victoryTarget = new NyangrakUIKit.UIPanelTarget(victoryPanel, transform);
+            _gameOverTarget = new NyangrakUIKit.UIPanelTarget(gameOverPanel, transform);
         }
 
         private void Subscribe()
@@ -285,47 +257,52 @@ namespace Nyangrak
 
             HideLegacyChildren(titlePanel);
 
-            Image panelBg = titlePanel.GetComponent<Image>();
-            if (panelBg != null)
-            {
-                // 오른쪽 56%의 라이브 3D 네온 골목이 비치도록 아주 옅은 틴트만 남긴다.
-                panelBg.color = new Color(0.03f, 0.03f, 0.06f, 0.22f);
-                panelBg.raycastTarget = true;
-            }
-
             RectTransform panelRt = titlePanel.transform as RectTransform;
+
+            Image panelBg = titlePanel.GetComponent<Image>();
+            if (panelBg == null) panelBg = titlePanel.AddComponent<Image>();
+            panelBg.sprite = NyangrakUIKit.GetWhiteSprite();
+            panelBg.type = Image.Type.Simple;
+            // 오른쪽 56%의 라이브 3D 네온 골목이 비치도록 아주 옅은 틴트만 남긴다.
+            panelBg.color = new Color(0.03f, 0.03f, 0.06f, 0.22f);
+            panelBg.raycastTarget = true;
+
             if (panelRt == null) return;
 
-            float panelHeight = panelRt.rect.height > 1f ? panelRt.rect.height : 1080f;
-            float shearShift = panelHeight * 0.5f * 0.11f;
+            NyangrakUIKit.StretchFull(panelRt);
 
             // ── 왼쪽 대각선 잉크 슬래브 ──
             RectTransform slab = NyangrakUIKit.CreateRect(panelRt, "NeoSeoul_TitleSlab");
             slab.anchorMin = new Vector2(0f, 0f);
             slab.anchorMax = new Vector2(0f, 1f);
             slab.pivot = new Vector2(0f, 0.5f);
-            slab.sizeDelta = new Vector2(820f, 0f);
-            slab.anchoredPosition = new Vector2(-50f, 0f);
+            slab.sizeDelta = new Vector2(TitleSlabFallbackWidth, 0f);
+            slab.anchoredPosition = Vector2.zero;
+            _titleSlabRt = slab;
 
             Image slabFill = NyangrakUIKit.AddSolidImage(slab, new Color(0.09f, 0.10f, 0.145f, 0.94f));
-            NyangrakUIKit.ApplySkew(slabFill, -0.11f);
+            NyangrakUIKit.ApplySkew(slabFill, TitleSlabSkew);
 
             RectTransform halftone = NyangrakUIKit.CreateRect(slab, "HalftoneWash");
             NyangrakUIKit.StretchFull(halftone);
             Image halftoneImg = NyangrakUIKit.AddSolidImage(halftone, new Color(1f, 1f, 1f, 0.5f), NyangrakUIKit.GetHalftoneSprite());
-            NyangrakUIKit.ApplySkew(halftoneImg, -0.11f);
+            NyangrakUIKit.ApplySkew(halftoneImg, TitleSlabSkew);
 
             AddRightEdgeStripe(slab, "SlashOrange", 14f, 0f, NyangrakUIKit.StreetOrange);
             AddRightEdgeStripe(slab, "SlashYellow", 6f, 16f, NyangrakUIKit.HazardYellow);
-            AddCautionTape(slab, "TapeTop", true, false, 14f, -shearShift);
-            AddCautionTape(slab, "TapeBottom", false, false, 14f, shearShift);
+            _titleTapeTopRt = AddCautionTape(slab, "TapeTop", true, false, 14f, 0f);
+            _titleTapeBottomRt = AddCautionTape(slab, "TapeBottom", false, false, 14f, 0f);
 
             RectTransform content = NyangrakUIKit.CreateRect(slab, "Content");
-            content.anchorMin = Vector2.zero;
-            content.anchorMax = Vector2.one;
-            content.pivot = new Vector2(0.5f, 0.5f);
-            content.offsetMin = new Vector2(78f, 66f);
-            content.offsetMax = new Vector2(-96f, -66f);
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(0f, 1f);
+            content.pivot = new Vector2(0f, 1f);
+            content.sizeDelta = new Vector2(TitleContentDesignWidth, TitleContentDesignHeight);
+            content.anchoredPosition = new Vector2(78f, -66f);
+            _titleContentRt = content;
+
+            // 패널 실제 크기를 기준으로 슬래브 폭/시어 보정을 즉시 계산한다.
+            RefreshTitleSlabLayout(true);
 
             // ── 상단 배지 행: 나비 스티커 + 장르 태그 ──
             RectTransform badgeRow = CreateTopRow(content, "BadgeRow", 122f, 94f);
@@ -484,15 +461,18 @@ namespace Nyangrak
 
             HideLegacyChildren(victoryPanel);
 
-            Image panelBg = victoryPanel.GetComponent<Image>();
-            if (panelBg != null)
-            {
-                panelBg.color = new Color(0.05f, 0.03f, 0.02f, 0.72f);
-                panelBg.raycastTarget = true;
-            }
-
             RectTransform panelRt = victoryPanel.transform as RectTransform;
+
+            Image panelBg = victoryPanel.GetComponent<Image>();
+            if (panelBg == null) panelBg = victoryPanel.AddComponent<Image>();
+            panelBg.sprite = NyangrakUIKit.GetWhiteSprite();
+            panelBg.type = Image.Type.Simple;
+            panelBg.color = new Color(0.05f, 0.03f, 0.02f, 0.72f);
+            panelBg.raycastTarget = true;
+
             if (panelRt == null) return;
+
+            NyangrakUIKit.StretchFull(panelRt);
 
             RectTransform splash = NyangrakUIKit.CreateComicBox(
                 panelRt, "NeoSeoul_VictorySplash", new Vector2(1420f, 540f),
@@ -624,15 +604,18 @@ namespace Nyangrak
 
             HideLegacyChildren(gameOverPanel);
 
-            Image panelBg = gameOverPanel.GetComponent<Image>();
-            if (panelBg != null)
-            {
-                panelBg.color = new Color(0.08f, 0.015f, 0.025f, 0.78f);
-                panelBg.raycastTarget = true;
-            }
-
             RectTransform panelRt = gameOverPanel.transform as RectTransform;
+
+            Image panelBg = gameOverPanel.GetComponent<Image>();
+            if (panelBg == null) panelBg = gameOverPanel.AddComponent<Image>();
+            panelBg.sprite = NyangrakUIKit.GetWhiteSprite();
+            panelBg.type = Image.Type.Simple;
+            panelBg.color = new Color(0.08f, 0.015f, 0.025f, 0.78f);
+            panelBg.raycastTarget = true;
+
             if (panelRt == null) return;
+
+            NyangrakUIKit.StretchFull(panelRt);
 
             RectTransform splash = NyangrakUIKit.CreateComicBox(
                 panelRt, "NeoSeoul_GameOverSplash", new Vector2(1080f, 440f),
@@ -709,6 +692,75 @@ namespace Nyangrak
         // 스트리트 코믹 빌더 헬퍼
         // ──────────────────────────────────────────────
 
+        /// <summary>
+        /// 패널 크기(4:3 · 16:9 · 21:9)에 맞춰 타이틀 슬래브 폭과 시어 보정값을 다시 계산한다.
+        /// 슬래브는 화면 왼쪽에 붙어 있고 콘텐츠는 그 안에서 고정 폭으로 배치되므로
+        /// 어떤 종횡비에서도 잘림/빈틈이 생기지 않는다.
+        /// </summary>
+        private void RefreshTitleSlabLayout(bool force = false)
+        {
+            if (_titleSlabRt == null) return;
+
+            RectTransform panelRt = titlePanel != null ? titlePanel.transform as RectTransform : null;
+            if (panelRt == null) return;
+
+            Vector2 panelSize = panelRt.rect.size;
+            if (panelSize.x < 1f || panelSize.y < 1f) return;
+
+            if (!force &&
+                Mathf.Abs(panelSize.x - _lastPanelSize.x) < 0.5f &&
+                Mathf.Abs(panelSize.y - _lastPanelSize.y) < 0.5f)
+            {
+                return;
+            }
+
+            _lastPanelSize = panelSize;
+
+            // skewX = -0.11 → 상/하단 모서리가 좌우로 밀리는 절대량.
+            _shearShift = Mathf.Abs(panelSize.y * 0.5f * TitleSlabSkew);
+
+            // 상단 배지 행이 기울어진 슬래브 위쪽 모서리에 닿지 않도록 세로 여백을 확보한다.
+            _titleContentTopPad = 66f + Mathf.Clamp(_shearShift - 40f, 0f, 40f);
+
+            float slabWidth = Mathf.Clamp(panelSize.x * 0.52f, 680f, 900f);
+            _titleSlabRt.sizeDelta = new Vector2(slabWidth, 0f);
+
+            // 슬래브 왼쪽을 시어량만큼 화면 밖으로 밀면, 기울어진 하단 모서리가
+            // 정확히 화면 왼쪽 끝(x=0)에 닿아 빈틈이 생기지 않는다.
+            _titleSlabRt.anchoredPosition = new Vector2(-_shearShift, 0f);
+
+            if (_titleContentRt != null)
+            {
+                // 콘텐츠는 디자인 기준 크기(646x900)를 유지한다. 화면이 작아지면(4:3) 슬래브 안에
+                // 들어가도록 균일 스케일만 줄여 잘림 없이 표시한다.
+                _titleContentRt.sizeDelta = new Vector2(TitleContentDesignWidth, TitleContentDesignHeight);
+                _titleContentRt.anchoredPosition = new Vector2(_shearShift + 22f, -_titleContentTopPad);
+
+                float availableWidth = Mathf.Max(1f, slabWidth - _shearShift * 2f - 40f);
+                float availableHeight = Mathf.Max(1f, panelSize.y - _titleContentTopPad - 20f);
+                float fitScale = Mathf.Min(1f, Mathf.Min(
+                    availableWidth / TitleContentDesignWidth,
+                    availableHeight / TitleContentDesignHeight));
+                _titleContentRt.localScale = new Vector3(fitScale, fitScale, 1f);
+            }
+
+            // 상/하단 테이프는 시어 이동량만큼 x를 보정해 슬래브의 기울어진 모서리에 맞춘다.
+            if (_titleTapeTopRt != null)
+            {
+                _titleTapeTopRt.anchoredPosition = new Vector2(-_shearShift, 0f);
+            }
+            if (_titleTapeBottomRt != null)
+            {
+                _titleTapeBottomRt.anchoredPosition = new Vector2(_shearShift, 0f);
+            }
+        }
+
+        private void OnRectTransformDimensionsChange()
+        {
+            if (_titleSlabRt == null) return;
+            RefreshTitleSlabLayout(false);
+        }
+
         private static RectTransform CreateTopRow(RectTransform parent, string name, float height, float topOffset)
         {
             RectTransform rt = NyangrakUIKit.CreateRect(parent, name);
@@ -769,7 +821,7 @@ namespace Nyangrak
         }
 
         /// <summary>슬래브 상/하단에 14px 경고 테이프를 붙인다. 시어(shear)만큼 x를 보정해 모서리에 맞춘다.</summary>
-        private static void AddCautionTape(
+        private static RectTransform AddCautionTape(
             RectTransform parent, string name, bool top, bool crimson, float thickness, float xShift)
         {
             RectTransform rt = NyangrakUIKit.CreateRect(parent, name);
@@ -782,6 +834,7 @@ namespace Nyangrak
             Image img = NyangrakUIKit.AddSolidImage(
                 rt, Color.white, NyangrakUIKit.GetHazardStripeSprite(crimson));
             img.type = Image.Type.Tiled;
+            return rt;
         }
 
         /// <summary>스플래시 상/하단 모서리를 덮는 테이프. 패널보다 살짝 넓게 그려 시어진 모서리를 가린다.</summary>
@@ -822,6 +875,32 @@ namespace Nyangrak
 
         private void Update()
         {
+            // GameManager가 늦게 생성되는 경우 재시도.
+            if (_gm == null)
+            {
+                _gm = GameManager.Instance;
+                if (_gm != null)
+                {
+                    Subscribe();
+                    ApplyState(_gm.CurrentState);
+                }
+            }
+
+            // 해상도/종횡비 변경 감지 (OnRectTransformDimensionsChange가 누락되는 경우 대비)
+            if (_titleSlabRt != null && titlePanel != null)
+            {
+                RectTransform panelRt = titlePanel.transform as RectTransform;
+                if (panelRt != null)
+                {
+                    Vector2 size = panelRt.rect.size;
+                    if (Mathf.Abs(size.x - _lastPanelSize.x) >= 0.5f ||
+                        Mathf.Abs(size.y - _lastPanelSize.y) >= 0.5f)
+                    {
+                        RefreshTitleSlabLayout(false);
+                    }
+                }
+            }
+
             float dt = Time.unscaledDeltaTime;
             _uiTime += dt;
 
@@ -920,12 +999,14 @@ namespace Nyangrak
             int caps = Mathf.RoundToInt(_victoryCaps * progress);
             int allies = Mathf.RoundToInt(_victoryAllies * progress);
 
+            bool hasNeoStatCards = _statTimeValue != null || _statCapsValue != null || _statAllyValue != null;
+
             if (_statTimeValue != null) _statTimeValue.text = FormatClock(displayed);
             if (_statCapsValue != null) _statCapsValue.text = caps + "개";
             if (_statAllyValue != null) _statAllyValue.text = allies + "마리";
 
-            // 3개의 전용 카드가 대신 표시하므로 레거시 텍스트는 숨겨진 상태로만 동기화한다.
-            if (victoryStatsText != null)
+            // 네오서울 카드가 표시 중이면 숨겨진 레거시 텍스트는 매 프레임 갱신하지 않는다.
+            if (!hasNeoStatCards && victoryStatsText != null)
             {
                 victoryStatsText.text =
                     "골목대장 등극!\n클리어 " + FormatClock(displayed) +

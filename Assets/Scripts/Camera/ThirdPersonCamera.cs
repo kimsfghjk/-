@@ -46,6 +46,15 @@ namespace Nyangrak
         private float _smoothedPivotY;
         private bool _pivotInitialized;
 
+        // Position smoothing is kept separate from shake/kick offsets so those effects never
+        // get baked into the follow target (which caused jitter and permanent drift).
+        private Vector3 _smoothedPosition;
+        private bool _posInitialized;
+
+        // Cached layer/mask + non-alloc hit buffer for the collision sphere cast.
+        private int _ignoreRaycastMask;
+        private readonly RaycastHit[] _castHits = new RaycastHit[16];
+
         // Corner yaw assist: remembers the last real mouse movement so automated steering
         // can defer to the player instantly.
         private float _lastMouseMoveTime = -1000f;
@@ -55,10 +64,16 @@ namespace Nyangrak
         /// <summary>Seconds since the player last moved the mouse meaningfully.</summary>
         public float TimeSinceMouseMove => Time.unscaledTime - _lastMouseMoveTime;
 
+        private void Awake()
+        {
+            _ignoreRaycastMask = LayerMask.GetMask("Ignore Raycast");
+        }
+
         private void Start()
         {
             _cam = GetComponent<Camera>();
             if (_cam != null) _baseFov = _cam.fieldOfView;
+            if (_ignoreRaycastMask == 0) _ignoreRaycastMask = LayerMask.GetMask("Ignore Raycast");
 
             if (target != null)
             {
@@ -158,7 +173,10 @@ namespace Nyangrak
             if (target == null) return;
 
             bool canRotate = GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
-            if (canRotate && Mouse.current != null)
+
+            // 마우스 델타는 커서가 잠긴 상태에서만 읽는다. UI 커서가 풀린 동안 카메라가
+            // 제멋대로 돌지 않도록, 그리고 중복 회전 입력이 쌓이지 않도록 가드한다.
+            if (canRotate && Cursor.lockState == CursorLockMode.Locked && Mouse.current != null)
             {
                 Vector2 delta = Mouse.current.delta.ReadValue();
                 _yaw += delta.x * mouseSensitivity;
@@ -169,7 +187,7 @@ namespace Nyangrak
             }
             else if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Title)
             {
-                _yaw += 12f * Time.deltaTime;
+                _yaw += 12f * dt;
                 _pitch = 16f;
             }
 
@@ -194,16 +212,37 @@ namespace Nyangrak
 
             Vector3 dir = desiredOffset.normalized;
             float targetDist = distance;
-            int mask = collisionMask & ~(1 << LayerMask.NameToLayer("Ignore Raycast"));
-            if (Physics.SphereCast(pivot, collisionRadius, dir, out RaycastHit hit, distance, mask, QueryTriggerInteraction.Ignore))
+
+            // IgnoreRaycast 레이어는 캐시한 마스크로 한 번에 제외한다.
+            int mask = collisionMask & ~_ignoreRaycastMask;
+            int hitCount = Physics.SphereCastNonAlloc(pivot, collisionRadius, dir, _castHits, distance, mask, QueryTriggerInteraction.Ignore);
+
+            float closestDist = float.MaxValue;
+            for (int i = 0; i < hitCount; i++)
             {
-                if (!hit.transform.IsChildOf(target))
-                {
-                    targetDist = Mathf.Clamp(hit.distance - 0.15f, 1.2f, distance);
-                }
+                RaycastHit hit = _castHits[i];
+                if (hit.collider == null) continue;
+                if (hit.distance <= 0f) continue; // pivot이 콜라이더 내부에서 시작한 경우
+                if (hit.transform.IsChildOf(target)) continue;
+                if (IsCharacterCollider(hit.collider)) continue;
+                if (hit.distance < closestDist) closestDist = hit.distance;
+            }
+
+            if (closestDist < float.MaxValue)
+            {
+                targetDist = Mathf.Clamp(closestDist - 0.15f, 1.2f, distance);
             }
 
             desiredPos = pivot + dir * targetDist;
+            if (!_posInitialized)
+            {
+                _smoothedPosition = desiredPos;
+                _posInitialized = true;
+            }
+            else
+            {
+                _smoothedPosition = Vector3.Lerp(_smoothedPosition, desiredPos, 1f - Mathf.Exp(-followSmooth * dt));
+            }
 
             Vector3 shakeOffset = Vector3.zero;
             if (_shakeTimer > 0f)
@@ -226,7 +265,7 @@ namespace Nyangrak
                 }
             }
 
-            transform.position = Vector3.Lerp(transform.position, desiredPos, 1f - Mathf.Exp(-followSmooth * Time.unscaledDeltaTime)) + shakeOffset + _kickOffset;
+            transform.position = _smoothedPosition + shakeOffset + _kickOffset;
             transform.LookAt(pivot + Vector3.up * 0.15f);
 
             // Dutch angle after LookAt so the roll is applied around the camera's own view axis.
@@ -234,6 +273,20 @@ namespace Nyangrak
             {
                 transform.rotation *= Quaternion.Euler(0f, 0f, _currentRoll);
             }
+        }
+
+        /// <summary>
+        /// 캐릭터(플레이어/아군/상점 NPC/아이템) 콜라이더는 카메라 충돌 대상에서 제외한다.
+        /// 이런 콜라이더에 카메라가 밀리면 시야가 갑자기 당겨지거나 떨린다.
+        /// </summary>
+        private static bool IsCharacterCollider(Collider col)
+        {
+            if (col == null) return false;
+            if (col.GetComponentInParent<IDamageable>() != null) return true;
+            if (col.GetComponentInParent<AllyCatAI>() != null) return true;
+            if (col.GetComponentInParent<ShopNPC>() != null) return true;
+            if (col.GetComponentInParent<BottleCapPickup>() != null) return true;
+            return false;
         }
 
         /// <summary>Applies and decays the FOV punch, the sustained speed FOV and the positional kick.</summary>

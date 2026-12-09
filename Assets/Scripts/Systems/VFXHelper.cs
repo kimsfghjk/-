@@ -10,6 +10,8 @@ namespace Nyangrak
     /// </summary>
     public static class VFXHelper
     {
+        private const int MaxActiveFlashLights = 4;
+
         private static Font _floatingFont;
         private static Texture2D _softCircleTexture;
         private static Texture2D _ringTexture;
@@ -17,6 +19,11 @@ namespace Nyangrak
         private static Material _alphaParticleMaterial;
         private static AnimationCurve _shrinkCurve;
         private static AnimationCurve _growCurve;
+        private static Gradient _alphaFadeGradient;
+        private static AnimationCurve _arcWidthCurve;
+        private static Shader _litShader;
+        private static Shader _unlitShader;
+        private static Shader _particlesUnlitShader;
 
         // Kenney web VFX textures are loaded once and shared for the whole session.
         private static readonly Dictionary<string, Texture2D> _kenneyTextures =
@@ -26,6 +33,130 @@ namespace Nyangrak
         private static readonly Dictionary<string, Material> _sharedParticleMaterials =
             new Dictionary<string, Material>();
 
+        // Built-in primitive meshes cached once so spawning never creates a collider.
+        private static readonly Dictionary<PrimitiveType, Mesh> _primitiveMeshes =
+            new Dictionary<PrimitiveType, Mesh>();
+
+        // Live one-shot flash lights; capped so a combo burst cannot flood the renderer.
+        private static readonly List<VfxFlashLight> _activeFlashLights =
+            new List<VfxFlashLight>(MaxActiveFlashLights);
+
+        // Cached shader property ids (HasProperty/SetColor by id avoids string hashing).
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly int TintColorId = Shader.PropertyToID("_TintColor");
+        private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+
+        /// <summary>Domain Reload 비활성화 환경에서도 모든 정적 캐시를 초기 상태로 되돌린다.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticCaches()
+        {
+            _kenneyTextures.Clear();
+            _sharedParticleMaterials.Clear();
+            _primitiveMeshes.Clear();
+            _activeFlashLights.Clear();
+
+            _floatingFont = null;
+            _softCircleTexture = null;
+            _ringTexture = null;
+            _additiveParticleMaterial = null;
+            _alphaParticleMaterial = null;
+            _litShader = null;
+            _unlitShader = null;
+            _particlesUnlitShader = null;
+            _alphaFadeGradient = null;
+            _arcWidthCurve = null;
+            _shrinkCurve = null;
+            _growCurve = null;
+        }
+
+        // ------------------------------------------------------------------
+        // Cached shader lookups
+        // ------------------------------------------------------------------
+
+        private static Shader GetLitShader()
+        {
+            if (_litShader != null) return _litShader;
+
+            _litShader = Shader.Find("Universal Render Pipeline/Lit");
+            if (_litShader == null) _litShader = Shader.Find("Universal Render Pipeline/Simple Lit");
+            if (_litShader == null) _litShader = Shader.Find("Standard");
+            if (_litShader == null) _litShader = Shader.Find("Legacy Shaders/Diffuse");
+            if (_litShader == null) _litShader = Shader.Find("Unlit/Color");
+            if (_litShader == null) _litShader = Shader.Find("Hidden/InternalErrorShader");
+            return _litShader;
+        }
+
+        private static Shader GetUnlitShader()
+        {
+            if (_unlitShader != null) return _unlitShader;
+
+            _unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+            if (_unlitShader == null) _unlitShader = Shader.Find("Sprites/Default");
+            if (_unlitShader == null) _unlitShader = Shader.Find("Unlit/Color");
+            if (_unlitShader == null) _unlitShader = Shader.Find("Hidden/InternalErrorShader");
+            return _unlitShader;
+        }
+
+        private static Shader GetParticlesUnlitShader()
+        {
+            if (_particlesUnlitShader != null) return _particlesUnlitShader;
+
+            _particlesUnlitShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find("Sprites/Default");
+            if (_particlesUnlitShader == null)
+                _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
+            if (_particlesUnlitShader == null)
+                _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Additive");
+            if (_particlesUnlitShader == null)
+                _particlesUnlitShader = Shader.Find("Hidden/InternalErrorShader");
+            return _particlesUnlitShader;
+        }
+
+        // ------------------------------------------------------------------
+        // Collider-free primitive mesh spawning
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Creates a primitive-shaped renderer object without the PhysX collider that
+        /// GameObject.CreatePrimitive attaches. The built-in mesh is cached once.
+        /// </summary>
+        private static GameObject CreateMeshObject(string name, PrimitiveType type)
+        {
+            GameObject go = new GameObject(name);
+
+            MeshFilter filter = go.AddComponent<MeshFilter>();
+            filter.sharedMesh = GetPrimitiveMesh(type);
+
+            MeshRenderer renderer = go.AddComponent<MeshRenderer>();
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+
+            return go;
+        }
+
+        private static Mesh GetPrimitiveMesh(PrimitiveType type)
+        {
+            if (_primitiveMeshes.TryGetValue(type, out Mesh cached) && cached != null)
+            {
+                return cached;
+            }
+
+            // One probe per primitive type for the whole session; the collider is disabled
+            // immediately and dies with the probe object, so no VFX ever registers a collider.
+            GameObject probe = GameObject.CreatePrimitive(type);
+            Collider probeCollider = probe.GetComponent<Collider>();
+            if (probeCollider != null) probeCollider.enabled = false;
+
+            MeshFilter probeFilter = probe.GetComponent<MeshFilter>();
+            Mesh mesh = probeFilter != null ? probeFilter.sharedMesh : null;
+            Object.Destroy(probe);
+
+            if (mesh != null) _primitiveMeshes[type] = mesh;
+            return mesh;
+        }
+
         // ------------------------------------------------------------------
         // Materials
         // ------------------------------------------------------------------
@@ -33,12 +164,8 @@ namespace Nyangrak
         public static Material CreateUrpLitMaterial(Color baseColor, float metallic = 0f,
             float smoothness = 0.4f, Color? emission = null)
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
-            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Simple Lit");
-            if (shader == null) shader = Shader.Find("Standard");
-            if (shader == null) shader = Shader.Find("Legacy Shaders/Diffuse");
-            if (shader == null) shader = Shader.Find("Unlit/Color");
-            if (shader == null) shader = Shader.Find("Hidden/InternalErrorShader");
+            Shader shader = GetLitShader();
+            if (shader == null) return null;
 
             Material material = new Material(shader)
             {
@@ -66,10 +193,8 @@ namespace Nyangrak
 
         public static Material CreateUrpUnlitMaterial(Color baseColor)
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Unlit");
-            if (shader == null) shader = Shader.Find("Sprites/Default");
-            if (shader == null) shader = Shader.Find("Unlit/Color");
-            if (shader == null) shader = Shader.Find("Hidden/InternalErrorShader");
+            Shader shader = GetUnlitShader();
+            if (shader == null) return null;
 
             Material material = new Material(shader)
             {
@@ -89,9 +214,9 @@ namespace Nyangrak
         {
             if (string.IsNullOrEmpty(name)) return fallback;
 
-            if (_kenneyTextures.TryGetValue(name, out Texture2D cached))
+            if (_kenneyTextures.TryGetValue(name, out Texture2D cached) && cached != null)
             {
-                return cached != null ? cached : fallback;
+                return cached;
             }
 
             Texture2D texture = Resources.Load<Texture2D>("VFX/Kenney/" + name);
@@ -130,6 +255,8 @@ namespace Nyangrak
         private static Material CreateInstanceTexturedMaterial(string texName, bool additive, Color tint)
         {
             Material template = GetTexturedParticleMaterial(texName, additive);
+            if (template == null) return null;
+
             Material instance = new Material(template)
             {
                 name = "Nyangrak_VFX_" + texName
@@ -148,14 +275,12 @@ namespace Nyangrak
             float startScale, float endScale, float duration, float fadeIn = 0.03f,
             float spinDegPerSecond = 0f, float startAngle = 0f, bool billboard = false)
         {
-            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.name = objectName;
+            GameObject quad = CreateMeshObject(objectName, PrimitiveType.Quad);
             if (parent != null) quad.transform.SetParent(parent, false);
             quad.transform.localPosition = localPos;
             quad.transform.localRotation = localRot;
             quad.transform.localScale = new Vector3(startScale, startScale, 1f);
 
-            StripPrimitiveCollider(quad);
             MeshRenderer renderer = PrepareRenderer(quad);
 
             Material material = CreateInstanceTexturedMaterial(texName, additive, color);
@@ -188,14 +313,12 @@ namespace Nyangrak
             Material material, Vector3 localPos, float scale, float startAngle,
             float spinDegPerSecond)
         {
-            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.name = objectName;
+            GameObject quad = CreateMeshObject(objectName, PrimitiveType.Quad);
             quad.transform.SetParent(parent, false);
             quad.transform.localPosition = localPos;
             quad.transform.localRotation = Quaternion.Euler(0f, 0f, startAngle);
             quad.transform.localScale = new Vector3(scale, scale, 1f);
 
-            StripPrimitiveCollider(quad);
             MeshRenderer renderer = PrepareRenderer(quad);
             if (renderer != null) renderer.sharedMaterial = material;
 
@@ -518,14 +641,12 @@ namespace Nyangrak
             Color slashTint = Color.Lerp(color, Color.white, 0.30f);
             Material slashMaterial = CreateInstanceTexturedMaterial(slashTexture, true, slashTint);
 
-            GameObject slashQuad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            slashQuad.name = "SlashSprite";
+            GameObject slashQuad = CreateMeshObject("SlashSprite", PrimitiveType.Quad);
             slashQuad.transform.SetParent(root.transform, false);
             slashQuad.transform.localPosition = new Vector3(0f, 0f, radius * 0.30f);
             slashQuad.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             slashQuad.transform.localScale = Vector3.one * (radius * 2.2f);
 
-            StripPrimitiveCollider(slashQuad);
             MeshRenderer slashRenderer = PrepareRenderer(slashQuad);
             if (slashRenderer != null) slashRenderer.sharedMaterial = slashMaterial;
 
@@ -548,12 +669,10 @@ namespace Nyangrak
         {
             float radius = Mathf.Clamp(maxRadius, 0.1f, 50f);
 
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "VFX_ShockwaveRing";
+            GameObject go = CreateMeshObject("VFX_ShockwaveRing", PrimitiveType.Quad);
             go.transform.position = pos + Vector3.up * 0.05f;
             go.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
 
-            StripPrimitiveCollider(go);
             MeshRenderer meshRenderer = PrepareRenderer(go);
 
             Material material = CreateTransparentMaterial(Color.white, true,
@@ -577,12 +696,10 @@ namespace Nyangrak
 
         private static void SpawnShockwaveEcho(Vector3 pos, Color color, float maxRadius, float duration)
         {
-            GameObject echo = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            echo.name = "VFX_ShockwaveEcho";
+            GameObject echo = CreateMeshObject("VFX_ShockwaveEcho", PrimitiveType.Quad);
             echo.transform.position = pos + Vector3.up * 0.065f;
             echo.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
 
-            StripPrimitiveCollider(echo);
             MeshRenderer echoRenderer = PrepareRenderer(echo);
 
             Color hot = Color.Lerp(color, Color.white, 0.62f);
@@ -659,23 +776,10 @@ namespace Nyangrak
 
         public static void SpawnHitRing(Vector3 pos, Color color, float maxRadius = 1.6f)
         {
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "VFX_HitRing";
+            GameObject go = CreateMeshObject("VFX_HitRing", PrimitiveType.Quad);
             go.transform.position = pos;
 
-            Collider quadCollider = go.GetComponent<Collider>();
-            if (quadCollider != null)
-            {
-                quadCollider.enabled = false;
-                Object.Destroy(quadCollider);
-            }
-
-            MeshRenderer meshRenderer = go.GetComponent<MeshRenderer>();
-            if (meshRenderer != null)
-            {
-                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
-                meshRenderer.receiveShadows = false;
-            }
+            MeshRenderer meshRenderer = PrepareRenderer(go);
 
             Material material = CreateTransparentMaterial(Color.white, true,
                 GetKenneyTexture("circle_02", GetRingTexture()));
@@ -760,6 +864,7 @@ namespace Nyangrak
             trailMain.duration = duration;
             trailMain.loop = false;
             trailMain.playOnAwake = false;
+            trailMain.useUnscaledTime = true;
             trailMain.startLifetime = new ParticleSystem.MinMaxCurve(0.14f, 0.30f);
             trailMain.startSpeed = new ParticleSystem.MinMaxCurve(0.2f, 0.9f);
             trailMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
@@ -801,6 +906,9 @@ namespace Nyangrak
             VfxChiWaveRunner runner = root.AddComponent<VfxChiWaveRunner>();
             runner.Initialize(rings, layeredMaterials, color, travelRange, duration, delays,
                 trailGo.transform);
+
+            // 트레일 불티(마지막 버스트 0.25s + 최대 수명 0.30s)까지 루트를 유지한다.
+            runner.SetParticleFinish(0.55f);
 
             SpawnHitSpark(origin, color, 12);
         }
@@ -844,6 +952,7 @@ namespace Nyangrak
             motesMain.duration = life;
             motesMain.loop = false;
             motesMain.playOnAwake = false;
+            motesMain.useUnscaledTime = true;
             motesMain.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.7f);
             motesMain.startSpeed = new ParticleSystem.MinMaxCurve(0.3f, 0.85f);
             motesMain.startSize = new ParticleSystem.MinMaxCurve(0.06f, 0.16f);
@@ -880,6 +989,9 @@ namespace Nyangrak
 
             ConfigureParticleRenderer(motesGo, true, "light_02");
             motes.Play(true);
+
+            // 링은 life에서 끝나지만 모트 잔향은 조금 더 남는다.
+            runner.SetParticleFinish(life + 0.70f);
         }
 
         // ------------------------------------------------------------------
@@ -917,13 +1029,11 @@ namespace Nyangrak
                 new Vector3(0.15f, 1.56f, 0f), Quaternion.Euler(0f, 0f, -24f),
                 new Vector3(0.11f, 0.15f, 0.11f), bodyMaterial);
 
-            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            ring.name = "SpeedRing";
+            GameObject ring = CreateMeshObject("SpeedRing", PrimitiveType.Quad);
             ring.transform.SetParent(root.transform, false);
             ring.transform.localPosition = new Vector3(0f, 0.05f, 0f);
             ring.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
 
-            StripPrimitiveCollider(ring);
             MeshRenderer ringRenderer = PrepareRenderer(ring);
 
             Color ringColor = color;
@@ -941,14 +1051,11 @@ namespace Nyangrak
             string objectName, Vector3 localPos, Quaternion localRot, Vector3 localScale,
             Material material)
         {
-            GameObject part = GameObject.CreatePrimitive(type);
-            part.name = objectName;
+            GameObject part = CreateMeshObject(objectName, type);
             part.transform.SetParent(parent, false);
             part.transform.localPosition = localPos;
             part.transform.localRotation = localRot;
             part.transform.localScale = localScale;
-
-            StripPrimitiveCollider(part);
 
             MeshRenderer renderer = PrepareRenderer(part);
             if (renderer != null) renderer.sharedMaterial = material;
@@ -1108,6 +1215,7 @@ namespace Nyangrak
             main.duration = 0.16f;
             main.loop = false;
             main.playOnAwake = false;
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.10f, 0.24f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(3.6f, 9.5f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.04f, 0.11f);
@@ -1232,6 +1340,7 @@ namespace Nyangrak
             flameMain.duration = 0.4f;
             flameMain.loop = false;
             flameMain.playOnAwake = false;
+            flameMain.useUnscaledTime = true;
             flameMain.startLifetime = new ParticleSystem.MinMaxCurve(0.25f, 0.5f);
             flameMain.startSpeed = new ParticleSystem.MinMaxCurve(1.4f, 3.4f);
             flameMain.startSize = new ParticleSystem.MinMaxCurve(0.16f, 0.40f);
@@ -1275,6 +1384,9 @@ namespace Nyangrak
             VfxSkillCastRunner runner = root.AddComponent<VfxSkillCastRunner>();
             runner.Initialize(ring, ringMaterial, streaks, streakMaterial, color,
                 ringRadius, 0.45f, heights, delays);
+
+            // 불티 잔향(마지막 버스트 0.12s + 최대 수명 0.5s)까지 루트를 유지한다.
+            runner.SetParticleFinish(0.62f);
         }
 
         /// <summary>Heavy ground slam: double rings, radial shock lines, fiery debris and a big flash.</summary>
@@ -1779,7 +1891,7 @@ namespace Nyangrak
                 LineRenderer lr = lineObj.AddComponent<LineRenderer>();
                 lr.useWorldSpace = false;
                 lr.positionCount = 2;
-                lr.material = material;
+                lr.sharedMaterial = material;
                 lr.startWidth = 0.055f;
                 lr.endWidth = 0.055f;
                 lr.numCapVertices = 2;
@@ -1822,13 +1934,11 @@ namespace Nyangrak
             Color color, Vector3 localPos, float size, float startMul, float endMul,
             float fromAngle, float toAngle, float duration)
         {
-            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.name = objectName;
+            GameObject quad = CreateMeshObject(objectName, PrimitiveType.Quad);
             if (parent != null) quad.transform.SetParent(parent, false);
             quad.transform.localPosition = localPos;
             quad.transform.localScale = Vector3.one * size;
 
-            StripPrimitiveCollider(quad);
             MeshRenderer renderer = PrepareRenderer(quad);
 
             Material material = CreateInstanceTexturedMaterial(texName, true, color);
@@ -1889,7 +1999,7 @@ namespace Nyangrak
                 vortexRadius * 1.55f, vortexRadius * 2.15f, life, 0.05f, 330f, 0f, false);
 
             SpawnTexturedQuad(root.transform, "VortexRune", "magic_03", true, color,
-                new Vector3(0f, 0f, -0.01f), Quaternion.Euler(90f, 0f, 0f),
+                new Vector3(0f, 0.01f, 0f), Quaternion.Euler(90f, 0f, 0f),
                 vortexRadius * 1.25f, vortexRadius * 1.85f, life, 0.05f, -230f, 0f, false);
 
             // Rising orbital flames that wrap the cat like a cyclone.
@@ -1903,6 +2013,7 @@ namespace Nyangrak
             flameMain.duration = life;
             flameMain.loop = false;
             flameMain.playOnAwake = false;
+            flameMain.useUnscaledTime = true;
             flameMain.startLifetime = new ParticleSystem.MinMaxCurve(0.30f, 0.62f);
             flameMain.startSpeed = new ParticleSystem.MinMaxCurve(1.8f, 4.4f);
             flameMain.startSize = new ParticleSystem.MinMaxCurve(0.24f, 0.62f);
@@ -1977,7 +2088,7 @@ namespace Nyangrak
                 circleRadius * 0.55f, circleRadius * 2f, life, 0.05f, 150f, 0f, false);
 
             SpawnTexturedQuad(root.transform, "SummonRing", "circle_05", true,
-                Color.Lerp(color, Color.white, 0.35f), new Vector3(0f, 0f, -0.01f),
+                Color.Lerp(color, Color.white, 0.35f), new Vector3(0f, 0.01f, 0f),
                 Quaternion.Euler(90f, 0f, 0f),
                 circleRadius * 0.45f, circleRadius * 1.7f, life * 0.8f, 0.05f, -200f, 0f, false);
 
@@ -1992,6 +2103,7 @@ namespace Nyangrak
             motesMain.duration = life;
             motesMain.loop = false;
             motesMain.playOnAwake = false;
+            motesMain.useUnscaledTime = true;
             motesMain.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.75f);
             motesMain.startSpeed = new ParticleSystem.MinMaxCurve(0.5f, 1.6f);
             motesMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
@@ -2072,13 +2184,10 @@ namespace Nyangrak
         {
             if (material == null) return;
 
-            if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
-            if (material.HasProperty("_Color")) material.SetColor("_Color", color);
-            if (material.HasProperty("_TintColor")) material.SetColor("_TintColor", color);
+            if (material.HasProperty(BaseColorId)) material.SetColor(BaseColorId, color);
+            else if (material.HasProperty(ColorId)) material.SetColor(ColorId, color);
+            else if (material.HasProperty(TintColorId)) material.SetColor(TintColorId, color);
         }
-
-        private static void ConfigureParticleRenderer(GameObject go, bool additive)
-            => ConfigureParticleRenderer(go, additive, null);
 
         private static void ConfigureParticleRenderer(GameObject go, bool additive, string texName)
         {
@@ -2099,26 +2208,13 @@ namespace Nyangrak
         private static Transform CreateAuraRing(Transform parent, string ringName, Vector3 localPos,
             Quaternion localRot, Color color, string texName, out Material material)
         {
-            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            ring.name = ringName;
+            GameObject ring = CreateMeshObject(ringName, PrimitiveType.Quad);
             ring.transform.SetParent(parent, false);
             ring.transform.localPosition = localPos;
             ring.transform.localRotation = localRot;
             ring.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
 
-            Collider quadCollider = ring.GetComponent<Collider>();
-            if (quadCollider != null)
-            {
-                quadCollider.enabled = false;
-                Object.Destroy(quadCollider);
-            }
-
-            MeshRenderer meshRenderer = ring.GetComponent<MeshRenderer>();
-            if (meshRenderer != null)
-            {
-                meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
-                meshRenderer.receiveShadows = false;
-            }
+            MeshRenderer meshRenderer = PrepareRenderer(ring);
 
             material = CreateTransparentMaterial(Color.white, true,
                 GetKenneyTexture(texName, GetRingTexture()));
@@ -2143,12 +2239,26 @@ namespace Nyangrak
 
             VfxFlashLight fader = go.AddComponent<VfxFlashLight>();
             fader.Initialize(flash, intensity, duration);
+
+            // Prune dead/completed lights before enforcing the concurrency cap.
+            for (int i = _activeFlashLights.Count - 1; i >= 0; i--)
+            {
+                VfxFlashLight tracked = _activeFlashLights[i];
+                if (tracked == null || tracked.IsFinished) _activeFlashLights.RemoveAt(i);
+            }
+
+            // Oldest VFX lights are recycled instead of piling up another realtime light.
+            while (_activeFlashLights.Count >= MaxActiveFlashLights)
+            {
+                VfxFlashLight oldest = _activeFlashLights[0];
+                _activeFlashLights.RemoveAt(0);
+                if (oldest != null) oldest.Recycle();
+            }
+
+            _activeFlashLights.Add(fader);
         }
 
         /// <summary>Short-lived hot-white particle core that makes impacts read instantly.</summary>
-        private static void AddHotFlashCore(Transform parent, Color color, int count)
-            => AddHotFlashCore(parent, color, count, null);
-
         private static void AddHotFlashCore(Transform parent, Color color, int count, string texName)
         {
             GameObject core = new GameObject("HotCore");
@@ -2199,10 +2309,6 @@ namespace Nyangrak
 
         /// <summary>Velocity-stretched additive sparks: fast streaks instead of round dots.</summary>
         private static void ConfigureSparkRenderer(GameObject go, bool additive,
-            float velocityScale, float lengthScale)
-            => ConfigureSparkRenderer(go, additive, velocityScale, lengthScale, null);
-
-        private static void ConfigureSparkRenderer(GameObject go, bool additive,
             float velocityScale, float lengthScale, string texName)
         {
             ParticleSystemRenderer psr = go.GetComponent<ParticleSystemRenderer>();
@@ -2224,14 +2330,11 @@ namespace Nyangrak
         private static Transform CreateRingQuad(Transform parent, string objectName, Vector3 localPos,
             Quaternion localRot, Material material, float initialScale)
         {
-            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.name = objectName;
+            GameObject quad = CreateMeshObject(objectName, PrimitiveType.Quad);
             quad.transform.SetParent(parent, false);
             quad.transform.localPosition = localPos;
             quad.transform.localRotation = localRot;
             quad.transform.localScale = new Vector3(initialScale, initialScale, 1f);
-
-            StripPrimitiveCollider(quad);
 
             MeshRenderer renderer = PrepareRenderer(quad);
             if (renderer != null) renderer.sharedMaterial = material;
@@ -2256,11 +2359,7 @@ namespace Nyangrak
             lr.endColor = new Color(startColor.r, startColor.g, startColor.b, 0f);
             lr.startWidth = 1f;
             lr.endWidth = 0.35f;
-            lr.widthCurve = new AnimationCurve(
-                new Keyframe(0f, 0.05f),
-                new Keyframe(0.18f, 1f),
-                new Keyframe(0.62f, 0.85f),
-                new Keyframe(1f, 0.04f));
+            lr.widthCurve = GetArcWidthCurve();
             lr.widthMultiplier = widthMultiplier;
             lr.numCapVertices = 3;
             lr.numCornerVertices = 2;
@@ -2280,15 +2379,6 @@ namespace Nyangrak
                 inset[i] = new Vector3(points[i].x * factor, points[i].y, points[i].z * factor);
             }
             return inset;
-        }
-
-        /// <summary>Disables and destroys the collider that CreatePrimitive attaches.</summary>
-        private static void StripPrimitiveCollider(GameObject go)
-        {
-            Collider collider = go.GetComponent<Collider>();
-            if (collider == null) return;
-            collider.enabled = false;
-            Object.Destroy(collider);
         }
 
         private static MeshRenderer PrepareRenderer(GameObject go)
@@ -2312,6 +2402,8 @@ namespace Nyangrak
 
         private static Gradient CreateAlphaFadeGradient()
         {
+            if (_alphaFadeGradient != null) return _alphaFadeGradient;
+
             Gradient gradient = new Gradient();
             gradient.SetKeys(
                 new[]
@@ -2325,6 +2417,7 @@ namespace Nyangrak
                     new GradientAlphaKey(0.85f, 0.35f),
                     new GradientAlphaKey(0f, 1f)
                 });
+            _alphaFadeGradient = gradient;
             return gradient;
         }
 
@@ -2352,6 +2445,19 @@ namespace Nyangrak
             return _growCurve;
         }
 
+        private static AnimationCurve GetArcWidthCurve()
+        {
+            if (_arcWidthCurve == null)
+            {
+                _arcWidthCurve = new AnimationCurve(
+                    new Keyframe(0f, 0.05f),
+                    new Keyframe(0.18f, 1f),
+                    new Keyframe(0.62f, 0.85f),
+                    new Keyframe(1f, 0.04f));
+            }
+            return _arcWidthCurve;
+        }
+
         private static Material GetParticleMaterial(bool additive)
         {
             if (additive)
@@ -2372,11 +2478,8 @@ namespace Nyangrak
 
         private static Material CreateTransparentMaterial(Color tint, bool additive, Texture2D texture)
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-            if (shader == null) shader = Shader.Find("Sprites/Default");
-            if (shader == null) shader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
-            if (shader == null) shader = Shader.Find("Legacy Shaders/Particles/Additive");
-            if (shader == null) shader = Shader.Find("Hidden/InternalErrorShader");
+            Shader shader = GetParticlesUnlitShader();
+            if (shader == null) return null;
 
             Material material = new Material(shader)
             {
@@ -2387,8 +2490,8 @@ namespace Nyangrak
 
             if (texture != null)
             {
-                if (material.HasProperty("_BaseMap")) material.SetTexture("_BaseMap", texture);
-                if (material.HasProperty("_MainTex")) material.SetTexture("_MainTex", texture);
+                if (material.HasProperty(BaseMapId)) material.SetTexture(BaseMapId, texture);
+                if (material.HasProperty(MainTexId)) material.SetTexture(MainTexId, texture);
             }
 
             if (material.HasProperty("_Surface")) material.SetFloat("_Surface", 1f);
@@ -2436,7 +2539,7 @@ namespace Nyangrak
             }
 
             texture.SetPixels(pixels);
-            texture.Apply(false, false);
+            texture.Apply(false, true);
             _softCircleTexture = texture;
             return texture;
         }
@@ -2472,7 +2575,7 @@ namespace Nyangrak
             }
 
             texture.SetPixels(pixels);
-            texture.Apply(false, false);
+            texture.Apply(false, true);
             _ringTexture = texture;
             return texture;
         }
@@ -2481,8 +2584,8 @@ namespace Nyangrak
         {
             if (_floatingFont != null) return _floatingFont;
 
-            _floatingFont = Font.CreateDynamicFontFromOSFont(
-                new[] { "Malgun Gothic", "맑은 고딕", "Arial" }, 28);
+            // 프로젝트 공용 한글 폰트 캐시를 먼저 사용해 UI 텍스트와 동일한 글리프를 쓴다.
+            _floatingFont = FontHelper.GetKoreanFont();
 
             if (_floatingFont == null)
                 _floatingFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -2532,13 +2635,13 @@ namespace Nyangrak
     /// <summary>Expands and fades a ground shockwave quad, then cleans itself up.</summary>
     public sealed class VfxShockwaveRing : MonoBehaviour
     {
-        private MeshRenderer _renderer;
         private Material _material;
         private Color _color = Color.white;
         private float _duration = 0.55f;
         private float _maxDiameter = 5f;
         private float _spinDegPerSecond;
         private float _age;
+        private bool _cleanedUp;
 
         public void Initialize(MeshRenderer ringRenderer, Material ringMaterial, Color color,
             float duration, float maxRadius)
@@ -2547,13 +2650,13 @@ namespace Nyangrak
         public void Initialize(MeshRenderer ringRenderer, Material ringMaterial, Color color,
             float duration, float maxRadius, float spinDegPerSecond)
         {
-            _renderer = ringRenderer;
             _material = ringMaterial;
             _color = color;
             _duration = Mathf.Max(0.05f, duration);
             _maxDiameter = Mathf.Max(0.2f, maxRadius * 2f);
             _spinDegPerSecond = spinDegPerSecond;
             _age = 0f;
+            _cleanedUp = false;
 
             transform.localScale = new Vector3(0.2f, 0.2f, 1f);
             VFXHelper.SetMaterialColor(_material, _color);
@@ -2576,16 +2679,24 @@ namespace Nyangrak
             faded.a *= 1f - progress;
             VFXHelper.SetMaterialColor(_material, faded);
 
-            if (progress >= 1f)
-            {
-                if (_material != null) Destroy(_material);
-                Destroy(gameObject);
-            }
+            if (progress >= 1f) Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+
+            if (_material != null) Destroy(_material);
+            Destroy(gameObject);
         }
 
         private void OnDestroy()
         {
-            if (_renderer != null) _renderer = null;
+            // 씬 전환이나 조기 파괴에서도 런타임 머티리얼이 남지 않도록 한다.
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+            if (_material != null) Destroy(_material);
         }
     }
 
@@ -2671,22 +2782,24 @@ namespace Nyangrak
     /// <summary>Fast impact burst ring: pops from 0.15 to maxRadius, billboards to the camera, then fades.</summary>
     public sealed class VfxImpactRingRunner : MonoBehaviour
     {
-        private MeshRenderer _renderer;
         private Material _material;
         private Color _color = Color.white;
         private float _duration = 0.22f;
         private float _maxRadius = 1.6f;
         private float _age;
+        private Camera _camera;
+        private bool _cleanedUp;
 
         public void Initialize(MeshRenderer ringRenderer, Material ringMaterial, Color color,
             float duration, float maxRadius)
         {
-            _renderer = ringRenderer;
             _material = ringMaterial;
             _color = color;
             _duration = Mathf.Max(0.05f, duration);
             _maxRadius = Mathf.Max(0.15f, maxRadius);
             _age = 0f;
+            _cleanedUp = false;
+            _camera = Camera.main;
 
             transform.localScale = new Vector3(0.15f, 0.15f, 1f);
             VFXHelper.SetMaterialColor(_material, _color);
@@ -2696,7 +2809,7 @@ namespace Nyangrak
 
         private void FaceCamera()
         {
-            Camera cam = Camera.main;
+            Camera cam = _camera != null ? _camera : (_camera = Camera.main);
             if (cam != null) transform.rotation = cam.transform.rotation;
         }
 
@@ -2716,16 +2829,24 @@ namespace Nyangrak
             faded.a *= 1f - progress * progress;
             VFXHelper.SetMaterialColor(_material, faded);
 
-            if (progress >= 1f)
-            {
-                if (_material != null) Destroy(_material);
-                Destroy(gameObject);
-            }
+            if (progress >= 1f) Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+
+            if (_material != null) Destroy(_material);
+            Destroy(gameObject);
         }
 
         private void OnDestroy()
         {
-            if (_renderer != null) _renderer = null;
+            // 씬 전환이나 조기 파괴에서도 런타임 머티리얼이 남지 않도록 한다.
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+            if (_material != null) Destroy(_material);
         }
     }
 
@@ -2808,6 +2929,8 @@ namespace Nyangrak
         private float _startIntensity;
         private float _duration = 0.3f;
         private float _age;
+        private Camera _camera;
+        private bool _cleanedUp;
 
         public void Initialize(LineRenderer[] lines, Material material, Color color,
             Light pulse, float duration)
@@ -2819,6 +2942,8 @@ namespace Nyangrak
             _startIntensity = pulse != null ? pulse.intensity : 0f;
             _duration = Mathf.Max(0.05f, duration);
             _age = 0f;
+            _cleanedUp = false;
+            _camera = Camera.main;
         }
 
         private void LateUpdate()
@@ -2831,7 +2956,7 @@ namespace Nyangrak
             float pump = Mathf.Lerp(1f, 1.35f, flicker);
             transform.localScale = Vector3.one * pump;
 
-            Camera cam = Camera.main;
+            Camera cam = _camera != null ? _camera : (_camera = Camera.main);
             if (cam != null) transform.rotation = cam.transform.rotation;
 
             float fade = 1f - progress;
@@ -2854,11 +2979,24 @@ namespace Nyangrak
                 _light.intensity = _startIntensity * fade * (0.4f + 0.6f * flicker);
             }
 
-            if (progress >= 1f)
-            {
-                if (_material != null) Destroy(_material);
-                Destroy(gameObject);
-            }
+            if (progress >= 1f) Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+
+            if (_material != null) Destroy(_material);
+            Destroy(gameObject);
+        }
+
+        private void OnDestroy()
+        {
+            // 씬 전환이나 조기 파괴에서도 런타임 머티리얼이 남지 않도록 한다.
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+            if (_material != null) Destroy(_material);
         }
     }
 
@@ -2869,6 +3007,7 @@ namespace Nyangrak
         private float _startIntensity;
         private float _duration = 0.16f;
         private float _age;
+        private bool _finished;
 
         public void Initialize(Light targetLight, float startIntensity, float duration)
         {
@@ -2876,13 +3015,30 @@ namespace Nyangrak
             _startIntensity = startIntensity;
             _duration = Mathf.Max(0.02f, duration);
             _age = 0f;
+            _finished = false;
         }
+
+        /// <summary>포인트 라이트 상한을 넘을 때 가장 오래된 라이트를 즉시 끈다.</summary>
+        internal void Recycle()
+        {
+            _finished = true;
+            if (_light != null)
+            {
+                _light.intensity = 0f;
+                _light.enabled = false;
+            }
+
+            enabled = false;
+        }
+
+        /// <summary>이미 수명이 끝나 상한 집계에서 제외해도 되는 상태인지.</summary>
+        internal bool IsFinished => _finished || _light == null;
 
         private void Update()
         {
             if (_light == null)
             {
-                Destroy(this);
+                enabled = false;
                 return;
             }
 
@@ -2890,7 +3046,12 @@ namespace Nyangrak
             float progress = Mathf.Clamp01(_age / _duration);
             _light.intensity = _startIntensity * (1f - progress);
 
-            if (progress >= 1f) _light.enabled = false;
+            if (progress >= 1f && !_finished)
+            {
+                _finished = true;
+                _light.enabled = false;
+                enabled = false;
+            }
         }
     }
 
@@ -2927,8 +3088,12 @@ namespace Nyangrak
             _outerWidths = outerWidths;
             _coreWidths = coreWidths;
             _elapsed = 0f;
-            _visiblePoints = -1;
             _cleanedUp = false;
+
+            // 첫 프레임에 풀 아크가 통째로 번쩍이지 않도록 꼬리를 즉시 접어 둔다.
+            _visiblePoints = 2;
+            CollapseTail(_outer, _outerPoints, _visiblePoints);
+            CollapseTail(_core, _corePoints, _visiblePoints);
         }
 
         private void Update()
@@ -3030,7 +3195,14 @@ namespace Nyangrak
         private float _range = 4.5f;
         private float _duration = 0.34f;
         private float _age;
+        private float _particleFinish;
         private bool _cleanedUp;
+
+        /// <summary>자식 파티클이 다 사라질 때까지 루트 파괴를 미룬다 (스폰 기준 절대 시간).</summary>
+        internal void SetParticleFinish(float seconds)
+        {
+            _particleFinish = Mathf.Max(0f, seconds);
+        }
 
         public void Initialize(Transform[] rings, Material[][] layeredMaterials, Color color,
             float range, float duration, float[] delays, Transform trail = null)
@@ -3044,6 +3216,17 @@ namespace Nyangrak
             _duration = Mathf.Max(0.05f, duration);
             _age = 0f;
             _cleanedUp = false;
+
+            // 지연 링은 첫 프레임부터 감춰 두어 원점에 겹쳐 보이지 않게 한다.
+            if (_rings != null)
+            {
+                for (int i = 0; i < _rings.Length; i++)
+                {
+                    if (_rings[i] == null) continue;
+                    bool delayed = _delays != null && i < _delays.Length && _delays[i] > 0f;
+                    if (delayed) _rings[i].localScale = Vector3.zero;
+                }
+            }
         }
 
         private void Update()
@@ -3105,7 +3288,7 @@ namespace Nyangrak
                 }
             }
 
-            if (!_cleanedUp && _age >= lastDelay + _duration)
+            if (!_cleanedUp && _age >= Mathf.Max(lastDelay + _duration, _particleFinish))
             {
                 Cleanup();
             }
@@ -3165,7 +3348,14 @@ namespace Nyangrak
         private float _tiltSpin;
         private float _orbitAngle;
         private float _age;
+        private float _particleFinish;
         private bool _cleanedUp;
+
+        /// <summary>자식 파티클이 다 사라질 때까지 루트 파괴를 미룬다 (스폰 기준 절대 시간).</summary>
+        internal void SetParticleFinish(float seconds)
+        {
+            _particleFinish = Mathf.Max(0f, seconds);
+        }
 
         public void Initialize(Transform ringLow, Transform ringTilt, Material lowMaterial,
             Material tiltMaterial, Color color, float duration)
@@ -3243,7 +3433,9 @@ namespace Nyangrak
                 VFXHelper.SetMaterialColor(_tiltMaterial, tilt);
             }
 
-            if (progress >= 1f) Cleanup();
+            // 링 연출은 원래 수명대로 끝나고, 루트는 파티클 잔향이 사라질 때까지 유지한다.
+            float finish = Mathf.Max(_duration, _particleFinish);
+            if (_age >= finish) Cleanup();
         }
 
         private void Cleanup()
@@ -3337,7 +3529,14 @@ namespace Nyangrak
         private float[] _heights;
         private float[] _delays;
         private float _age;
+        private float _particleFinish;
         private bool _cleanedUp;
+
+        /// <summary>자식 파티클이 다 사라질 때까지 루트 파괴를 미룬다 (스폰 기준 절대 시간).</summary>
+        internal void SetParticleFinish(float seconds)
+        {
+            _particleFinish = Mathf.Max(0f, seconds);
+        }
 
         public void Initialize(Transform ring, Material ringMaterial, LineRenderer[] streaks,
             Material streakMaterial, Color color, float radius, float duration,
@@ -3354,6 +3553,21 @@ namespace Nyangrak
             _delays = delays;
             _age = 0f;
             _cleanedUp = false;
+
+            // 지연 스트릭은 첫 프레임에 길게 보이지 않도록 납작하게 접어 둔다.
+            if (_streaks != null)
+            {
+                for (int i = 0; i < _streaks.Length; i++)
+                {
+                    LineRenderer lr = _streaks[i];
+                    if (lr == null) continue;
+                    lr.transform.localScale = new Vector3(1f, 0.001f, 1f);
+                    Color start = color;
+                    start.a = 0f;
+                    lr.startColor = start;
+                    lr.endColor = new Color(color.r, color.g, color.b, 0f);
+                }
+            }
         }
 
         private void Update()
@@ -3396,7 +3610,9 @@ namespace Nyangrak
                 }
             }
 
-            if (progress >= 1f) Cleanup();
+            // 링/스트릭은 원래 수명대로 끝나고, 루트는 파티클 잔향까지 유지한다.
+            float finish = Mathf.Max(_duration, _particleFinish);
+            if (_age >= finish) Cleanup();
         }
 
         private void Cleanup()
@@ -3683,7 +3899,6 @@ namespace Nyangrak
     /// </summary>
     public sealed class VfxTexturedQuadRunner : MonoBehaviour
     {
-        private MeshRenderer _renderer;
         private Material _material;
         private Color _color = Color.white;
         private float _duration = 0.3f;
@@ -3695,13 +3910,13 @@ namespace Nyangrak
         private bool _billboard;
         private Quaternion _baseRotation = Quaternion.identity;
         private float _age;
+        private Camera _camera;
         private bool _cleanedUp;
 
         public void Initialize(MeshRenderer quadRenderer, Material material, Color color,
             float duration, float startScale, float endScale, float fadeIn,
             float spinDegPerSecond, float startAngle, bool billboard)
         {
-            _renderer = quadRenderer;
             _material = material;
             _color = color;
             _duration = Mathf.Max(0.03f, duration);
@@ -3714,6 +3929,7 @@ namespace Nyangrak
             _baseRotation = transform.localRotation;
             _age = 0f;
             _cleanedUp = false;
+            _camera = Camera.main;
 
             transform.localScale = new Vector3(_startScale, _startScale, 1f);
             Apply(0f);
@@ -3730,22 +3946,24 @@ namespace Nyangrak
             if (progress >= 1f) Cleanup();
         }
 
+        private void LateUpdate()
+        {
+            // 카메라 회전은 LateUpdate에서 적용해 카메라 이동 후의 떨림(lag)을 없앤다.
+            if (!_billboard || _cleanedUp) return;
+
+            Camera camera = _camera != null ? _camera : (_camera = Camera.main);
+            if (camera == null) return;
+
+            transform.rotation = camera.transform.rotation * Quaternion.Euler(0f, 0f, _angle);
+        }
+
         private void Apply(float progress)
         {
             float eased = 1f - Mathf.Pow(1f - progress, 3f);
             float size = Mathf.Lerp(_startScale, _endScale, eased);
             transform.localScale = new Vector3(size, size, 1f);
 
-            if (_billboard)
-            {
-                Camera camera = Camera.main;
-                if (camera != null)
-                {
-                    transform.rotation = camera.transform.rotation
-                        * Quaternion.Euler(0f, 0f, _angle);
-                }
-            }
-            else
+            if (!_billboard)
             {
                 transform.localRotation = _baseRotation * Quaternion.Euler(0f, 0f, _angle);
             }

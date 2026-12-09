@@ -11,6 +11,9 @@ namespace Nyangrak
 
         private void Update()
         {
+            // 축이 0이거나 멈춤/일시정지 상태면 회전 없이 빠져나간다.
+            if (axis.sqrMagnitude < 1e-6f || speed == 0f || Time.deltaTime <= 0f) return;
+
             transform.Rotate(axis, speed * Time.deltaTime, Space.Self);
         }
     }

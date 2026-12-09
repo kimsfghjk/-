@@ -1,4 +1,3 @@
-using System;
 using System.Collections;
 using UnityEngine;
 using UnityEngine.AI;
@@ -46,12 +45,21 @@ namespace Nyangrak
         [Header("경고 표시 색상")]
         public Color dangerColor = new Color(1f, 0.15f, 0.1f, 0.55f);
 
+        private const float ChargeWarningWidth = 2.6f;
+        private const float ChargeHitRadius = 1.35f;
+        private const float ChargeFloorHeight = 0.14f;
+        private const float StaggerImmunityDuration = 2.2f;
+        private const float MissingPlayerSearchInterval = 0.5f;
+
+        private readonly RaycastHit[] _wallCastHits = new RaycastHit[16];
+
         private NavMeshAgent _agent;
         private Collider[] _colliders;
         private Transform _player;
         private IDamageable _playerDamageable;
         private PlayerController _playerController;
         private WorldHealthBarBridge _healthBar;
+        private bool _healthBarResolved;
 
         private LineRenderer _chargeLine;
         private Material _dangerMaterial;
@@ -60,9 +68,14 @@ namespace Nyangrak
         private Coroutine _combatRoutine;
         private float _stunTimer;
         private float _staggerTimer;
+        private float _staggerImmunityTimer;
+        private float _nextPlayerSearchTime;
+        private float _fallbackMoveAmount;
+        private float _scriptedMoveSpeed;
         private Vector3 _knockbackVelocity;
         private bool _dead;
         private bool _aborted;
+        private bool _isAttackPatternActive;
         private int _patternIndex;
 
         public bool IsPhase2 { get; private set; }
@@ -95,13 +108,22 @@ namespace Nyangrak
 
         private void Start()
         {
-            _healthBar = WorldHealthBarBridge.Resolve(worldHealthBar, this);
             RefreshHealthBar();
         }
 
         private void OnDisable()
         {
-            HideWarningVisuals();
+            DeactivateBoss();
+            _isAttackPatternActive = false;
+        }
+
+        private void OnDestroy()
+        {
+            if (_dangerMaterial != null)
+            {
+                Destroy(_dangerMaterial);
+                _dangerMaterial = null;
+            }
         }
 
         #region 활성화 / 상태
@@ -124,6 +146,7 @@ namespace Nyangrak
         public void DeactivateBoss()
         {
             IsActive = false;
+            _isAttackPatternActive = false;
             if (_combatRoutine != null)
             {
                 StopCoroutine(_combatRoutine);
@@ -139,8 +162,12 @@ namespace Nyangrak
         {
             float dt = Time.deltaTime;
 
-            ApplyKnockback(dt);
-            UpdateTimers(dt);
+            if (IsGameplayActive())
+            {
+                ApplyKnockback(dt);
+                UpdateTimers(dt);
+            }
+
             PulseWarningVisuals();
 
             if (!IsActive || _dead) return;
@@ -176,8 +203,9 @@ namespace Nyangrak
                 }
 
                 EnsurePlayer();
-                if (_player == null)
+                if (_player == null || !IsPlayerAlive())
                 {
+                    StopMoving();
                     yield return null;
                     continue;
                 }
@@ -185,15 +213,20 @@ namespace Nyangrak
                 int pattern = IsPhase2 ? _patternIndex % 3 : _patternIndex % 2;
                 _patternIndex++;
                 _aborted = false;
+                _isAttackPatternActive = true;
 
                 if (pattern == 0) yield return PunchPattern();
                 else if (pattern == 1) yield return ChargePattern();
                 else yield return SlamPattern();
 
+                _isAttackPatternActive = false;
+
                 if (!IsActive || _dead) yield break;
 
                 yield return RestPattern();
             }
+
+            _isAttackPatternActive = false;
         }
 
         /// <summary>패턴 1: 묵직한 펀치 — 접근 후 전조(0.7초/speedMult) → 강타.</summary>
@@ -224,9 +257,12 @@ namespace Nyangrak
             StopMoving();
             UpdateLocomotionAnim();
 
+            // 전조 반경과 실제 판정 반경을 동일하게 맞춰 "맞을 것 같은데 안 맞는" 불일치를 없앤다.
+            float hitRadius = punchRange * 1.25f;
+
             // 2) 전조 동작
             animator?.SetLoopAction(CatAnimationAction.BossWindup);
-            ShowWarningRing(transform.position, punchRange);
+            ShowWarningRing(transform.position, hitRadius);
             VFXHelper.SpawnTelegraphFlash(transform.position + Vector3.up * 2.9f, new Color(1f, 0.2f, 0.1f));
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.8f, "묵직한 펀치!", new Color(1f, 0.3f, 0.2f));
             SoundManager.Instance?.PlayBossRoar();
@@ -258,29 +294,28 @@ namespace Nyangrak
                     -15f,
                     3);
 
-                if (FlatDistanceToPlayer() <= punchRange * 1.45f)
+                if (IsPlayerAlive() && FlatDistanceToPlayer() <= hitRadius)
                 {
                     float damage = IsPhase2 ? punchDamagePhase2 : punchDamage;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                     Vector3 knockback = FlatDirectionToPlayer() * 9f;
-                    bool dodged = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
+                    bool parried = _playerController != null && _playerController.IsParryActive;
+                    bool dodged = !parried && _playerController != null && _playerController.IsInvulnerable;
 
                     // 데미지 텍스트/피격 연출은 PlayerController.TakeDamage가 담당한다(중복 방지).
+                    // 회피/반격 중에도 호출해야 PlayerController가 OnPerfectDodge/OnParrySuccess를 발동한다.
                     _playerDamageable?.TakeDamage(damage, hitPoint, knockback, 0.15f, true);
 
-                    if (!dodged)
+                    if (!parried && !dodged)
                     {
-                        VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 16);
                         VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.35f, 0.2f), 3.2f);
-                        SoundManager.Instance?.PlayHit();
+                        GameManager.Instance?.cameraController?.Shake(0.35f, 0.28f);
                     }
                 }
                 else
                 {
                     VFXHelper.SpawnDustPuff(transform.position + transform.forward * 1.4f);
                 }
-
-                GameManager.Instance?.cameraController?.Shake(0.35f, 0.28f);
             }
 
             yield return new WaitForSeconds(0.35f);
@@ -346,17 +381,7 @@ namespace Nyangrak
                 }
 
                 // 전방에 벽/장애물이 있으면 스스로 들이받아 기절한다.
-                if (Physics.SphereCast(
-                        transform.position + Vector3.up * 1.0f,
-                        0.75f,
-                        dir,
-                        out RaycastHit wallHit,
-                        step + 0.65f,
-                        ~0,
-                        QueryTriggerInteraction.Ignore)
-                    && wallHit.transform != null
-                    && !wallHit.transform.IsChildOf(transform)
-                    && wallHit.collider.GetComponentInParent<IDamageable>() == null)
+                if (TryDetectWallSlam(dir, step + 0.65f, out RaycastHit wallHit))
                 {
                     wallSlam = true;
 
@@ -373,14 +398,29 @@ namespace Nyangrak
                     break;
                 }
 
+                _scriptedMoveSpeed = dashSpeed;
                 MoveStep(dir * step);
                 traveled += step;
 
                 Vector3 toPlayer = _player.position - transform.position;
                 toPlayer.y = 0f;
-                if (!hitPlayer && toPlayer.magnitude <= 1.9f)
+                if (!hitPlayer && toPlayer.magnitude <= ChargeHitRadius)
                 {
-                    bool dodged = _playerController != null && _playerController.IsInvulnerable;
+                    hitPlayer = true;
+
+                    bool parried = _playerController != null && _playerController.IsParryActive;
+                    bool dodged = !parried && _playerController != null && _playerController.IsInvulnerable;
+
+                    Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
+
+                    // 회피/반격 중에도 호출해 PlayerController가 Perfect Dodge / Parry를 처리하게 한다.
+                    _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
+
+                    if (parried)
+                    {
+                        break;
+                    }
+
                     if (dodged)
                     {
                         // 무적 회피 중에는 피해 없이 그대로 스쳐 지나간다(저스트 회피 보상).
@@ -389,19 +429,8 @@ namespace Nyangrak
                         continue;
                     }
 
-                    hitPlayer = true;
-                    Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
-                    bool parried = _playerController != null && _playerController.IsParryActive;
-                    _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
-
-                    // 반격 자세로 받아냈다면 붉은 피격 연출은 생략한다(반격 연출이 우선).
-                    if (!parried)
-                    {
-                        VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.25f, 0.15f), 20);
-                        VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
-                        SoundManager.Instance?.PlayHit();
-                        GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
-                    }
+                    VFXHelper.SpawnShockwaveRing(_player.position + Vector3.up * 0.1f, new Color(1f, 0.25f, 0.12f), 3.0f);
+                    GameManager.Instance?.cameraController?.Shake(0.5f, 0.42f);
                     break;
                 }
 
@@ -412,13 +441,18 @@ namespace Nyangrak
             HideChargeLine();
             ClearTelegraphAction();
             StopMoving();
-            if (!wallSlam)
+
+            bool stillValid = IsActive && IsAlive && !IsInterrupted();
+            if (wallSlam)
+            {
+                yield return new WaitForSeconds(0.1f);
+            }
+            else if (stillValid)
             {
                 animator?.PlayAction(CatAnimationAction.Hit, 0.35f);
                 VFXHelper.SpawnDustPuff(transform.position);
+                yield return new WaitForSeconds(0.45f);
             }
-
-            yield return new WaitForSeconds(wallSlam ? 0.1f : 0.45f);
         }
 
         /// <summary>패턴 3 (Phase 2 전용): 광역 점프 내려찍기 — 0.75초 바닥 경고 후 반경 4.2m 충격파.</summary>
@@ -450,33 +484,26 @@ namespace Nyangrak
                 yield break;
             }
 
-            // 2) 점프 강타.
+            // 2) 점프 강타. 경고 링/크레이터/충격파/피해 판정 모두 같은 중심(slamCenter)을 쓴다.
             EnsurePlayer();
             FaceDirection(FlatDirectionToPlayer(), 1f);
             animator?.PlayAction(CatAnimationAction.Punch3, 0.6f);
             SoundManager.Instance?.PlayBellySlam();
 
             VFXHelper.SpawnShockwaveRing(slamCenter + Vector3.up * 0.1f, new Color(1f, 0.6f, 0.15f), slamRadius);
-            VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.35f, 0.12f), 4.4f);
+            VFXHelper.SpawnImpactCraterFlash(slamCenter, new Color(1f, 0.35f, 0.12f), 4.4f);
             VFXHelper.SpawnDustPuff(slamCenter);
             SoundManager.Instance?.PlayHeavyImpact();
             GameManager.Instance?.cameraController?.Shake(0.6f, 0.5f);
             GameManager.Instance?.cameraController?.PulseFov(-7f, 0.25f);
 
-            // 3) 반경 내 광역 피해.
-            if (_player != null && FlatDistanceToPlayer() <= slamRadius)
+            // 3) 반경 내 광역 피해. 회피/반격 연출은 PlayerController.TakeDamage가 담당한다.
+            if (_player != null && IsPlayerAlive() && FlatDistance(slamCenter, _player.position) <= slamRadius)
             {
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                 Vector3 knockback = FlatDirectionToPlayer() * 13f;
-                bool dodged = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
 
                 _playerDamageable?.TakeDamage(slamDamage, hitPoint, knockback, 0.25f, true);
-
-                if (!dodged)
-                {
-                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.2f), 18);
-                    SoundManager.Instance?.PlayHit();
-                }
             }
 
             yield return new WaitForSeconds(0.5f);
@@ -485,6 +512,8 @@ namespace Nyangrak
         /// <summary>패턴 사이 숨고르기 + 느린 추적 (1초).</summary>
         private IEnumerator RestPattern()
         {
+            _isAttackPatternActive = false;
+
             float t = 0f;
             while (t < restDuration)
             {
@@ -525,6 +554,16 @@ namespace Nyangrak
         {
             if (_dead || amount <= 0f) return;
 
+            // 활성화 전(인트로 연출 전) 원거리 저격으로 보스를 미리 깎지 못하게 한다.
+            if (!IsActive)
+            {
+                if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Playing)
+                {
+                    GameManager.Instance.TriggerBossIntro(this);
+                }
+                return;
+            }
+
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
 
             animator?.FlashHit();
@@ -532,6 +571,7 @@ namespace Nyangrak
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 12);
 
             // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            int shownDamage = Mathf.Max(1, Mathf.RoundToInt(amount));
             Color damageColor;
             float damageScale;
             string damageLabel;
@@ -539,19 +579,19 @@ namespace Nyangrak
             {
                 damageColor = new Color(1f, 0.82f, 0.18f);
                 damageScale = 1.42f;
-                damageLabel = $"-{(int)amount}!";
+                damageLabel = $"-{shownDamage}!";
             }
             else if (amount >= 24f)
             {
                 damageColor = new Color(1f, 0.92f, 0.45f);
                 damageScale = 1.20f;
-                damageLabel = $"-{(int)amount}";
+                damageLabel = $"-{shownDamage}";
             }
             else
             {
                 damageColor = Color.white;
                 damageScale = 1.0f;
-                damageLabel = $"-{(int)amount}";
+                damageLabel = $"-{shownDamage}";
             }
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
 
@@ -562,25 +602,31 @@ namespace Nyangrak
                     new Color(1f, 0.65f, 0.25f), amount >= 25f ? 14 : 8);
             }
 
-            Vector3 knockback = knockbackForce;
-            if (knockback.sqrMagnitude < 0.01f)
+            // 패턴 시전 중에는 슈퍼아머로 밀리지 않는다(전조/판정 어긋남 방지).
+            if (!_isAttackPatternActive)
             {
-                Vector3 away = transform.position - hitPoint;
-                away.y = 0f;
-                if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * 2.5f;
+                Vector3 knockback = knockbackForce;
+                if (knockback.sqrMagnitude < 0.01f)
+                {
+                    Vector3 away = transform.position - hitPoint;
+                    away.y = 0f;
+                    if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * 2.5f;
+                }
+                _knockbackVelocity = Vector3.ClampMagnitude(
+                    _knockbackVelocity + knockback * knockbackScale,
+                    maxKnockbackSpeed);
             }
-            _knockbackVelocity = Vector3.ClampMagnitude(
-                _knockbackVelocity + knockback * knockbackScale,
-                maxKnockbackSpeed);
 
             if (stunDuration > 0f)
             {
+                // 강한 공격의 기절은 슈퍼아머와 무관하게 항상 통한다(보스전 리듬).
                 _stunTimer = Mathf.Max(_stunTimer, stunDuration);
                 animator?.SetLoopAction(CatAnimationAction.Stunned);
             }
-            else if (isStagger)
+            else if (isStagger && !_isAttackPatternActive && _staggerImmunityTimer <= 0f)
             {
                 _staggerTimer = Mathf.Max(_staggerTimer, staggerDuration);
+                _staggerImmunityTimer = StaggerImmunityDuration;
                 animator?.PlayAction(CatAnimationAction.Hit, staggerDuration);
             }
 
@@ -625,6 +671,7 @@ namespace Nyangrak
             _dead = true;
             CurrentHP = 0f;
             IsActive = false;
+            _isAttackPatternActive = false;
 
             if (_combatRoutine != null)
             {
@@ -657,6 +704,7 @@ namespace Nyangrak
             if (animator != null)
             {
                 animator.SetMoveSpeed(0f);
+                animator.SetFuryMode(false);
                 animator.ClearLoopAction();
                 animator.SetLoopAction(CatAnimationAction.Surrender);
             }
@@ -681,6 +729,7 @@ namespace Nyangrak
             }
 
             if (_staggerTimer > 0f) _staggerTimer -= dt;
+            if (_staggerImmunityTimer > 0f) _staggerImmunityTimer -= dt;
         }
 
         #endregion
@@ -705,12 +754,15 @@ namespace Nyangrak
                 {
                     float step = speed * Time.deltaTime;
                     transform.position += dir.normalized * Mathf.Min(step, dir.magnitude);
+                    _fallbackMoveAmount = Mathf.Max(_fallbackMoveAmount, speed);
                 }
             }
         }
 
         private void StopMoving()
         {
+            _fallbackMoveAmount = 0f;
+            _scriptedMoveSpeed = 0f;
             if (AgentReady)
             {
                 _agent.isStopped = true;
@@ -724,12 +776,16 @@ namespace Nyangrak
 
             if (AgentReady)
             {
-                _agent.isStopped = false;
                 _agent.Move(delta);
             }
             else
             {
                 transform.position += delta;
+                float dt = Time.deltaTime;
+                if (dt > 0f)
+                {
+                    _fallbackMoveAmount = Mathf.Max(_fallbackMoveAmount, delta.magnitude / dt);
+                }
             }
         }
 
@@ -756,10 +812,14 @@ namespace Nyangrak
         {
             if (animator == null) return;
 
-            float norm = AgentReady
-                ? Mathf.Clamp01(_agent.velocity.magnitude / Mathf.Max(0.01f, moveSpeed * SpeedMult))
-                : 0f;
-            animator.SetMoveSpeed(norm);
+            float speed = AgentReady ? _agent.velocity.magnitude : 0f;
+            speed = Mathf.Max(speed, _fallbackMoveAmount);
+            speed = Mathf.Max(speed, _scriptedMoveSpeed);
+
+            _fallbackMoveAmount = 0f;
+            _scriptedMoveSpeed = 0f;
+
+            animator.SetMoveSpeed(Mathf.Clamp01(speed / Mathf.Max(0.01f, moveSpeed * SpeedMult)));
         }
 
         #endregion
@@ -770,11 +830,12 @@ namespace Nyangrak
         {
             _dangerMaterial = CreateDangerMaterial();
 
-            // 돌진 경고선
+            // 돌진 경고선 — 바닥에 눕혀 아스팔트를 파고들지 않게 한다.
             GameObject lineGo = new GameObject("BossChargeWarningLine");
             lineGo.transform.SetParent(transform, false);
+            lineGo.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             _chargeLine = lineGo.AddComponent<LineRenderer>();
-            ConfigureLine(_chargeLine, _dangerMaterial, chargeWidth, true);
+            ConfigureLine(_chargeLine, _dangerMaterial, ChargeWarningWidth, true);
             _chargeLine.positionCount = 2;
             _chargeLine.useWorldSpace = true;
             lineGo.SetActive(false);
@@ -792,12 +853,13 @@ namespace Nyangrak
 
         private static void ConfigureLine(LineRenderer line, Material mat, float width, bool stretch)
         {
-            line.material = mat;
+            line.sharedMaterial = mat;
             line.widthMultiplier = width;
-            line.numCapVertices = 2;
+            line.numCapVertices = stretch ? 0 : 2;
             line.numCornerVertices = 2;
             line.textureMode = stretch ? LineTextureMode.Stretch : LineTextureMode.Tile;
-            line.alignment = LineAlignment.View;
+            // 돌진 경고선은 오브젝트 로컬 Z축(바닥) 정렬, 링은 카메라 정렬.
+            line.alignment = stretch ? LineAlignment.TransformZ : LineAlignment.View;
             line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             line.receiveShadows = false;
             line.startColor = Color.white;
@@ -836,13 +898,16 @@ namespace Nyangrak
 
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.0001f) dir = transform.forward;
+            dir = dir.normalized;
 
-            Vector3 start = transform.position + Vector3.up * 0.16f + dir.normalized * 0.6f;
-            Vector3 end = transform.position + Vector3.up * 0.16f + dir.normalized * chargeDistance;
+            float y = transform.position.y + ChargeFloorHeight;
+            Vector3 start = new Vector3(transform.position.x, y, transform.position.z) + dir * 0.6f;
+            Vector3 end = new Vector3(transform.position.x, y, transform.position.z) + dir * chargeDistance;
 
             _chargeLine.SetPosition(0, start);
             _chargeLine.SetPosition(1, end);
-            _chargeLine.widthMultiplier = chargeWidth;
+            // 경고선 폭이 판정 반경(2*radius)과 시각적으로 일치하도록 최소 2.6을 보장한다.
+            _chargeLine.widthMultiplier = Mathf.Max(ChargeWarningWidth, chargeWidth);
             _chargeLine.gameObject.SetActive(true);
         }
 
@@ -886,7 +951,8 @@ namespace Nyangrak
 
             if (_chargeLine != null && _chargeLine.gameObject.activeSelf)
             {
-                _chargeLine.widthMultiplier = chargeWidth + Mathf.Sin(Time.time * 12f) * 0.12f;
+                float baseWidth = Mathf.Max(ChargeWarningWidth, chargeWidth);
+                _chargeLine.widthMultiplier = baseWidth + Mathf.Sin(Time.time * 12f) * 0.18f;
             }
         }
 
@@ -936,6 +1002,8 @@ namespace Nyangrak
         private void EnsurePlayer()
         {
             if (_player != null) return;
+            if (Time.time < _nextPlayerSearchTime) return;
+            _nextPlayerSearchTime = Time.time + MissingPlayerSearchInterval;
 
             GameManager gm = GameManager.Instance;
             if (gm != null && gm.player != null) _player = gm.player.transform;
@@ -948,17 +1016,38 @@ namespace Nyangrak
 
             if (_player != null)
             {
-                if (_playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+                // 인터페이스 참조는 파괴된 Unity 오브젝트를 fake-null로 잡지 못하므로 직접 검사한다.
+                if (_playerDamageable == null || _playerDamageable is UnityEngine.Object damagedObj && damagedObj == null)
+                {
+                    _playerDamageable = _player.GetComponent<IDamageable>();
+                }
                 if (_playerController == null) _playerController = _player.GetComponent<PlayerController>();
             }
+        }
+
+        private bool IsPlayerAlive()
+        {
+            if (_player == null) return false;
+            if (_playerController != null) return _playerController.IsAlive;
+            if (_playerDamageable != null &&
+                !(_playerDamageable is UnityEngine.Object obj && obj == null))
+            {
+                return _playerDamageable.IsAlive;
+            }
+            return true;
         }
 
         private float FlatDistanceToPlayer()
         {
             if (_player == null) return float.MaxValue;
-            Vector3 d = _player.position - transform.position;
-            d.y = 0f;
-            return d.magnitude;
+            return FlatDistance(transform.position, _player.position);
+        }
+
+        private static float FlatDistance(Vector3 a, Vector3 b)
+        {
+            a.y = 0f;
+            b.y = 0f;
+            return Vector3.Distance(a, b);
         }
 
         private Vector3 FlatDirectionToPlayer()
@@ -969,6 +1058,56 @@ namespace Nyangrak
             return d.sqrMagnitude > 0.0001f ? d.normalized : transform.forward;
         }
 
+        /// <summary>
+        /// 돌진 경로의 벽/장애물을 할당 없이 검사한다. 보스/피해 대상/아군/상점/픽업은 무시한다.
+        /// </summary>
+        private bool TryDetectWallSlam(Vector3 dir, float distance, out RaycastHit wallHit)
+        {
+            wallHit = default;
+
+            Vector3 origin = transform.position + Vector3.up * 1.0f;
+            int count = Physics.SphereCastNonAlloc(
+                origin,
+                0.75f,
+                dir,
+                _wallCastHits,
+                distance,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+
+            float bestDistance = float.MaxValue;
+            bool found = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = _wallCastHits[i];
+                Collider col = hit.collider;
+                if (col == null) continue;
+
+                Transform hitTransform = col.transform;
+                if (hitTransform == transform || hitTransform.IsChildOf(transform)) continue;
+                if (col.GetComponentInParent<IDamageable>() != null) continue;
+                if (col.GetComponentInParent<AllyCatAI>() != null) continue;
+                if (col.GetComponentInParent<ShopNPC>() != null) continue;
+                if (col.GetComponentInParent<BottleCapPickup>() != null) continue;
+
+                // 바닥/경사면은 "벽"이 아니므로 제외한다.
+                if (hit.normal.y > 0.55f) continue;
+
+                if (hit.distance < bestDistance)
+                {
+                    bestDistance = hit.distance;
+                    wallHit = hit;
+                    found = true;
+                }
+            }
+
+            if (!found) return false;
+
+            // 구가 살짝 빗나간 얇은 지오메트리로 허위 벽슬램이 나지 않도록 접촉 지점이 실제로 고체인지 재확인한다.
+            return Physics.CheckSphere(wallHit.point, 0.1f, ~0, QueryTriggerInteraction.Ignore);
+        }
+
         private void NotifyHealth()
         {
             GameManager.Instance?.NotifyBossHealthChanged(bossName, CurrentHP, MaxHP, IsPhase2);
@@ -976,9 +1115,10 @@ namespace Nyangrak
 
         private void RefreshHealthBar()
         {
-            if (_healthBar == null)
+            if (!_healthBarResolved)
             {
                 _healthBar = WorldHealthBarBridge.Resolve(worldHealthBar, this);
+                _healthBarResolved = true;
             }
             _healthBar?.Refresh(CurrentHP, MaxHP);
         }

@@ -148,13 +148,22 @@ namespace Nyangrak
         private Vector3 _fGlowBaseScale = Vector3.one;
 
         private bool _subscribed;
-        private ToggleTarget _hudTarget;
-        private ToggleTarget _bossBarTarget;
-        private ToggleTarget _bannerTarget;
-        private ToggleTarget _interactTarget;
+        private NyangrakUIKit.UIPanelTarget _hudTarget;
+        private NyangrakUIKit.UIPanelTarget _bossBarTarget;
+        private NyangrakUIKit.UIPanelTarget _bannerTarget;
+        private NyangrakUIKit.UIPanelTarget _interactTarget;
 
         private bool _playerEventsSubscribed;
         private PlayerController _playerEventsTarget;
+
+        // ── Per-frame string allocation guards ──
+        private int _lastHpInt = int.MinValue;
+        private int _lastMaxHpInt = int.MinValue;
+        private int _lastSpInt = int.MinValue;
+        private int _lastTuna = int.MinValue;
+        private int _lastBossHpInt = int.MinValue;
+        private int _lastFGaugePct = int.MinValue;
+        private int _lastBossHpMaxInt = int.MinValue;
 
         private const float ComboPunchDuration = 0.26f;
         private const float ReadyPopDuration = 0.34f;
@@ -185,6 +194,12 @@ namespace Nyangrak
             EnsureNeoSeoulHUD();
             CacheTargets();
             ConfigureFillImages();
+
+            // 패널 최초 상태는 OnEnable/Subscribe 이전에 확정해야 한다.
+            // (RestartGame()이 Start()보다 먼저 배너를 띄우는 경우 Start()에서 지워지지 않도록)
+            if (_bossBarTarget != null) _bossBarTarget.Set(false);
+            if (_interactTarget != null) _interactTarget.Set(false);
+            if (_bannerTarget != null) _bannerTarget.Set(false);
         }
 
         // ──────────────────────────────────────────────
@@ -253,60 +268,10 @@ namespace Nyangrak
         /// </summary>
         private void CacheTargets()
         {
-            _hudTarget = new ToggleTarget(hudRoot, transform);
-            _bossBarTarget = new ToggleTarget(bossBarRoot, transform);
-            _bannerTarget = new ToggleTarget(bannerRoot, transform);
-            _interactTarget = new ToggleTarget(interactPromptRoot, transform);
-        }
-
-        private sealed class ToggleTarget
-        {
-            private readonly GameObject _go;
-            private readonly CanvasGroup _group;
-
-            public ToggleTarget(GameObject go, Transform self)
-            {
-                _go = go;
-                if (go == null) return;
-
-                bool containsSelf = go.transform == self || self.IsChildOf(go.transform);
-                if (!containsSelf) return;
-
-                _group = go.GetComponent<CanvasGroup>();
-                if (_group == null) _group = go.AddComponent<CanvasGroup>();
-                _group.alpha = go.activeSelf ? 1f : 0f;
-            }
-
-            public bool IsVisible
-            {
-                get
-                {
-                    if (_go == null) return false;
-                    if (_group != null)
-                    {
-                        return _group.alpha > 0.5f;
-                    }
-                    return _go.activeSelf;
-                }
-            }
-
-            public void Set(bool visible)
-            {
-                if (_go == null) return;
-
-                if (_group != null)
-                {
-                    // CanvasGroup 모드에서는 오브젝트를 항상 켜 두어야 이 스크립트가 살아 있다.
-                    if (!_go.activeSelf) _go.SetActive(true);
-                    _group.alpha = visible ? 1f : 0f;
-                    _group.interactable = visible;
-                    _group.blocksRaycasts = visible;
-                }
-                else if (_go.activeSelf != visible)
-                {
-                    _go.SetActive(visible);
-                }
-            }
+            _hudTarget = new NyangrakUIKit.UIPanelTarget(hudRoot, transform);
+            _bossBarTarget = new NyangrakUIKit.UIPanelTarget(bossBarRoot, transform);
+            _bannerTarget = new NyangrakUIKit.UIPanelTarget(bannerRoot, transform);
+            _interactTarget = new NyangrakUIKit.UIPanelTarget(interactPromptRoot, transform);
         }
 
         private void OnEnable()
@@ -337,11 +302,20 @@ namespace Nyangrak
         {
             // GameManager가 늦게 생성되는 경우를 대비해 한 번 더 시도한다.
             if (_gm == null) Subscribe();
+
+            // EnsureNeoSeoulHUD가 늦게 UI를 재구축했다면 타깃/필 이미지를 다시 잡아준다.
+            bool builtBefore = _hudBuilt;
             EnsureNeoSeoulHUD();
+            if (!builtBefore && _hudBuilt)
+            {
+                CacheTargets();
+                ConfigureFillImages();
+                if (_bossBarTarget != null) _bossBarTarget.Set(false);
+                if (_interactTarget != null) _interactTarget.Set(false);
+                if (_bannerTarget != null) _bannerTarget.Set(false);
+            }
+
             RefreshAllImmediate();
-            if (_bossBarTarget != null) _bossBarTarget.Set(false);
-            if (_interactTarget != null) _interactTarget.Set(false);
-            if (_bannerTarget != null) _bannerTarget.Set(false);
             if (_screenFlash != null) _screenFlash.transform.SetAsLastSibling();
         }
 
@@ -349,6 +323,19 @@ namespace Nyangrak
         {
             Unsubscribe();
             UnsubscribePlayerEvents();
+
+            // ScreenFlashOverlay는 hudRoot가 아닌 부모 Canvas에 생성되므로 직접 정리한다.
+            if (_flashRoutine != null)
+            {
+                StopCoroutine(_flashRoutine);
+                _flashRoutine = null;
+            }
+            if (_screenFlash != null)
+            {
+                GameObject flashGo = _screenFlash.gameObject;
+                _screenFlash = null;
+                if (flashGo != null) Destroy(flashGo);
+            }
         }
 
         // ──────────────────────────────────────────────
@@ -357,10 +344,11 @@ namespace Nyangrak
 
         private void Subscribe()
         {
-            if (_subscribed) return;
+            if (_subscribed && _gm != null) return;
 
             _gm = GameManager.Instance;
             if (_gm == null) return;
+            if (_subscribed) return;
 
             _gm.OnStateChanged += HandleStateChanged;
             _gm.OnResourcesChanged += HandleResourcesChanged;
@@ -470,6 +458,17 @@ namespace Nyangrak
             _hpTrailHold = 0f;
             _staminaTrailHold = 0f;
 
+            // 캐시된 표시값을 무효화해 다음 갱신에서 라벨이 반드시 다시 그려지게 한다.
+            _lastHpInt = int.MinValue;
+            _lastMaxHpInt = int.MinValue;
+            _lastSpInt = int.MinValue;
+            _lastBossHpInt = int.MinValue;
+            _lastBossHpMaxInt = int.MinValue;
+            _lastFGaugePct = int.MinValue;
+
+            _lastCaps = -1;
+            _lastTuna = int.MinValue;
+
             UpdateResources();
             UpdateVitals(0f);
             UpdateHeroPortrait(0f);
@@ -498,6 +497,12 @@ namespace Nyangrak
 
             SyncPlayerEvents();
 
+            // 표시 여부는 항상 먼저 판정해야 다시 보이게 될 때 복구된다.
+            UpdateHudVisibility();
+
+            // Hide 상태면 시각 갱신을 건너뛴다. (상태 변화는 이벤트로만 반영)
+            if (_hudTarget == null || !_hudTarget.IsVisible) return;
+
             float dt = Time.unscaledDeltaTime;
 
             UpdateVitals(dt);
@@ -510,7 +515,6 @@ namespace Nyangrak
             UpdateBossBar(dt);
             UpdateComboFeedback(dt, false);
             UpdateInteractBob(dt);
-            UpdateHudVisibility();
         }
 
         // ──────────────────────────────────────────────
@@ -524,11 +528,21 @@ namespace Nyangrak
             _displayHPmax = Mathf.Max(1f, _player.MaxHP);
             _displayStaminaMax = Mathf.Max(1f, _player.MaxStamina);
 
+            float actualHp = _player.CurrentHP;
+            float actualSp = _player.CurrentStamina;
+
+            // 사망/소진 시에는 보간값이 1로 남아 "HP 1 / 100"처럼 보이는 것을 막는다.
+            if (actualHp <= 0f || Mathf.Abs(_displayHP - actualHp) < 0.05f) _displayHP = actualHp;
+            if (actualSp <= 0f || Mathf.Abs(_displayStamina - actualSp) < 0.05f) _displayStamina = actualSp;
+
             float speed = Mathf.Max(0.01f, barSmoothSpeed);
             float smooth = 1f - Mathf.Exp(-speed * dt);
 
-            _displayHP = Mathf.Lerp(_displayHP, _player.CurrentHP, smooth);
-            _displayStamina = Mathf.Lerp(_displayStamina, _player.CurrentStamina, smooth);
+            _displayHP = Mathf.Lerp(_displayHP, actualHp, smooth);
+            _displayStamina = Mathf.Lerp(_displayStamina, actualSp, smooth);
+
+            if (actualHp <= 0f) _displayHP = 0f;
+            if (actualSp <= 0f) _displayStamina = 0f;
 
             float hpRatio = Mathf.Clamp01(_displayHP / _displayHPmax);
             float staminaRatio = Mathf.Clamp01(_displayStamina / _displayStaminaMax);
@@ -573,14 +587,20 @@ namespace Nyangrak
                 _staminaTrailFill.fillAmount = _staminaTrailRatio;
             }
 
-            if (hpText != null)
+            int hpInt = Mathf.CeilToInt(Mathf.Max(0f, _displayHP));
+            int hpMaxInt = Mathf.CeilToInt(_displayHPmax);
+            if (hpText != null && (hpInt != _lastHpInt || hpMaxInt != _lastMaxHpInt))
             {
-                hpText.text = $"HP {Mathf.CeilToInt(Mathf.Max(0f, _displayHP))} / {Mathf.CeilToInt(_displayHPmax)}";
+                _lastHpInt = hpInt;
+                _lastMaxHpInt = hpMaxInt;
+                hpText.text = $"HP {hpInt} / {hpMaxInt}";
             }
 
-            if (staminaText != null)
+            int spInt = Mathf.CeilToInt(Mathf.Max(0f, _displayStamina));
+            if (staminaText != null && spInt != _lastSpInt)
             {
-                staminaText.text = $"SP {Mathf.CeilToInt(Mathf.Max(0f, _displayStamina))}";
+                _lastSpInt = spInt;
+                staminaText.text = $"SP {spInt}";
             }
 
             if (_lowHpPulse != null)
@@ -676,12 +696,15 @@ namespace Nyangrak
 
         private void BuildHeroPlate(Transform parent)
         {
+            // 436px 폭: 4:3(1024x768)에서 중앙 NeoBossBar(+BossPortrait)와 절대 겹치지 않는 폭.
+            const float plateWidth = 436f;
+
             RectTransform plate = MakeRect(parent, "NeoHeroPlate",
                 new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(24f, -20f), new Vector2(472f, 136f));
+                new Vector2(24f, -20f), new Vector2(plateWidth, 136f));
 
             RectTransform baseBox = NyangrakUIKit.CreateComicBox(
-                plate, "PlateBase", new Vector2(472f, 136f),
+                plate, "PlateBase", new Vector2(plateWidth, 136f),
                 NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
                 0f, 3f, new Vector2(4f, -4f), true,
                 out _, out _);
@@ -703,7 +726,7 @@ namespace Nyangrak
 
             RectTransform header = MakeRect(plate, "HeroTag",
                 new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(114f, -8f), new Vector2(346f, 36f));
+                new Vector2(114f, -8f), new Vector2(312f, 36f));
 
             RectTransform headerDash = MakeRect(header, "SlantDash",
                 new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
@@ -736,7 +759,7 @@ namespace Nyangrak
 
             // HP gauge with delayed SF6-style damage trail.
             RectTransform hpGauge = NyangrakUIKit.CreateSkewedGauge(
-                plate, "HeroHPGauge", new Vector2(344f, 30f),
+                plate, "HeroHPGauge", new Vector2(308f, 30f),
                 NyangrakUIKit.AlleyCrimson,
                 new Color(1f, 0.92f, 0.70f, 1f),
                 -0.18f, out hpFill, out _hpTrailFill);
@@ -746,7 +769,7 @@ namespace Nyangrak
 
             // Stamina gauge with a subtle white catch-up trail.
             RectTransform spGauge = NyangrakUIKit.CreateSkewedGauge(
-                plate, "HeroSPGauge", new Vector2(298f, 22f),
+                plate, "HeroSPGauge", new Vector2(266f, 22f),
                 NyangrakUIKit.NeonCyan,
                 new Color(1f, 1f, 1f, 0.55f),
                 -0.18f, out staminaFill, out _staminaTrailFill);
@@ -783,8 +806,11 @@ namespace Nyangrak
 
         private void BuildBossPlate(Transform parent)
         {
+            // 640px 폭 + 중앙 정렬: 4:3(1024x768)에서도 좌측 NeoHeroPlate(436px)와 겹치지 않는다.
+            const float bossPlateWidth = 640f;
+
             RectTransform plate = NyangrakUIKit.CreateComicBox(
-                parent, "NeoBossBar", new Vector2(780f, 104f),
+                parent, "NeoBossBar", new Vector2(bossPlateWidth, 104f),
                 NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
                 0f, 4f, new Vector2(6f, -6f), true,
                 out _, out _);
@@ -803,7 +829,7 @@ namespace Nyangrak
             stripe.offsetMax = new Vector2(-5f, -5f);
             _bossHazardStripe = NyangrakUIKit.AddSolidImage(
                 stripe, Color.white, NyangrakUIKit.GetHazardStripeSprite(false));
-            _bossHazardStripe.type = Image.Type.Simple;
+            _bossHazardStripe.type = Image.Type.Tiled;
             _bossHazardStripe.raycastTarget = false;
 
             // Boss portrait protrudes off the left edge.
@@ -812,7 +838,7 @@ namespace Nyangrak
             portraitRoot.anchorMin = new Vector2(0f, 1f);
             portraitRoot.anchorMax = new Vector2(0f, 1f);
             portraitRoot.pivot = new Vector2(0f, 0.5f);
-            portraitRoot.anchoredPosition = new Vector2(-44f, -56f);
+            portraitRoot.anchoredPosition = new Vector2(-34f, -56f);
             portraitRoot.localRotation = Quaternion.Euler(0f, 0f, 2f);
             _bossPortraitRoot = portraitRoot;
 
@@ -823,7 +849,7 @@ namespace Nyangrak
             bossNameText.rectTransform.anchorMax = new Vector2(0f, 1f);
             bossNameText.rectTransform.pivot = new Vector2(0f, 1f);
             bossNameText.rectTransform.anchoredPosition = new Vector2(100f, -16f);
-            bossNameText.rectTransform.sizeDelta = new Vector2(340f, 32f);
+            bossNameText.rectTransform.sizeDelta = new Vector2(280f, 32f);
 
             // Phase badge sticker.
             RectTransform badge = NyangrakUIKit.CreateComicBox(
@@ -842,7 +868,7 @@ namespace Nyangrak
 
             // Wide boss HP gauge with gold catch-up trail + 50% phase notch.
             RectTransform bossGauge = NyangrakUIKit.CreateSkewedGauge(
-                plate, "BossHPGauge", new Vector2(656f, 28f),
+                plate, "BossHPGauge", new Vector2(516f, 28f),
                 NyangrakUIKit.AlleyCrimson,
                 NyangrakUIKit.HazardYellow,
                 -0.16f, out bossHpFill, out _bossHpTrailFill);
@@ -854,6 +880,7 @@ namespace Nyangrak
             notch.pivot = new Vector2(0.5f, 0.5f);
             _bossPhaseNotch = NyangrakUIKit.AddSolidImage(notch, new Color(1f, 0.97f, 0.86f, 1f));
             _bossPhaseNotch.raycastTarget = false;
+            NyangrakUIKit.ApplySkew(_bossPhaseNotch, -0.16f);
 
             bossHpText = CreateGaugeLabel(bossGauge, "BossHPText", "100 / 100", 13, TextAnchor.MiddleRight, 12f);
             AddLabelTag(bossGauge, "BOSS", new Vector2(12f, 0f));
@@ -983,6 +1010,7 @@ namespace Nyangrak
             strip.offsetMin = new Vector2(3.5f, -9.5f);
             strip.offsetMax = new Vector2(-3.5f, -3.5f);
             card.AccentStrip = NyangrakUIKit.AddSolidImage(strip, accent);
+            NyangrakUIKit.ApplySkew(card.AccentStrip, -0.10f);
 
             // Big crisp Kenney skill glyph, centered in the card body.
             card.Icon = CreateSpriteImage(root, "SkillIcon", NyangrakUIKit.LoadIcon(skillIcon),
@@ -1014,6 +1042,7 @@ namespace Nyangrak
             cooldownOverlay.fillMethod = Image.FillMethod.Vertical;
             cooldownOverlay.fillOrigin = (int)Image.OriginVertical.Bottom;
             cooldownOverlay.fillAmount = 0f;
+            NyangrakUIKit.ApplySkew(cooldownOverlay, -0.10f);
             cooldownOverlay.enabled = false;
 
             cooldownText = NyangrakUIKit.CreateComicText(
@@ -1059,7 +1088,7 @@ namespace Nyangrak
 
             _kungFuCards[1] = CreateActionSkillCard(
                 deck, "Card_AirDive", new Vector2(96f, 26f), new Vector2(86f, 98f),
-                "key_space", "icon_dive", "급강하", NyangrakUIKit.HazardYellow,
+                "key_lmb", "icon_dive", "급강하", NyangrakUIKit.HazardYellow,
                 out _, out _);
 
             _kungFuCards[2] = CreateActionSkillCard(
@@ -1303,7 +1332,7 @@ namespace Nyangrak
         private void BuildBannerRibbon(Transform parent)
         {
             RectTransform ribbon = NyangrakUIKit.CreateComicBox(
-                parent, "NeoBannerPanel", new Vector2(760f, 54f),
+                parent, "NeoBannerPanel", new Vector2(720f, 54f),
                 NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
                 -0.14f, 4f, new Vector2(5f, -5f), true,
                 out _, out _);
@@ -1337,8 +1366,9 @@ namespace Nyangrak
             strip.offsetMax = new Vector2(-5f, top ? -5f : 9f);
 
             Image img = NyangrakUIKit.AddSolidImage(strip, Color.white, NyangrakUIKit.GetHazardStripeSprite(false));
-            img.type = Image.Type.Simple;
+            img.type = Image.Type.Tiled;
             img.raycastTarget = false;
+            NyangrakUIKit.ApplySkew(img, -0.14f);
         }
 
         private void BuildLowHpPulse(Transform parent)
@@ -1454,8 +1484,22 @@ namespace Nyangrak
 
             if (fGaugeText != null)
             {
-                fGaugeText.text = _combat.IsFReady ? "READY!" : $"{Mathf.RoundToInt(fRatio * 100f)}%";
-                fGaugeText.color = _combat.IsFReady ? NyangrakUIKit.HazardYellow : NyangrakUIKit.MutedInk;
+                int pct = Mathf.RoundToInt(fRatio * 100f);
+                if (_combat.IsFReady)
+                {
+                    if (fGaugeText.text != "READY!")
+                    {
+                        fGaugeText.text = "READY!";
+                        fGaugeText.color = NyangrakUIKit.HazardYellow;
+                    }
+                    _lastFGaugePct = -1;
+                }
+                else if (pct != _lastFGaugePct)
+                {
+                    _lastFGaugePct = pct;
+                    fGaugeText.text = pct + "%";
+                    fGaugeText.color = NyangrakUIKit.MutedInk;
+                }
             }
         }
 
@@ -1694,9 +1738,19 @@ namespace Nyangrak
 
             _targetBossHPmax = Mathf.Max(1f, _targetBossHPmax);
 
-            _displayBossHP = Mathf.Lerp(
-                _displayBossHP, _targetBossHP,
-                1f - Mathf.Exp(-Mathf.Max(0.01f, bossBarSmoothSpeed) * dt));
+            // 사망 시 보간값이 1로 남아 "1 / 500"처럼 보이는 것을 방지한다.
+            if (_targetBossHP <= 0f || Mathf.Abs(_displayBossHP - _targetBossHP) < 0.05f)
+            {
+                _displayBossHP = _targetBossHP;
+            }
+            else
+            {
+                _displayBossHP = Mathf.Lerp(
+                    _displayBossHP, _targetBossHP,
+                    1f - Mathf.Exp(-Mathf.Max(0.01f, bossBarSmoothSpeed) * dt));
+            }
+
+            if (_targetBossHP <= 0f) _displayBossHP = 0f;
 
             float ratio = Mathf.Clamp01(_displayBossHP / _targetBossHPmax);
 
@@ -1712,9 +1766,13 @@ namespace Nyangrak
                 _bossHpTrailFill.fillAmount = _bossHpTrailRatio;
             }
 
-            if (bossHpText != null)
+            int bossHpInt = Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP));
+            int bossHpMaxInt = Mathf.CeilToInt(_targetBossHPmax);
+            if (bossHpText != null && (bossHpInt != _lastBossHpInt || bossHpMaxInt != _lastBossHpMaxInt))
             {
-                bossHpText.text = $"{Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP))} / {Mathf.CeilToInt(_targetBossHPmax)}";
+                _lastBossHpInt = bossHpInt;
+                _lastBossHpMaxInt = bossHpMaxInt;
+                bossHpText.text = $"{bossHpInt} / {bossHpMaxInt}";
             }
 
             // Phase notch pulses once the boss crosses 50%.
@@ -1898,7 +1956,7 @@ namespace Nyangrak
 
             GameState state = _gm.CurrentState;
             bool visible = state == GameState.Playing || state == GameState.Shop || state == GameState.BossIntro;
-            _hudTarget.Set(visible);
+            if (_hudTarget != null && _hudTarget.IsVisible != visible) _hudTarget.Set(visible);
         }
 
         // ──────────────────────────────────────────────
@@ -2049,28 +2107,37 @@ namespace Nyangrak
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null) return;
 
-            if (_lastCaps >= 0 && _gm.BottleCaps > _lastCaps)
+            int caps = _gm.BottleCaps;
+            if (_lastCaps >= 0 && caps > _lastCaps)
             {
                 _capsPopTime = 0f;
             }
-            _lastCaps = _gm.BottleCaps;
 
-            if (bottleCapText != null)
+            if (caps != _lastCaps)
             {
-                bottleCapText.text = $"병뚜껑 {_gm.BottleCaps}";
+                _lastCaps = caps;
+                if (bottleCapText != null)
+                {
+                    bottleCapText.text = $"병뚜껑 {caps}";
+                }
             }
 
-            if (tunaCanText != null)
+            int tuna = _gm.TunaCans;
+            if (tuna != _lastTuna)
             {
-                tunaCanText.text = $"참치 x{_gm.TunaCans}";
-                tunaCanText.color = _gm.TunaCans > 0
-                    ? NyangrakUIKit.PaperCream
-                    : NyangrakUIKit.MutedInk;
+                _lastTuna = tuna;
+                if (tunaCanText != null)
+                {
+                    tunaCanText.text = $"참치 x{tuna}";
+                    tunaCanText.color = tuna > 0
+                        ? NyangrakUIKit.PaperCream
+                        : NyangrakUIKit.MutedInk;
+                }
             }
 
             if (_tunaCard != null && _tunaCard.Icon != null)
             {
-                _tunaCard.Icon.color = _gm.TunaCans > 0
+                _tunaCard.Icon.color = tuna > 0
                     ? NyangrakUIKit.JadeMint
                     : new Color(0.55f, 0.60f, 0.66f, 0.55f);
             }
@@ -2150,7 +2217,9 @@ namespace Nyangrak
 
             if (bossHpText != null)
             {
-                bossHpText.text = $"{Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP))} / {Mathf.CeilToInt(_displayBossHPmax)}";
+                _lastBossHpInt = Mathf.CeilToInt(Mathf.Max(0f, _displayBossHP));
+                _lastBossHpMaxInt = Mathf.CeilToInt(_displayBossHPmax);
+                bossHpText.text = $"{_lastBossHpInt} / {_lastBossHpMaxInt}";
             }
 
             if (bossBarRoot != null && !_bossBarTarget.IsVisible)
@@ -2164,17 +2233,12 @@ namespace Nyangrak
             if (bossPhaseText != null)
             {
                 bossPhaseText.text = isPhase2 ? "⚠ 츄르 폭주! PHASE 2" : "PHASE 1";
-                bossPhaseText.color = NyangrakUIKit.InkBlack;
+                bossPhaseText.color = isPhase2 ? NyangrakUIKit.PaperCream : NyangrakUIKit.InkBlack;
             }
 
             if (_bossPhaseBadgeFill != null)
             {
                 _bossPhaseBadgeFill.color = isPhase2 ? NyangrakUIKit.AlleyCrimson : NyangrakUIKit.HazardYellow;
-            }
-
-            if (bossPhaseText != null)
-            {
-                bossPhaseText.color = isPhase2 ? NyangrakUIKit.PaperCream : NyangrakUIKit.InkBlack;
             }
 
             if (_bossHazardStripe != null)

@@ -1,6 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 namespace Nyangrak
@@ -38,6 +41,9 @@ namespace Nyangrak
         public bool IsBossFightActive { get; private set; }
         public float ElapsedPlayTime { get; private set; }
 
+        /// <summary>승리/게임오버가 이미 확정됐는지. 두 연출이 동시에 겹치지 않도록 잠근다.</summary>
+        public bool IsOutcomeLocked { get; private set; }
+
         public event Action<GameState> OnStateChanged;
         public event Action OnResourcesChanged;
         public event Action<string, float> OnBannerMessage;
@@ -48,6 +54,20 @@ namespace Nyangrak
         private bool _bossIntroTriggered;
         private static bool _autoStartOnLoad;
 
+        // 여러 시스템(Victory 슬로우모션 / BulletTime / HitStop)이 Time.timeScale을
+        // 직접 덮어쓰며 경쟁하던 문제를 한 곳에서 조율한다. 가장 느린 배율이 항상 이긴다.
+        private readonly Dictionary<string, float> _timeScaleOverrides = new Dictionary<string, float>();
+
+        /// <summary>도메인 리로드가 꺼져 있어도 정적 상태가 이전 플레이에서 새지 않게 한다.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            Instance = null;
+            _autoStartOnLoad = false;
+            // 도메인 리로드가 꺼진 상태에서 이전 플레이의 슬로우모션이 남지 않게 한다.
+            Time.timeScale = 1f;
+        }
+
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -57,13 +77,15 @@ namespace Nyangrak
             }
             Instance = this;
 
+            IsOutcomeLocked = false;
+            ClearTimeScaleOverrides();
+
             BottleCaps = startingBottleCaps;
             TunaCans = startingTunaCans;
             AllyCount = Mathf.Clamp(startingAllyCount, 1, MaxAllyCount);
             HasPollockWeapon = false;
             IsBarricadeOpen = false;
             IsBossFightActive = false;
-            Time.timeScale = 1f;
         }
 
         private void Start()
@@ -87,6 +109,11 @@ namespace Nyangrak
 
         private void OnDestroy()
         {
+            // 중복 인스턴스가 정리될 때 살아 있는 매니저의 배율을 건드리지 않는다.
+            if (Instance == this || Instance == null)
+            {
+                ClearTimeScaleOverrides();
+            }
             if (Instance == this) Instance = null;
         }
 
@@ -96,6 +123,77 @@ namespace Nyangrak
             {
                 ElapsedPlayTime += Time.deltaTime;
             }
+
+            if (CurrentState == GameState.Playing && Cursor.lockState != CursorLockMode.Locked)
+            {
+                TryRelockCursorOnClick();
+            }
+        }
+
+        /// <summary>
+        /// 상점/UI에서 커서가 풀린 뒤, 게임 화면을 다시 클릭하면 즉시 재잠금한다.
+        /// UI 위 클릭은 무시해 상점 버튼 조작이 막히지 않게 한다.
+        /// </summary>
+        private void TryRelockCursorOnClick()
+        {
+            Mouse mouse = Mouse.current;
+            if (mouse == null) return;
+            if (!mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.wasPressedThisFrame) return;
+            if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) return;
+
+            UpdateCursorForState(CurrentState);
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus) return;
+            if (CurrentState == GameState.Playing || CurrentState == GameState.BossIntro)
+            {
+                UpdateCursorForState(CurrentState);
+            }
+        }
+
+        // ==================== TimeScale 중앙 관리 ====================
+
+        /// <summary>
+        /// 지정한 키의 배율을 등록하고, 등록된 배율 중 가장 낮은 값을 실제 Time.timeScale로 적용한다.
+        /// </summary>
+        public void RequestTimeScale(string key, float scale)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            _timeScaleOverrides[key] = Mathf.Clamp(scale, 0f, 1f);
+            ApplyTimeScale();
+        }
+
+        /// <summary>지정한 키의 배율을 해제하고 나머지 배율로 다시 계산한다.</summary>
+        public void ReleaseTimeScale(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            if (!_timeScaleOverrides.Remove(key)) return;
+            ApplyTimeScale();
+        }
+
+        /// <summary>모든 배율 요청을 비우고 정상 속도로 되돌린다.</summary>
+        public void ClearTimeScaleOverrides()
+        {
+            _timeScaleOverrides.Clear();
+            Time.timeScale = 1f;
+        }
+
+        private void ApplyTimeScale()
+        {
+            if (_timeScaleOverrides.Count == 0)
+            {
+                Time.timeScale = 1f;
+                return;
+            }
+
+            float minScale = 1f;
+            foreach (var pair in _timeScaleOverrides)
+            {
+                if (pair.Value < minScale) minScale = pair.Value;
+            }
+            Time.timeScale = minScale;
         }
 
         public void SetState(GameState newState)
@@ -107,7 +205,7 @@ namespace Nyangrak
 
         private void UpdateCursorForState(GameState state)
         {
-            bool lockCursor = (state == GameState.Playing);
+            bool lockCursor = (state == GameState.Playing || state == GameState.BossIntro);
             Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None;
             Cursor.visible = !lockCursor;
         }
@@ -127,7 +225,7 @@ namespace Nyangrak
 
         public void RestartGame()
         {
-            Time.timeScale = 1f;
+            ClearTimeScaleOverrides();
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
 
@@ -330,7 +428,8 @@ namespace Nyangrak
 
         public void NotifyBossDefeated()
         {
-            if (CurrentState == GameState.Victory || CurrentState == GameState.GameOver) return;
+            if (IsOutcomeLocked || CurrentState == GameState.Victory || CurrentState == GameState.GameOver) return;
+            IsOutcomeLocked = true;
             IsBossFightActive = false;
             StartCoroutine(VictoryRoutine());
         }
@@ -341,9 +440,9 @@ namespace Nyangrak
             SoundManager.Instance?.PlayVictory();
             cameraController?.Shake(0.5f, 0.4f);
 
-            Time.timeScale = 0.45f;
+            RequestTimeScale("Victory", 0.45f);
             yield return new WaitForSecondsRealtime(1.6f);
-            Time.timeScale = 1f;
+            ReleaseTimeScale("Victory");
 
             yield return new WaitForSeconds(0.8f);
             OnBossBarVisibilityChanged?.Invoke(false);
@@ -352,7 +451,8 @@ namespace Nyangrak
 
         public void NotifyPlayerDead()
         {
-            if (CurrentState == GameState.GameOver || CurrentState == GameState.Victory) return;
+            if (IsOutcomeLocked || CurrentState == GameState.GameOver || CurrentState == GameState.Victory) return;
+            IsOutcomeLocked = true;
             StartCoroutine(GameOverRoutine());
         }
 

@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
@@ -92,6 +93,19 @@ namespace Nyangrak
         private bool _parryCounterTriggered;
         private Coroutine _parryStanceCoroutine;
 
+        // ---- 스킬/펀치 코루틴 중복 실행 방지 ----
+        private Coroutine _activeSkillCoroutine;
+        private Coroutine _activePunchCoroutine;
+        private int _activeSkillToken;
+
+        // ---- Zero-GC 판정용 재사용 버퍼 ----
+        private readonly Collider[] _overlapBuffer = new Collider[64];
+        private readonly Collider[] _targetingBuffer = new Collider[24];
+        private readonly HashSet<IDamageable> _tempHitSet = new HashSet<IDamageable>();
+        private readonly HashSet<IDamageable> _tempSeenSet = new HashSet<IDamageable>();
+        private readonly HashSet<IDamageable> _laserHitSet = new HashSet<IDamageable>();
+        private readonly RaycastHit[] _spawnProbeHits = new RaycastHit[12];
+
         private BufferedSkill _bufferedSkill = BufferedSkill.None;
         private float _bufferedSkillTimer;
 
@@ -106,34 +120,107 @@ namespace Nyangrak
         {
             if (_player != null) _player.OnPerfectDodge += HandlePerfectDodge;
             if (_player != null) _player.OnParrySuccess += HandleParrySuccess;
+            if (_player != null) _player.OnActionInterrupted += HandleActionInterrupted;
         }
 
         private void OnDestroy()
         {
             if (_player != null) _player.OnPerfectDodge -= HandlePerfectDodge;
             if (_player != null) _player.OnParrySuccess -= HandleParrySuccess;
+            if (_player != null) _player.OnActionInterrupted -= HandleActionInterrupted;
 
             // 빔 머티리얼은 런타임 생성물이므로 직접 정리한다.
             if (_laserMaterial != null) Destroy(_laserMaterial);
             if (_laserCoreMaterial != null) Destroy(_laserCoreMaterial);
         }
 
-        private void HandlePerfectDodge()
+        private void OnDisable()
         {
-            // 반격 자세 중 회피가 나가면 자세 코루틴과 판정 창이 겹치지 않도록 정리한다.
+            // HitStop 도중 오브젝트가 꺼지면 Time.timeScale이 0.08로 굳어버리므로 회수한다.
+            if (_hitStopCoroutine != null)
+            {
+                StopCoroutine(_hitStopCoroutine);
+                _hitStopCoroutine = null;
+                if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("HitStop");
+                else Time.timeScale = 1f;
+            }
+        }
+
+        /// <summary>
+        /// 진행 중인 스킬/펀치/패링 코루틴을 모두 정리한다. 토큰을 올려 이전 코루틴이
+        /// 뒤늦게 깨어나도 공유 상태(_isExecutingSkill 등)를 건드리지 못하게 한다.
+        /// </summary>
+        private void CancelActiveCombatActions(bool clearLoopAnim)
+        {
+            if (_activePunchCoroutine != null)
+            {
+                StopCoroutine(_activePunchCoroutine);
+                _activePunchCoroutine = null;
+            }
+            if (_activeSkillCoroutine != null)
+            {
+                StopCoroutine(_activeSkillCoroutine);
+                _activeSkillCoroutine = null;
+            }
             if (_parryStanceCoroutine != null)
             {
                 StopCoroutine(_parryStanceCoroutine);
                 _parryStanceCoroutine = null;
+            }
+
+            _activeSkillToken++;
+            _isExecutingSkill = false;
+            _parryCounterTriggered = false;
+
+            if (_laserLine != null) _laserLine.enabled = false;
+            if (_laserCoreLine != null) _laserCoreLine.enabled = false;
+
+            _player?.ClearParryWindow();
+
+            // 사망 연출(Dead 루프)은 절대 지우지 않는다.
+            if (clearLoopAnim && _player != null && _player.IsAlive)
+            {
                 _animator?.ClearLoopAction();
             }
-            _parryCounterTriggered = false;
-            _player?.ClearParryWindow();
+        }
+
+        /// <summary>
+        /// 스킬을 단일 활성 슬롯으로 시작한다. 진행 중이던 펀치/이전 스킬은 먼저 깔끔히 취소해서
+        /// 두 모션이 동시에 터지거나 _isExecutingSkill이 잘못 풀리는 일을 막는다.
+        /// </summary>
+        private void StartSkillCoroutine(IEnumerator routine)
+        {
+            if (routine == null) return;
+
+            if (_activePunchCoroutine != null)
+            {
+                StopCoroutine(_activePunchCoroutine);
+                _activePunchCoroutine = null;
+            }
+            if (_activeSkillCoroutine != null)
+            {
+                StopCoroutine(_activeSkillCoroutine);
+                _activeSkillCoroutine = null;
+            }
+
+            _activeSkillToken++;
+            _isExecutingSkill = true;
+            _activeSkillCoroutine = StartCoroutine(routine);
+        }
+
+        private void HandleActionInterrupted()
+        {
+            CancelActiveCombatActions(_player != null && _player.IsAlive);
+        }
+
+        private void HandlePerfectDodge()
+        {
+            // 반격 자세/스킬/펀치가 남아 있으면 정리하고, 회피가 우선권을 갖게 한다.
+            CancelActiveCombatActions(_player != null && _player.IsAlive);
 
             AddFGauge(18f);
             _counterBuffTimer = counterBuffDuration;
             PerfectDodgeBannerTimer = 1.4f;
-            _isExecutingSkill = false;
         }
 
         private void SetupLaserRenderer()
@@ -274,14 +361,14 @@ namespace Nyangrak
                 && Mouse.current.leftButton.wasPressedThisFrame
                 && (_player.IsWallRunning || !_player.IsGrounded))
             {
-                StartCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
+                StartSkillCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
                 return;
             }
 
             // Left Click: 냥냥펀치 4-hit Kung Fu combo (0.22s input buffering)
             if (!uiBlocked && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
             {
-                if (_attackTimer <= 0f) StartCoroutine(PerformBasicPunchRoutine());
+                if (_attackTimer <= 0f) StartPunchRoutine();
                 else _bufferedPunchTimer = punchInputBufferWindow;
             }
 
@@ -289,8 +376,14 @@ namespace Nyangrak
             if (_bufferedPunchTimer > 0f && _attackTimer <= 0f)
             {
                 _bufferedPunchTimer = 0f;
-                StartCoroutine(PerformBasicPunchRoutine());
+                StartPunchRoutine();
             }
+        }
+
+        private void StartPunchRoutine()
+        {
+            if (_activePunchCoroutine != null) StopCoroutine(_activePunchCoroutine);
+            _activePunchCoroutine = StartCoroutine(PerformBasicPunchRoutine());
         }
 
         private static bool IsPointerOverUi()
@@ -339,33 +432,35 @@ namespace Nyangrak
                 case BufferedSkill.Q:
                     if (QRemaining > 0f) return false;
                     ClearBufferedSkill();
-                    StartCoroutine(ExecuteFlurrySkill());
+                    StartSkillCoroutine(ExecuteFlurrySkill());
                     return true;
                 case BufferedSkill.E:
                     if (ERemaining > 0f) return false;
                     ClearBufferedSkill();
-                    StartCoroutine(ExecuteLaserSkill());
+                    StartSkillCoroutine(ExecuteLaserSkill());
                     return true;
                 case BufferedSkill.R:
                     if (RRemaining > 0f) return false;
                     ClearBufferedSkill();
-                    StartCoroutine(ExecuteBellySlamSkill());
+                    StartSkillCoroutine(ExecuteBellySlamSkill());
                     return true;
                 case BufferedSkill.C:
                     if (ParryRemaining > 0f) return false;
                     ClearBufferedSkill();
-                    _parryStanceCoroutine = StartCoroutine(ExecuteTaiChiParry());
+                    StartSkillCoroutine(ExecuteTaiChiParry());
+                    // 반격 자세 코루틴 핸들도 함께 보관해 HandleParrySuccess가 정확히 정리하게 한다.
+                    _parryStanceCoroutine = _activeSkillCoroutine;
                     return true;
                 case BufferedSkill.V:
                     if (HurricaneRemaining > 0f) return false;
                     ClearBufferedSkill();
-                    StartCoroutine(ExecuteHurricaneKick());
+                    StartSkillCoroutine(ExecuteHurricaneKick());
                     return true;
                 case BufferedSkill.HeavyKick:
                     if (_player.IsWallRunning || !_player.IsGrounded)
                     {
                         ClearBufferedSkill();
-                        StartCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
+                        StartSkillCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
                         return true;
                     }
                     if (HeavyKickRemaining > 0f) return false;
@@ -381,10 +476,10 @@ namespace Nyangrak
         {
             if (_comboIndex >= 1 && _comboResetTimer > 0f)
             {
-                StartCoroutine(ExecuteSweepKick());
+                StartSkillCoroutine(ExecuteSweepKick());
                 return;
             }
-            StartCoroutine(ExecuteCraneKick());
+            StartSkillCoroutine(ExecuteCraneKick());
         }
 
         /// <summary>벽 달리기 상태가 남아 있으면 스킬 시작 전에 정리한다(잔상/스태미나 꼬임 방지).</summary>
@@ -402,12 +497,13 @@ namespace Nyangrak
 
         private IEnumerator HitStopRoutine(float durationSeconds)
         {
-            Time.timeScale = 0.08f;
+            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale("HitStop", 0.08f);
+            else Time.timeScale = 0.08f;
+
             yield return new WaitForSecondsRealtime(durationSeconds);
-            if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Victory)
-            {
-                Time.timeScale = 1f;
-            }
+
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("HitStop");
+            else Time.timeScale = 1f;
             _hitStopCoroutine = null;
         }
 
@@ -466,10 +562,12 @@ namespace Nyangrak
                 SoundManager.Instance?.PlaySkillCast();
             }
             yield return new WaitForSeconds(windup);
-            if (!_player.IsAlive) yield break;
 
-            // Dodge-cancel: if the player rolled out of the attack, drop the hit cleanly.
-            if (_player.CurrentState == PlayerState.Dodge) yield break;
+            // Windup 도중 회피/피격/사망/스킬 발동으로 끊겼다면 히트 판정을 내지 않는다.
+            if (!_player.IsAlive
+                || _player.CurrentState == PlayerState.Dodge
+                || _player.CurrentState == PlayerState.Hit
+                || _isExecutingSkill) yield break;
 
             if (step == 3)
             {
@@ -572,11 +670,12 @@ namespace Nyangrak
 
         private IEnumerator ExecuteAirDiveKick(bool fromWallRun = false)
         {
+            int myToken = _activeSkillToken;
+
             // 벽 점프 연출에 쓸 법선은 StopWallRun이 지우기 전에 확보한다.
             Vector3 wallNormal = _player.WallNormal;
             if (_player.IsWallRunning) _player.StopWallRun(true);
 
-            _isExecutingSkill = true;
             TryFaceNearestEnemy(fromWallRun ? 8.5f : 6.5f);
 
             _player.ApplyActionLock(PlayerState.Skill, 0.65f, false);
@@ -622,10 +721,12 @@ namespace Nyangrak
                 // 적 머리 위에 닿는 순간 착지 판정을 터뜨려, 적을 지나쳐 날아가는 것을 막는다.
                 if (elapsed >= 0.04f)
                 {
-                    Collider[] nearCols = Physics.OverlapSphere(transform.position + Vector3.up * 0.7f, 1.55f, ~0, QueryTriggerInteraction.Collide);
+                    int nearCount = Physics.OverlapSphereNonAlloc(transform.position + Vector3.up * 0.7f, 1.55f, _overlapBuffer, ~0, QueryTriggerInteraction.Collide);
                     bool enemyUnderneath = false;
-                    foreach (var nearCol in nearCols)
+                    for (int n = 0; n < nearCount; n++)
                     {
+                        Collider nearCol = _overlapBuffer[n];
+                        if (nearCol == null) continue;
                         if (nearCol.transform.IsChildOf(transform)) continue;
                         IDamageable nearTarget = nearCol.GetComponentInParent<IDamageable>();
                         if (nearTarget != null && nearTarget.IsAlive)
@@ -642,8 +743,12 @@ namespace Nyangrak
 
             if (!_player.IsAlive)
             {
-                _animator?.ClearLoopAction();
-                _isExecutingSkill = false;
+                // 사망 시에는 Dead 루프를 유지한다.
+                if (myToken == _activeSkillToken)
+                {
+                    _isExecutingSkill = false;
+                    _activeSkillCoroutine = null;
+                }
                 yield break;
             }
 
@@ -676,15 +781,19 @@ namespace Nyangrak
             }
 
             yield return new WaitForSeconds(0.14f);
-            _animator?.ClearLoopAction();
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         /// <summary>학권 도약 이단 비각: 살짝 떠오르며 정면을 걷어찬다.</summary>
         private IEnumerator ExecuteCraneKick()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             HeavyKickRemaining = heavyKickCooldown;
             _comboIndex = 0;
             TryFaceNearestEnemy(6.0f);
@@ -751,19 +860,29 @@ namespace Nyangrak
 
             if (!_player.IsAlive || _player.CurrentState == PlayerState.Dodge)
             {
-                _isExecutingSkill = false;
+                if (myToken == _activeSkillToken)
+                {
+                    if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                    _isExecutingSkill = false;
+                    _activeSkillCoroutine = null;
+                }
                 yield break;
             }
 
             yield return new WaitForSeconds(0.10f);
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         /// <summary>지당권 하단 360° 쓸어차기: 콤보 도중 우클릭으로 이어진다.</summary>
         private IEnumerator ExecuteSweepKick()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             HeavyKickRemaining = heavyKickCooldown;
             _comboIndex = 0;
             TryFaceNearestEnemy(4.8f);
@@ -779,7 +898,11 @@ namespace Nyangrak
 
             if (!_player.IsAlive || _player.CurrentState == PlayerState.Dodge)
             {
-                _isExecutingSkill = false;
+                if (myToken == _activeSkillToken)
+                {
+                    _isExecutingSkill = false;
+                    _activeSkillCoroutine = null;
+                }
                 yield break;
             }
 
@@ -799,14 +922,18 @@ namespace Nyangrak
             }
 
             yield return new WaitForSeconds(0.26f);
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         /// <summary>태극 반격 자세: 0.65초간 공격을 받아내고 성공 시 반격장으로 전환된다.</summary>
         private IEnumerator ExecuteTaiChiParry()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             _parryCounterTriggered = false;
             ParryRemaining = parryCooldown;
             // 태극 자세로 기를 모은다 — 긴 쿨다운(4.5s)이 반복 수급을 막아준다.
@@ -828,11 +955,11 @@ namespace Nyangrak
                 if (!_player.IsAlive || _parryCounterTriggered)
                 {
                     // 반격 성공 시에는 HandleParrySuccess가 이어서 상태를 넘겨받는다.
-                    if (!_player.IsAlive)
+                    if (!_player.IsAlive && myToken == _activeSkillToken)
                     {
                         _player.ClearParryWindow();
-                        _animator?.ClearLoopAction();
                         _isExecutingSkill = false;
+                        _activeSkillCoroutine = null;
                         _parryStanceCoroutine = null;
                     }
                     yield break;
@@ -842,7 +969,8 @@ namespace Nyangrak
             }
 
             _player.ClearParryWindow();
-            _animator?.ClearLoopAction();
+            if (myToken != _activeSkillToken) yield break;
+            if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
 
             // 반격 없이 자세를 끝까지 유지했다면 태극 발기(근접 기파)로 마무리한다.
             if (!_parryCounterTriggered && _player.IsAlive)
@@ -859,8 +987,12 @@ namespace Nyangrak
                 }
             }
 
-            _isExecutingSkill = false;
-            _parryStanceCoroutine = null;
+            if (myToken == _activeSkillToken)
+            {
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+                _parryStanceCoroutine = null;
+            }
         }
 
         /// <summary>반격 성공 콜백: 자세 코루틴을 정리하고 반격장을 날린다.</summary>
@@ -875,16 +1007,16 @@ namespace Nyangrak
 
             AddFGauge(25f);
             _counterBuffTimer = counterBuffDuration;
-            StartCoroutine(ExecuteParryCounterRoutine());
+            StartSkillCoroutine(ExecuteParryCounterRoutine());
         }
 
         private IEnumerator ExecuteParryCounterRoutine()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             _player.ClearActionLock();
             TryFaceNearestEnemy(6.0f);
-            _animator?.ClearLoopAction();
+            if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
 
             _player.ApplyActionLock(PlayerState.Skill, 0.42f, false);
             _animator?.PlayAction(CatAnimationAction.KungFuPalm, 0.46f);
@@ -913,14 +1045,18 @@ namespace Nyangrak
             }
 
             yield return new WaitForSeconds(0.28f);
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         /// <summary>용권 선풍각: 1.12초 동안 4번 회전하며 광범위하게 난타한다.</summary>
         private IEnumerator ExecuteHurricaneKick()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             HurricaneRemaining = hurricaneCooldown;
             TryFaceNearestEnemy(5.5f);
 
@@ -982,14 +1118,18 @@ namespace Nyangrak
                 yield return new WaitForSeconds(interval);
             }
 
-            _animator?.ClearLoopAction();
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         private IEnumerator ExecuteFlurrySkill()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             QRemaining = qCooldown;
             TryFaceNearestEnemy();
 
@@ -1051,14 +1191,18 @@ namespace Nyangrak
                 yield return new WaitForSeconds(interval);
             }
 
-            _animator?.ClearLoopAction();
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         private IEnumerator ExecuteLaserSkill()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             ERemaining = eCooldown;
             _player.FaceCameraForward();
 
@@ -1091,7 +1235,7 @@ namespace Nyangrak
                     camFwd.y = 0f;
                     if (camFwd.sqrMagnitude > 0.01f)
                     {
-                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(camFwd.normalized), 6f * Time.deltaTime);
+                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(camFwd.normalized), 1f - Mathf.Exp(-6f * Time.deltaTime));
                     }
                 }
 
@@ -1130,7 +1274,8 @@ namespace Nyangrak
                     tickTimer = 0f;
                     float beamDist = Vector3.Distance(origin, endPoint);
                     RaycastHit[] hits = Physics.SphereCastAll(origin, 0.65f, dir, beamDist, ~0, QueryTriggerInteraction.Collide);
-                    HashSet<IDamageable> damaged = new HashSet<IDamageable>();
+                    _laserHitSet.Clear();
+                    HashSet<IDamageable> damaged = _laserHitSet;
                     bool counterCrit = HasCounterBuff;
                     float tickDamage = damagePerTick * CurrentComboMultiplier * (counterCrit ? 1.5f : 1f);
                     Vector3 counterPos = endPoint;
@@ -1167,14 +1312,18 @@ namespace Nyangrak
 
             _laserLine.enabled = false;
             if (_laserCoreLine != null) _laserCoreLine.enabled = false;
-            _animator?.ClearLoopAction();
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         private IEnumerator ExecuteBellySlamSkill()
         {
+            int myToken = _activeSkillToken;
             EnsureWallRunStopped();
-            _isExecutingSkill = true;
             RRemaining = rCooldown;
             TryFaceNearestEnemy();
 
@@ -1217,9 +1366,11 @@ namespace Nyangrak
                 }
 
                 Vector3 center = transform.position + Vector3.up * 0.9f + dashDir * 0.8f;
-                Collider[] cols = Physics.OverlapSphere(center, 1.55f, ~0, QueryTriggerInteraction.Collide);
-                foreach (var col in cols)
+                int colCount = Physics.OverlapSphereNonAlloc(center, 1.55f, _overlapBuffer, ~0, QueryTriggerInteraction.Collide);
+                for (int c = 0; c < colCount; c++)
                 {
+                    Collider col = _overlapBuffer[c];
+                    if (col == null) continue;
                     if (col.transform.IsChildOf(transform)) continue;
                     IDamageable target = col.GetComponentInParent<IDamageable>();
                     if (target != null && target.IsAlive && !hitTargets.Contains(target))
@@ -1229,7 +1380,7 @@ namespace Nyangrak
                         kb.y = 0f;
                         if (kb.sqrMagnitude < 0.01f) kb = dashDir;
                         float slamDamage = 35f * CurrentComboMultiplier * (slamCounterCrit ? 1.5f : 1f);
-                        Vector3 hitPoint = col.ClosestPoint(center);
+                        Vector3 hitPoint = SafeClosestPoint(col, center);
                         target.TakeDamage(slamDamage, hitPoint, kb * 13f, 1.5f, true);
                         VFXHelper.SpawnShockwaveRing(target.Transform.position + Vector3.up * 0.15f, new Color(0.35f, 0.85f, 1f), 3.0f);
                         VFXHelper.SpawnImpactCraterFlash(target.Transform.position, new Color(0.35f, 0.88f, 1f), 3.2f);
@@ -1251,8 +1402,12 @@ namespace Nyangrak
                 if (slamCounterCrit) TryConsumeCounterCritical(slamCounterPos);
             }
 
-            _animator?.ClearLoopAction();
-            _isExecutingSkill = false;
+            if (myToken == _activeSkillToken)
+            {
+                if (_player != null && _player.IsAlive) _animator?.ClearLoopAction();
+                _isExecutingSkill = false;
+                _activeSkillCoroutine = null;
+            }
         }
 
         private void CastSwarmUltimate()
@@ -1286,6 +1441,8 @@ namespace Nyangrak
                 Vector3 spawnPos = transform.position - transform.forward * (3.2f + (i % 2) * 1.1f) + transform.right * lateral;
                 spawnPos.y = transform.position.y;
 
+                spawnPos = ResolveSafeAllySpawn(spawnPos);
+
                 GameObject allyObj = null;
                 if (GameManager.Instance != null && GameManager.Instance.allyCatTemplate != null)
                 {
@@ -1309,6 +1466,58 @@ namespace Nyangrak
                     ally.Initialize(allyDuration);
                 }
             }
+        }
+
+        /// <summary>
+        /// 냥떼 소환 위치를 벽/공중에서 안전하게 보정한다. 플레이어→소환점 사이에 벽이 있으면
+        /// 그 앞으로 당기고, 마지막으로 NavMesh 위로 스냅해 허공 소환을 막는다.
+        /// </summary>
+        private Vector3 ResolveSafeAllySpawn(Vector3 spawnPos)
+        {
+            // 1) 벽 너머 소환 방지: 플레이어 가슴 높이에서 수평으로 레이를 쏴 막히면 그 앞으로 당긴다.
+            //    (바닥에 레이가 닿지 않도록 시작/도착 높이를 동일하게 유지한다.)
+            Vector3 rayOrigin = transform.position + Vector3.up * 0.6f;
+            Vector3 rayTarget = spawnPos + Vector3.up * 0.6f;
+            Vector3 toSpawn = rayTarget - rayOrigin;
+            float spawnDist = toSpawn.magnitude;
+            if (spawnDist > 0.0001f)
+            {
+                Vector3 rayDir = toSpawn / spawnDist;
+                int wallCount = Physics.RaycastNonAlloc(rayOrigin, rayDir, _spawnProbeHits, spawnDist, ~0, QueryTriggerInteraction.Ignore);
+                float closestWall = float.MaxValue;
+                for (int i = 0; i < wallCount; i++)
+                {
+                    RaycastHit probe = _spawnProbeHits[i];
+                    if (probe.collider == null) continue;
+                    if (probe.distance <= 0.01f) continue;
+                    if (probe.collider.GetComponentInParent<IDamageable>() != null) continue; // 캐릭터 통과
+                    if (probe.collider.GetComponentInParent<AllyCatAI>() != null) continue;
+                    if (probe.collider.transform.IsChildOf(transform)) continue;
+                    if (probe.distance < closestWall) closestWall = probe.distance;
+                }
+
+                if (closestWall < float.MaxValue)
+                {
+                    Vector3 pulled = rayOrigin + rayDir * Mathf.Max(0f, closestWall - 0.45f);
+                    spawnPos = new Vector3(pulled.x, spawnPos.y, pulled.z);
+                }
+            }
+
+            // 2) NavMesh 위로 클램프: 아군 고양이 AI가 즉시 이동 가능한 지면만 허용한다.
+            if (NavMesh.SamplePosition(spawnPos, out NavMeshHit navHit, 3.5f, NavMesh.AllAreas))
+            {
+                spawnPos = navHit.position;
+            }
+            else if (NavMesh.SamplePosition(transform.position, out NavMeshHit fallbackHit, 3.5f, NavMesh.AllAreas))
+            {
+                spawnPos = fallbackHit.position;
+            }
+            else
+            {
+                spawnPos = transform.position;
+            }
+
+            return spawnPos;
         }
 
         /// <summary>실시간 콤보 누적. 5콤보마다 데미지가 5%씩 오른다 (최대 +25%).</summary>
@@ -1341,16 +1550,18 @@ namespace Nyangrak
             IDamageable nearest = null;
             float bestScore = float.MaxValue;
 
-            Collider[] cols = Physics.OverlapSphere(transform.position, searchRange, ~0, QueryTriggerInteraction.Collide);
-            HashSet<IDamageable> seen = new HashSet<IDamageable>();
-            foreach (var col in cols)
+            int colCount = Physics.OverlapSphereNonAlloc(transform.position, searchRange, _targetingBuffer, ~0, QueryTriggerInteraction.Collide);
+            _tempSeenSet.Clear();
+            for (int i = 0; i < colCount; i++)
             {
+                Collider col = _targetingBuffer[i];
+                if (col == null) continue;
                 if (col.transform.IsChildOf(transform)) continue;
                 if (col.GetComponentInParent<AllyCatAI>() != null) continue;
 
                 IDamageable candidate = col.GetComponentInParent<IDamageable>();
-                if (candidate == null || !candidate.IsAlive || seen.Contains(candidate)) continue;
-                seen.Add(candidate);
+                if (candidate == null || !candidate.IsAlive || _tempSeenSet.Contains(candidate)) continue;
+                _tempSeenSet.Add(candidate);
 
                 Vector3 toTarget = candidate.Transform.position - transform.position;
                 toTarget.y = 0f;
@@ -1368,6 +1579,7 @@ namespace Nyangrak
                     nearest = candidate;
                 }
             }
+            _tempSeenSet.Clear();
 
             if (nearest != null)
             {
@@ -1381,33 +1593,39 @@ namespace Nyangrak
 
         private int HitEnemiesInSphere(Vector3 center, float radius, float damage, Vector3 knockback, float stunDuration, bool isStagger, float fGaugePerHit)
         {
-            Collider[] cols = Physics.OverlapSphere(center, radius, ~0, QueryTriggerInteraction.Collide);
-            HashSet<IDamageable> hitSet = new HashSet<IDamageable>();
+            _tempHitSet.Clear();
+            HashSet<IDamageable> hitSet = _tempHitSet;
 
             bool counterCritical = HasCounterBuff;
             float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? 1.5f : 1f);
             Vector3 counterPos = center;
 
-            foreach (var col in cols)
+            int colCount = Physics.OverlapSphereNonAlloc(center, radius, _overlapBuffer, ~0, QueryTriggerInteraction.Collide);
+            for (int i = 0; i < colCount; i++)
             {
+                Collider col = _overlapBuffer[i];
+                if (col == null) continue;
                 if (col.transform.IsChildOf(transform)) continue;
                 IDamageable target = col.GetComponentInParent<IDamageable>();
                 if (target != null && target.IsAlive && !hitSet.Contains(target))
                 {
                     hitSet.Add(target);
-                    target.TakeDamage(finalDamage, col.ClosestPoint(center), knockback, stunDuration, isStagger);
+                    Vector3 closest = SafeClosestPoint(col, center);
+                    target.TakeDamage(finalDamage, closest, knockback, stunDuration, isStagger);
                     AddFGauge(fGaugePerHit);
-                    counterPos = col.ClosestPoint(center);
+                    counterPos = closest;
                 }
             }
 
-            if (hitSet.Count > 0)
+            int hitCount = hitSet.Count;
+            if (hitCount > 0)
             {
-                RegisterComboHit(hitSet.Count);
+                RegisterComboHit(hitCount);
                 if (counterCritical) TryConsumeCounterCritical(counterPos);
             }
 
-            return hitSet.Count;
+            _tempHitSet.Clear();
+            return hitCount;
         }
 
         /// <summary>
@@ -1417,7 +1635,8 @@ namespace Nyangrak
         private int HitEnemiesInTwoSpheres(Vector3 centerA, float radiusA, Vector3 centerB, float radiusB,
             float damage, Vector3 knockback, float stunDuration, bool isStagger, float fGaugePerHit)
         {
-            HashSet<IDamageable> hitSet = new HashSet<IDamageable>();
+            _tempHitSet.Clear();
+            HashSet<IDamageable> hitSet = _tempHitSet;
             bool counterCritical = HasCounterBuff;
             float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? 1.5f : 1f);
             Vector3 counterPos = centerA;
@@ -1425,31 +1644,48 @@ namespace Nyangrak
             HitEnemiesInSphereCollect(centerA, radiusA, finalDamage, knockback, stunDuration, isStagger, fGaugePerHit, hitSet, ref counterPos);
             HitEnemiesInSphereCollect(centerB, radiusB, finalDamage, knockback, stunDuration, isStagger, fGaugePerHit, hitSet, ref counterPos);
 
-            if (hitSet.Count > 0)
+            int hitCount = hitSet.Count;
+            if (hitCount > 0)
             {
-                RegisterComboHit(hitSet.Count);
+                RegisterComboHit(hitCount);
                 if (counterCritical) TryConsumeCounterCritical(counterPos);
             }
 
-            return hitSet.Count;
+            _tempHitSet.Clear();
+            return hitCount;
         }
 
         private void HitEnemiesInSphereCollect(Vector3 center, float radius, float damage, Vector3 knockback,
             float stunDuration, bool isStagger, float fGaugePerHit, HashSet<IDamageable> hitSet, ref Vector3 counterPos)
         {
-            Collider[] cols = Physics.OverlapSphere(center, radius, ~0, QueryTriggerInteraction.Collide);
-            foreach (var col in cols)
+            int colCount = Physics.OverlapSphereNonAlloc(center, radius, _overlapBuffer, ~0, QueryTriggerInteraction.Collide);
+            for (int i = 0; i < colCount; i++)
             {
+                Collider col = _overlapBuffer[i];
+                if (col == null) continue;
                 if (col.transform.IsChildOf(transform)) continue;
                 IDamageable target = col.GetComponentInParent<IDamageable>();
                 if (target != null && target.IsAlive && !hitSet.Contains(target))
                 {
                     hitSet.Add(target);
-                    target.TakeDamage(damage, col.ClosestPoint(center), knockback, stunDuration, isStagger);
+                    Vector3 closest = SafeClosestPoint(col, center);
+                    target.TakeDamage(damage, closest, knockback, stunDuration, isStagger);
                     AddFGauge(fGaugePerHit);
-                    counterPos = col.ClosestPoint(center);
+                    counterPos = closest;
                 }
             }
+        }
+
+        /// <summary>
+        /// Collider.ClosestPoint은 convex 콜라이더에서만 안전하다. 비-convex MeshCollider 등에서는
+        /// bounds 기준으로 폴백해 잘못된 히트 포인트(또는 예외)를 막는다.
+        /// </summary>
+        private static Vector3 SafeClosestPoint(Collider col, Vector3 point)
+        {
+            if (col == null) return point;
+            if (col is BoxCollider || col is SphereCollider || col is CapsuleCollider) return col.ClosestPoint(point);
+            if (col is MeshCollider meshCollider && meshCollider.convex) return col.ClosestPoint(point);
+            return col.bounds.ClosestPoint(point);
         }
     }
 }

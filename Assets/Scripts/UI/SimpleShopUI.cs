@@ -1,6 +1,7 @@
 using System.Collections;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 namespace Nyangrak
@@ -35,8 +36,9 @@ namespace Nyangrak
 
         private GameManager _gm;
         private bool _subscribed;
-        private PanelTarget _panelTarget;
+        private NyangrakUIKit.UIPanelTarget _panelTarget;
         private bool _refreshQueued;
+        private int _openedFrame = -1;
 
         // ── 네오서울 암시장 런타임 참조 ──
         private bool _styled;
@@ -67,9 +69,8 @@ namespace Nyangrak
 
         private void Awake()
         {
-            ApplyFonts();
             BuildNeoSeoulShop();
-            _panelTarget = new PanelTarget(shopPanel, transform);
+            _panelTarget = new NyangrakUIKit.UIPanelTarget(shopPanel, transform);
             ApplyFonts();
         }
 
@@ -77,6 +78,17 @@ namespace Nyangrak
         {
             _gm = GameManager.Instance;
 
+            RegisterButtonListeners();
+
+            Subscribe();
+            RefreshUI();
+
+            // 씬 편집 중 패널이 켜져 있어도 실제 게임 상태에 맞춰 시작한다.
+            if (_gm != null) _panelTarget.Set(_gm.CurrentState == GameState.Shop);
+        }
+
+        private void RegisterButtonListeners()
+        {
             if (pollockButton != null)
             {
                 pollockButton.onClick.RemoveListener(OnBuyPollock);
@@ -100,13 +112,6 @@ namespace Nyangrak
                 closeButton.onClick.RemoveListener(OnClose);
                 closeButton.onClick.AddListener(OnClose);
             }
-
-            ApplyFonts();
-            Subscribe();
-            RefreshUI();
-
-            // 씬 편집 중 패널이 켜져 있어도 실제 게임 상태에 맞춰 시작한다.
-            if (_gm != null) _panelTarget.Set(_gm.CurrentState == GameState.Shop);
         }
 
         private void OnEnable()
@@ -124,6 +129,11 @@ namespace Nyangrak
         private void OnDestroy()
         {
             Unsubscribe();
+
+            if (pollockButton != null) pollockButton.onClick.RemoveListener(OnBuyPollock);
+            if (allyButton != null) allyButton.onClick.RemoveListener(OnBuyAlly);
+            if (tunaButton != null) tunaButton.onClick.RemoveListener(OnBuyTuna);
+            if (closeButton != null) closeButton.onClick.RemoveListener(OnClose);
         }
 
         // ──────────────────────────────────────────────
@@ -153,45 +163,8 @@ namespace Nyangrak
             }
         }
 
-        /// <summary>
-        /// shopPanel이 이 컴포넌트를 포함하면 SetActive(false) 시 스크립트가 함께 꺼져
-        /// 상점을 다시 열 수 없게 되므로 CanvasGroup으로 표시/숨김을 처리한다.
-        /// </summary>
-        private sealed class PanelTarget
-        {
-            private readonly GameObject _go;
-            private readonly CanvasGroup _group;
-
-            public PanelTarget(GameObject go, Transform self)
-            {
-                _go = go;
-                if (go == null) return;
-
-                bool containsSelf = go.transform == self || self.IsChildOf(go.transform);
-                if (!containsSelf) return;
-
-                _group = go.GetComponent<CanvasGroup>();
-                if (_group == null) _group = go.AddComponent<CanvasGroup>();
-            }
-
-            public void Set(bool visible)
-            {
-                if (_go == null) return;
-
-                if (_group != null)
-                {
-                    if (!_go.activeSelf) _go.SetActive(true);
-                    _group.alpha = visible ? 1f : 0f;
-                    _group.interactable = visible;
-                    _group.blocksRaycasts = visible;
-                }
-                else if (_go.activeSelf != visible)
-                {
-                    _go.SetActive(visible);
-                }
-            }
-        }
-
+        // shopPanel 표시/숨김은 NyangrakUIKit.UIPanelTarget이 담당한다.
+        // (패널이 이 컴포넌트를 포함해도 CanvasGroup으로 안전하게 토글)
         private void Subscribe()
         {
             if (_subscribed) return;
@@ -223,13 +196,16 @@ namespace Nyangrak
 
         private void HandleStateChanged(GameState state)
         {
-            _panelTarget.Set(state == GameState.Shop);
+            bool open = state == GameState.Shop;
+            _panelTarget.Set(open);
             RefreshUI();
 
-            if (state == GameState.Shop)
+            if (open && !_wasOpen)
             {
+                _openedFrame = Time.frameCount;
                 PlayOpenPop();
             }
+            _wasOpen = open;
 
             if ((state == GameState.Playing || state == GameState.Shop) && EventSystem.current != null)
             {
@@ -311,11 +287,12 @@ namespace Nyangrak
             header.anchoredPosition = new Vector2(0f, -20f);
 
             RectTransform portrait = NyangrakUIKit.CreatePortraitFrame(
-                header, "YangmalPortrait", 108f, "portrait_shop_yangmal", NyangrakUIKit.HazardYellow, out _);
+                header, "YangmalPortrait", 96f, "portrait_shop_yangmal", NyangrakUIKit.HazardYellow, out _);
             portrait.anchorMin = new Vector2(0f, 0.5f);
             portrait.anchorMax = new Vector2(0f, 0.5f);
-            portrait.pivot = new Vector2(0.5f, 0.5f);
-            portrait.anchoredPosition = new Vector2(-8f, 0f);
+            portrait.pivot = new Vector2(0f, 0.5f);
+            portrait.anchoredPosition = new Vector2(10f, 0f);
+            portrait.sizeDelta = new Vector2(96f, 96f);
             portrait.localRotation = Quaternion.Euler(0f, 0f, -3f);
 
             RectTransform shopTag = NyangrakUIKit.CreateComicBox(
@@ -323,7 +300,7 @@ namespace Nyangrak
                 NyangrakUIKit.InkBlack, NyangrakUIKit.HazardYellow,
                 -0.12f, 2.5f, new Vector2(3f, -3f), false,
                 out _, out _);
-            SetLeftTop(shopTag, 104f, -2f, 238f, 26f);
+            SetLeftTop(shopTag, 120f, -2f, 238f, 26f);
             Text shopTagText = NyangrakUIKit.CreateComicText(
                 shopTag, "Label", "BLACK MARKET // 암시장",
                 12, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, false, false);
@@ -332,13 +309,13 @@ namespace Nyangrak
             Text title = NyangrakUIKit.CreateComicText(
                 header, "ShopName", "양말이의 뒷골목 암시장",
                 32, FontStyle.Bold, NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
-            SetLeftTop(title.rectTransform, 104f, -30f, 480f, 42f);
+            SetLeftTop(title.rectTransform, 120f, -30f, 480f, 42f);
             ThickenOutline(title, 2.2f);
 
             _dialogText = NyangrakUIKit.CreateComicText(
                 header, "MerchantDialog", DialogIdle,
                 16, FontStyle.Italic, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, true);
-            SetLeftTop(_dialogText.rectTransform, 106f, -78f, 480f, 24f);
+            SetLeftTop(_dialogText.rectTransform, 120f, -78f, 480f, 24f);
 
             // 지갑 배지
             RectTransform wallet = NyangrakUIKit.CreateComicBox(
@@ -591,10 +568,23 @@ namespace Nyangrak
 
         private void Update()
         {
-            float dt = Time.unscaledDeltaTime;
-            bool open = shopPanel != null && shopPanel.activeInHierarchy;
+            // GameManager가 늦게 생성되는 경우 재시도.
+            if (_gm == null)
+            {
+                _gm = GameManager.Instance;
+                if (_gm != null) Subscribe();
+            }
 
-            if (open && !_wasOpen) PlayOpenPop();
+            HandleCloseHotkeys();
+
+            float dt = Time.unscaledDeltaTime;
+            bool open = _panelTarget != null && _panelTarget.IsVisible;
+
+            if (open && !_wasOpen)
+            {
+                _openedFrame = Time.frameCount;
+                PlayOpenPop();
+            }
             _wasOpen = open;
 
             if (open && _cardRoot != null)
@@ -626,6 +616,24 @@ namespace Nyangrak
                 _dialogTimer -= dt;
                 if (_dialogTimer <= 0f && _dialogText != null) _dialogText.text = DialogIdle;
             }
+        }
+
+        /// <summary>상점이 열려 있을 때 G / Esc로 직접 닫는다. (여는 G 입력이 즉시 닫지 않도록 프레임 가드)</summary>
+        private void HandleCloseHotkeys()
+        {
+            if (_gm == null || _gm.CurrentState != GameState.Shop) return;
+
+            // 상점을 연 프레임의 G 입력은 무시한다.
+            if (_openedFrame == Time.frameCount) return;
+
+            Keyboard kb = Keyboard.current;
+            if (kb == null) return;
+
+            bool closePressed = kb.gKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame;
+            if (!closePressed) return;
+
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+            OnClose();
         }
 
         private void PlayOpenPop()
@@ -716,7 +724,14 @@ namespace Nyangrak
                 visual.priceText.text = maxed ? "MAX" : "장착 완료";
                 visual.priceText.color = NyangrakUIKit.InkBlack;
                 visual.priceText.fontSize = maxed ? 22 : 18;
-                if (visual.priceIcon != null) visual.priceIcon.color = NyangrakUIKit.InkBlack;
+
+                // 아이콘이 사라지므로 텍스트를 태그 안쪽 가운데로 다시 정렬한다.
+                visual.priceText.alignment = TextAnchor.MiddleCenter;
+                RectTransform rt = visual.priceText.rectTransform;
+                rt.offsetMin = new Vector2(8f, 2f);
+                rt.offsetMax = new Vector2(-8f, -2f);
+
+                if (visual.priceIcon != null) visual.priceIcon.gameObject.SetActive(false);
             }
             else if (affordable)
             {
@@ -724,7 +739,15 @@ namespace Nyangrak
                 visual.priceText.text = priceLabel;
                 visual.priceText.color = NyangrakUIKit.HazardYellow;
                 visual.priceText.fontSize = 20;
-                if (visual.priceIcon != null) visual.priceIcon.color = NyangrakUIKit.HazardYellow;
+                visual.priceText.alignment = TextAnchor.MiddleLeft;
+                RectTransform rt = visual.priceText.rectTransform;
+                rt.offsetMin = new Vector2(40f, 2f);
+                rt.offsetMax = new Vector2(-8f, -2f);
+                if (visual.priceIcon != null)
+                {
+                    visual.priceIcon.gameObject.SetActive(true);
+                    visual.priceIcon.color = NyangrakUIKit.HazardYellow;
+                }
             }
             else
             {
@@ -732,7 +755,15 @@ namespace Nyangrak
                 visual.priceText.text = priceLabel;
                 visual.priceText.color = new Color(0.52f, 0.55f, 0.62f, 1f);
                 visual.priceText.fontSize = 20;
-                if (visual.priceIcon != null) visual.priceIcon.color = new Color(0.5f, 0.53f, 0.6f, 1f);
+                visual.priceText.alignment = TextAnchor.MiddleLeft;
+                RectTransform rt = visual.priceText.rectTransform;
+                rt.offsetMin = new Vector2(40f, 2f);
+                rt.offsetMax = new Vector2(-8f, -2f);
+                if (visual.priceIcon != null)
+                {
+                    visual.priceIcon.gameObject.SetActive(true);
+                    visual.priceIcon.color = new Color(0.5f, 0.53f, 0.6f, 1f);
+                }
             }
         }
 
@@ -747,6 +778,7 @@ namespace Nyangrak
 
             if (_gm.TryBuyPollockWeapon(pollockPrice)) PlayPurchaseFeedback();
             RefreshUI();
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
         }
 
         private void OnBuyAlly()
@@ -756,6 +788,7 @@ namespace Nyangrak
 
             if (_gm.TryBuyAllyCat(allyPrice)) PlayPurchaseFeedback();
             RefreshUI();
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
         }
 
         private void OnBuyTuna()
@@ -765,6 +798,7 @@ namespace Nyangrak
 
             if (_gm.TryBuyTunaCan(tunaPrice)) PlayPurchaseFeedback();
             RefreshUI();
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
         }
 
         private void PlayPurchaseFeedback()
@@ -776,10 +810,7 @@ namespace Nyangrak
 
         private void OnClose()
         {
-            if (EventSystem.current != null)
-            {
-                EventSystem.current.SetSelectedGameObject(null);
-            }
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
 
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null) return;

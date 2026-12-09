@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -33,6 +34,14 @@ namespace Nyangrak
         public float staggerDuration = 0.35f;
         public float deathDelay = 2.2f;
 
+        /// <summary>살아있는 모든 일반 적. 아군 고양이가 매 프레임 씬 전체를 뒤지지 않도록 하는 레지스트리.</summary>
+        public static readonly HashSet<EnemyAI> ActiveEnemies = new HashSet<EnemyAI>();
+
+        private const float RepathInterval = 0.12f;
+        private const float MissingPlayerSearchInterval = 0.5f;
+
+        private readonly RaycastHit[] _wallCastHits = new RaycastHit[8];
+
         private NavMeshAgent _agent;
         private Collider[] _colliders;
         private Transform _player;
@@ -41,6 +50,9 @@ namespace Nyangrak
         private WorldHealthBarBridge _healthBar;
 
         private float _nextAttackTime;
+        private float _nextPlayerSearchTime;
+        private float _nextRepathTime;
+        private Vector3 _lastPathTarget;
         private float _stunTimer;
         private float _staggerTimer;
         private float _strafeTimer;
@@ -50,6 +62,9 @@ namespace Nyangrak
         private bool _dead;
         private bool _attacking;
         private bool _fallbackMoving;
+        private bool _healthBarResolved;
+        private bool _registeredZone1;
+        private bool _defeatedNotified;
 
         public float CurrentHP { get; private set; }
         public float MaxHP => maxHP;
@@ -59,7 +74,13 @@ namespace Nyangrak
         /// <summary>에이전트가 실제로 NavMesh 위에서 시뮬레이션 중인지.</summary>
         private bool AgentReady => _agent != null && _agent.enabled && _agent.isOnNavMesh;
 
-        private void Start()
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRegistry()
+        {
+            ActiveEnemies.Clear();
+        }
+
+        private void Awake()
         {
             CurrentHP = Mathf.Max(1f, maxHP);
 
@@ -73,14 +94,43 @@ namespace Nyangrak
                 _agent.stoppingDistance = Mathf.Max(0.2f, attackRange * 0.8f);
                 _agent.speed = moveSpeed;
             }
+        }
 
+        private void OnEnable()
+        {
+            if (!_dead) ActiveEnemies.Add(this);
+        }
+
+        private void OnDisable()
+        {
+            ActiveEnemies.Remove(this);
+            _attacking = false;
+            StopMoving();
+        }
+
+        private void Start()
+        {
             ResolveHealthBar();
             RefreshHealthBar();
 
             if (isZone1Enemy)
             {
+                _registeredZone1 = true;
                 GameManager.Instance?.RegisterZone1Enemy();
             }
+        }
+
+        private void OnDestroy()
+        {
+            ActiveEnemies.Remove(this);
+
+            // 살아있는 채로 파괴되면 1구간 카운트가 영구히 남아 바리케이드가 열리지 않는 소프트락이 된다.
+            if (_dead || _defeatedNotified || !_registeredZone1) return;
+            if (!gameObject.scene.isLoaded) return;
+            if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Playing) return;
+
+            _defeatedNotified = true;
+            GameManager.Instance.NotifyZone1EnemyDefeated();
         }
 
         private void Update()
@@ -89,17 +139,15 @@ namespace Nyangrak
 
             float dt = Time.deltaTime;
 
-            ApplyKnockback(dt);
-            if (_dead) return;
-
-            UpdateTimers(dt);
-
             if (!IsGameplayActive())
             {
                 StopMoving();
                 UpdateLocomotionAnim();
                 return;
             }
+
+            ApplyKnockback(dt);
+            UpdateTimers(dt);
 
             if (_stunTimer > 0f || _staggerTimer > 0f)
             {
@@ -165,18 +213,37 @@ namespace Nyangrak
             {
                 _agent.isStopped = false;
                 _agent.speed = moveSpeed;
-                _agent.SetDestination(_player.position);
+
+                Vector3 target = _player.position;
+                if (Time.time >= _nextRepathTime ||
+                    (target - _lastPathTarget).sqrMagnitude > 0.1225f)
+                {
+                    _nextRepathTime = Time.time + RepathInterval;
+                    _lastPathTarget = target;
+                    _agent.SetDestination(target);
+                }
             }
             else
             {
                 Vector3 dir = _player.position - transform.position;
                 dir.y = 0f;
-                if (dir.sqrMagnitude > 0.0001f)
+                float dist = dir.magnitude;
+                float stopDistance = Mathf.Max(0.2f, attackRange * 0.8f);
+
+                if (dist <= stopDistance || dist < 0.0001f) return;
+
+                Vector3 normalized = dir / dist;
+                float step = Mathf.Min(moveSpeed * Time.deltaTime, dist - stopDistance);
+                if (step <= 0f) return;
+
+                if (HasWallAhead(normalized, step + 0.2f))
                 {
-                    float step = moveSpeed * Time.deltaTime;
-                    transform.position += dir.normalized * Mathf.Min(step, dir.magnitude);
-                    _fallbackMoving = true;
+                    // 벽에 막히면 제자리에 멈춘다(벽 뚫고 플레이어에게 붙는 현상 방지).
+                    return;
                 }
+
+                transform.position += normalized * step;
+                _fallbackMoving = true;
             }
         }
 
@@ -188,6 +255,35 @@ namespace Nyangrak
                 _agent.isStopped = true;
                 _agent.ResetPath();
             }
+        }
+
+        /// <summary>폴백 이동 시 자기 콜라이더/피해 대상/아군을 무시하고 실제 벽만 감지한다.</summary>
+        private bool HasWallAhead(Vector3 direction, float distance)
+        {
+            int count = Physics.SphereCastNonAlloc(
+                transform.position + Vector3.up * 0.9f,
+                0.32f,
+                direction,
+                _wallCastHits,
+                distance,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < count; i++)
+            {
+                Collider col = _wallCastHits[i].collider;
+                if (col == null) continue;
+                if (col.transform == transform || col.transform.IsChildOf(transform)) continue;
+                if (col.GetComponentInParent<IDamageable>() != null) continue;
+                if (col.GetComponentInParent<AllyCatAI>() != null) continue;
+                if (col.GetComponentInParent<ShopNPC>() != null) continue;
+                if (col.GetComponentInParent<BottleCapPickup>() != null) continue;
+                if (_wallCastHits[i].normal.y > 0.55f) continue;
+
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>플레이어를 바라본 채 좌우 측면으로 스텝 이동한다(패싸움식 대치).</summary>
@@ -230,7 +326,6 @@ namespace Nyangrak
 
             if (AgentReady)
             {
-                _agent.isStopped = false;
                 _agent.Move(delta);
             }
             else
@@ -243,7 +338,7 @@ namespace Nyangrak
         {
             if (animator == null) return;
 
-            float norm = 0f;
+            float norm;
             if (AgentReady) norm = Mathf.Clamp01(_agent.velocity.magnitude / Mathf.Max(0.01f, moveSpeed));
             else norm = _fallbackMoving ? 1f : 0f;
 
@@ -273,7 +368,7 @@ namespace Nyangrak
             const float Windup = 0.36f;
             while (t < Windup)
             {
-                if (_dead || _stunTimer > 0f || _staggerTimer > 0f)
+                if (_dead || _stunTimer > 0f || _staggerTimer > 0f || !IsGameplayActive())
                 {
                     _attacking = false;
                     yield break;
@@ -293,21 +388,17 @@ namespace Nyangrak
                 3);
             SoundManager.Instance?.PlayPunch();
 
-            if (_player != null && IsPlayerAlive() && FlatDistance(_player.position) <= attackRange * 1.4f)
+            if (IsGameplayActive()
+                && _player != null
+                && IsPlayerAlive()
+                && FlatDistance(_player.position) <= attackRange * 1.4f)
             {
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
                 Vector3 knockback = FlatDirectionToPlayer() * 3.5f;
 
                 // 무적 회피/반격 자세 중이면 PlayerController가 연출을 처리한다.
-                // 데미지 텍스트는 PlayerController.TakeDamage가 출력하므로 여기서는 띄우지 않는다.
-                bool avoided = _playerController != null && (_playerController.IsInvulnerable || _playerController.IsParryActive);
+                // 데미지 텍스트/피격음/스파크는 PlayerController.TakeDamage가 담당하므로 여기서 중복 재생하지 않는다.
                 _playerDamageable?.TakeDamage(attackDamage, hitPoint, knockback, 0f, false);
-
-                if (!avoided)
-                {
-                    VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.45f, 0.3f), 8);
-                    SoundManager.Instance?.PlayHit();
-                }
             }
 
             // 3) 공격 후 좌우 스트레이핑으로 자리 재배치.
@@ -328,6 +419,7 @@ namespace Nyangrak
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.4f, 0.28f), 10);
 
             // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            int shownDamage = Mathf.Max(1, Mathf.RoundToInt(amount));
             Color damageColor;
             float damageScale;
             string damageLabel;
@@ -335,19 +427,19 @@ namespace Nyangrak
             {
                 damageColor = new Color(1f, 0.82f, 0.18f);
                 damageScale = 1.42f;
-                damageLabel = $"-{(int)amount}!";
+                damageLabel = $"-{shownDamage}!";
             }
             else if (amount >= 24f)
             {
                 damageColor = new Color(1f, 0.92f, 0.45f);
                 damageScale = 1.20f;
-                damageLabel = $"-{(int)amount}";
+                damageLabel = $"-{shownDamage}";
             }
             else
             {
                 damageColor = Color.white;
                 damageScale = 1.0f;
-                damageLabel = $"-{(int)amount}";
+                damageLabel = $"-{shownDamage}";
             }
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
 
@@ -411,6 +503,8 @@ namespace Nyangrak
             _dead = true;
             CurrentHP = 0f;
 
+            ActiveEnemies.Remove(this);
+
             StopAllCoroutines();
             _attacking = false;
             _knockbackVelocity = Vector3.zero;
@@ -442,8 +536,9 @@ namespace Nyangrak
 
             RefreshHealthBar();
 
-            if (isZone1Enemy)
+            if (isZone1Enemy && !_defeatedNotified)
             {
+                _defeatedNotified = true;
                 GameManager.Instance?.NotifyZone1EnemyDefeated();
             }
             GameManager.Instance?.SpawnBottleCapDrop(transform.position, bottleCapDrop);
@@ -462,7 +557,15 @@ namespace Nyangrak
 
         private void EnsurePlayer()
         {
-            if (_player != null) return;
+            if (_player != null)
+            {
+                if (_playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
+                if (_playerController == null) _playerController = _player.GetComponent<PlayerController>();
+                return;
+            }
+
+            if (Time.time < _nextPlayerSearchTime) return;
+            _nextPlayerSearchTime = Time.time + MissingPlayerSearchInterval;
 
             GameManager gm = GameManager.Instance;
             if (gm != null && gm.player != null) _player = gm.player.transform;
@@ -475,15 +578,20 @@ namespace Nyangrak
 
             if (_player != null)
             {
-                if (_playerDamageable == null) _playerDamageable = _player.GetComponent<IDamageable>();
-                if (_playerController == null) _playerController = _player.GetComponent<PlayerController>();
+                _playerDamageable = _player.GetComponent<IDamageable>();
+                _playerController = _player.GetComponent<PlayerController>();
             }
         }
 
         private bool IsPlayerAlive()
         {
             if (_player == null) return false;
-            if (_playerDamageable != null) return _playerDamageable.IsAlive;
+            if (_playerController != null) return _playerController.IsAlive;
+            if (_playerDamageable != null &&
+                !(_playerDamageable is UnityEngine.Object obj && obj == null))
+            {
+                return _playerDamageable.IsAlive;
+            }
             return true;
         }
 
@@ -508,12 +616,14 @@ namespace Nyangrak
 
         private void ResolveHealthBar()
         {
+            if (_healthBarResolved) return;
             _healthBar = WorldHealthBarBridge.Resolve(worldHealthBar, this);
+            _healthBarResolved = true;
         }
 
         private void RefreshHealthBar()
         {
-            if (_healthBar == null) ResolveHealthBar();
+            if (!_healthBarResolved) ResolveHealthBar();
             _healthBar?.Refresh(CurrentHP, MaxHP);
         }
 

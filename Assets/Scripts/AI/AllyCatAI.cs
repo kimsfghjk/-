@@ -25,6 +25,8 @@ namespace Nyangrak
         public float targetRefreshInterval = 0.35f;
         public float spawnHopHeight = 0.6f;
 
+        private const float RepathInterval = 0.12f;
+
         private NavMeshAgent _agent;
         private Transform _target;
         private IDamageable _targetDamageable;
@@ -34,10 +36,14 @@ namespace Nyangrak
         private float _lifeTimer;
         private float _nextTargetSearch;
         private float _nextAttackTime;
+        private float _nextRepathTime;
+        private Vector3 _lastPathTarget;
         private bool _initialized;
         private bool _leaving;
         private int _punchToggle;
         private float _fallbackMoveAmount;
+
+        private Coroutine _hopRoutine;
 
         // 부하 고양이는 공격 대상이 아니므로 IDamageable을 구현하지 않는다.
         // (플레이어 히트박스가 아군을 맞아도 피해가 들어가지 않는다.)
@@ -64,6 +70,15 @@ namespace Nyangrak
             _nextTargetSearch = 0f;
         }
 
+        private void OnDisable()
+        {
+            if (_hopRoutine != null)
+            {
+                StopCoroutine(_hopRoutine);
+                _hopRoutine = null;
+            }
+        }
+
         /// <summary>소환 직후 호출. 호출되지 않아도 기본 5초 뒤 자동 퇴장한다.</summary>
         public void Initialize(float duration = 5f)
         {
@@ -72,6 +87,12 @@ namespace Nyangrak
             _leaving = false;
             _initialized = true;
 
+            // 소환 위치가 NavMesh 밖이면 에이전트가 절대 따라오지 못하므로 가장 가까운 지점으로 워프한다.
+            if (_agent != null && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 3.5f, NavMesh.AllAreas))
+            {
+                _agent.Warp(hit.position);
+            }
+
             if (animator != null)
             {
                 animator.ClearLoopAction();
@@ -79,26 +100,38 @@ namespace Nyangrak
             }
 
             // 소환된 자리에서 살짝 튀어오르는 연출 (NavMeshAgent가 있으면 에이전트가 위치를 지배하므로 생략)
-            if (_agent == null) StartCoroutine(SpawnHopRoutine());
+            if (_agent == null)
+            {
+                if (_hopRoutine != null) StopCoroutine(_hopRoutine);
+                _hopRoutine = StartCoroutine(SpawnHopRoutine());
+            }
         }
 
         private IEnumerator SpawnHopRoutine()
         {
-            Vector3 start = transform.position;
+            // 시작 위치를 다시 스냅하지 않고, 현재 위치 기준의 오프셋만 더한다.
             float t = 0f;
             const float HopTime = 0.28f;
 
+            float previousOffset = 0f;
             while (t < HopTime)
             {
                 t += Time.deltaTime;
                 float p = Mathf.Clamp01(t / HopTime);
-                Vector3 pos = start;
-                pos.y += Mathf.Sin(p * Mathf.PI) * spawnHopHeight;
+                float offset = Mathf.Sin(p * Mathf.PI) * spawnHopHeight;
+
+                Vector3 pos = transform.position;
+                pos.y += offset - previousOffset;
                 transform.position = pos;
+                previousOffset = offset;
+
                 yield return null;
             }
 
-            transform.position = start;
+            Vector3 end = transform.position;
+            end.y -= previousOffset;
+            transform.position = end;
+            _hopRoutine = null;
         }
 
         private void Update()
@@ -129,7 +162,8 @@ namespace Nyangrak
                 return;
             }
 
-            if (Time.time >= _nextTargetSearch || !IsTargetValid())
+            bool targetLost = _target != null && !IsTargetValid();
+            if (Time.time >= _nextTargetSearch || targetLost)
             {
                 _nextTargetSearch = Time.time + targetRefreshInterval;
                 AcquireTarget();
@@ -173,7 +207,16 @@ namespace Nyangrak
             {
                 _agent.isStopped = false;
                 _agent.speed = moveSpeed;
-                _agent.SetDestination(_target.position);
+
+                Vector3 target = _target.position;
+                if (Time.time >= _nextRepathTime ||
+                    (target - _lastPathTarget).sqrMagnitude > 0.1225f)
+                {
+                    _nextRepathTime = Time.time + RepathInterval;
+                    _lastPathTarget = target;
+                    _agent.SetDestination(target);
+                }
+
                 _fallbackMoveAmount = _agent.velocity.magnitude;
             }
             else if (toTarget.sqrMagnitude > 0.0001f)
@@ -224,9 +267,19 @@ namespace Nyangrak
             animator?.PlayAction(alternate ? CatAnimationAction.Punch1 : CatAnimationAction.Punch2, 0.3f);
             SoundManager.Instance?.PlayPunch();
 
-            yield return new WaitForSeconds(0.12f);
+            float windup = 0.12f;
+            float t = 0f;
+            while (t < windup)
+            {
+                if (_leaving || !IsGameplayActive() || !IsTargetValid())
+                {
+                    yield break;
+                }
+                t += Time.deltaTime;
+                yield return null;
+            }
 
-            if (_leaving || !IsTargetValid())
+            if (_leaving || !IsGameplayActive() || !IsTargetValid())
             {
                 yield break;
             }
@@ -243,14 +296,14 @@ namespace Nyangrak
             knockback.y = 0f;
             knockback = knockback.sqrMagnitude > 0.0001f ? knockback.normalized * 2.5f : transform.forward * 2.5f;
 
-            _targetDamageable?.TakeDamage(attackDamage, hitPoint, knockback, 0f, true);
+            // 보스는 슈퍼아머(패턴 시전 중 경직 면역)를 유지하고, 일반 적만 경직시킨다.
+            bool isStagger = _targetBoss == null;
+            _targetDamageable?.TakeDamage(attackDamage, hitPoint, knockback, 0f, isStagger);
 
-            VFXHelper.SpawnHitSpark(hitPoint, new Color(0.55f, 1f, 0.65f), 7);
             VFXHelper.SpawnFloatingText(
                 hitPoint + Vector3.up * 1.0f,
                 Random.value > 0.5f ? "냥!" : "퍽!",
                 new Color(0.65f, 1f, 0.75f));
-            SoundManager.Instance?.PlayHit();
         }
 
         #endregion
@@ -274,12 +327,11 @@ namespace Nyangrak
             Vector3 origin = transform.position;
             float bestDist = float.MaxValue;
 
-            // 살아있는 일반 적 중 가장 가까운 대상
-            EnemyAI[] enemies = FindObjectsByType<EnemyAI>(FindObjectsInactive.Exclude);
-            foreach (var enemy in enemies)
+            // 살아있는 일반 적 중 가장 가까운 대상 (정적 레지스트리 순회 → GC 없음)
+            foreach (EnemyAI enemy in EnemyAI.ActiveEnemies)
             {
                 if (enemy == null || !enemy.IsAlive) continue;
-                if (enemy.transform.IsChildOf(transform.root)) continue;
+                if (enemy.transform.IsChildOf(transform)) continue;
 
                 float dist = FlatDistance(origin, enemy.transform.position);
                 if (dist < bestDist)
@@ -294,19 +346,16 @@ namespace Nyangrak
             if (_target != null) return;
 
             // 일반 적이 없으면 활성화된 보스
-            BossAI[] bosses = FindObjectsByType<BossAI>(FindObjectsInactive.Exclude);
-            foreach (var boss in bosses)
-            {
-                if (boss == null || !boss.IsActive || !boss.IsAlive) continue;
+            BossAI boss = GameManager.Instance != null ? GameManager.Instance.boss : null;
+            if (boss == null) return;
+            if (!boss.IsAlive || !boss.IsActive) return;
 
-                float dist = FlatDistance(origin, boss.transform.position);
-                if (dist < bestDist)
-                {
-                    bestDist = dist;
-                    _target = boss.transform;
-                    _targetBoss = boss;
-                    _targetDamageable = boss;
-                }
+            float bossDist = FlatDistance(origin, boss.transform.position);
+            if (bossDist < bestDist)
+            {
+                _target = boss.transform;
+                _targetBoss = boss;
+                _targetDamageable = boss;
             }
         }
 
@@ -340,7 +389,6 @@ namespace Nyangrak
             if (animator != null)
             {
                 animator.SetMoveSpeed(0f);
-                animator.SetLoopAction(CatAnimationAction.Dead);
             }
 
             Destroy(gameObject);

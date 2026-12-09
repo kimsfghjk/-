@@ -16,6 +16,14 @@ namespace Nyangrak
         public float skewX = -0.16f;
         public float skewY = 0f;
 
+#if UNITY_EDITOR
+        protected override void OnValidate()
+        {
+            base.OnValidate();
+            if (graphic != null) graphic.SetVerticesDirty();
+        }
+#endif
+
         public override void ModifyMesh(VertexHelper vh)
         {
             if (!IsActive() || vh.currentVertCount == 0) return;
@@ -74,6 +82,18 @@ namespace Nyangrak
             ApplyBorderColor(false);
         }
 
+        private void OnDisable()
+        {
+            _hovered = false;
+            _pressed = false;
+            ApplyBorderColor(false);
+            if (_cached)
+            {
+                transform.localScale = _baseScale;
+                transform.localRotation = _baseRot;
+            }
+        }
+
         private void CacheBase()
         {
             if (_cached) return;
@@ -122,15 +142,38 @@ namespace Nyangrak
         private void Update()
         {
             bool active = IsInteractable();
+            if (!active)
+            {
+                _hovered = false;
+                _pressed = false;
+                ApplyBorderColor(false);
+            }
+
             float targetMul = !active ? 1f : (_pressed ? pressScale : (_hovered ? hoverScale : 1f));
             float targetTilt = (active && _hovered && !_pressed) ? hoverTiltZ : 0f;
 
             float k = 1f - Mathf.Exp(-smoothSpeed * Time.unscaledDeltaTime);
-            transform.localScale = Vector3.Lerp(transform.localScale, _baseScale * targetMul, k);
-            transform.localRotation = Quaternion.Slerp(
-                transform.localRotation,
-                _baseRot * Quaternion.Euler(0f, 0f, targetTilt),
-                k);
+            Vector3 targetScale = _baseScale * targetMul;
+            if (Mathf.Abs(transform.localScale.x - targetScale.x) < 0.0005f &&
+                Mathf.Abs(transform.localScale.y - targetScale.y) < 0.0005f &&
+                Mathf.Abs(transform.localScale.z - targetScale.z) < 0.0005f)
+            {
+                if (transform.localScale != targetScale) transform.localScale = targetScale;
+            }
+            else
+            {
+                transform.localScale = Vector3.Lerp(transform.localScale, targetScale, k);
+            }
+
+            Quaternion targetRot = _baseRot * Quaternion.Euler(0f, 0f, targetTilt);
+            if (Quaternion.Angle(transform.localRotation, targetRot) < 0.0005f)
+            {
+                if (transform.localRotation != targetRot) transform.localRotation = targetRot;
+            }
+            else
+            {
+                transform.localRotation = Quaternion.Slerp(transform.localRotation, targetRot, k);
+            }
         }
     }
 
@@ -164,6 +207,60 @@ namespace Nyangrak
         private static Sprite _diagonalSheenSprite;
 
         private static readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
+        private static readonly List<Texture2D> _proceduralTextures = new List<Texture2D>();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            // 플레이 모드 진입 시 남아 있을 수 있는 정적 참조를 먼저 끊는다.
+            _spriteCache.Clear();
+            _proceduralTextures.Clear();
+            _whiteSprite = null;
+            _hazardYellowSprite = null;
+            _hazardCrimsonSprite = null;
+            _halftoneSprite = null;
+            _diagonalSheenSprite = null;
+
+            Application.quitting -= ResetStaticStateInternal;
+            Application.quitting += ResetStaticStateInternal;
+        }
+
+        private static void ResetStaticStateInternal()
+        {
+            Application.quitting -= ResetStaticStateInternal;
+
+            for (int i = 0; i < _proceduralTextures.Count; i++)
+            {
+                Texture2D tex = _proceduralTextures[i];
+                if (tex != null) Object.Destroy(tex);
+            }
+            _proceduralTextures.Clear();
+
+            DestroySprite(ref _whiteSprite);
+            DestroySprite(ref _hazardYellowSprite);
+            DestroySprite(ref _hazardCrimsonSprite);
+            DestroySprite(ref _halftoneSprite);
+            DestroySprite(ref _diagonalSheenSprite);
+
+            _spriteCache.Clear();
+        }
+
+        private static void DestroySprite(ref Sprite sprite)
+        {
+            if (sprite == null)
+            {
+                sprite = null;
+                return;
+            }
+            Object.Destroy(sprite);
+            sprite = null;
+        }
+
+        private static Texture2D TrackTexture(Texture2D tex)
+        {
+            if (tex != null) _proceduralTextures.Add(tex);
+            return tex;
+        }
 
         // ──────────────────────────────────────────────
         // Resource Sprites (Icons & Portraits)
@@ -185,7 +282,8 @@ namespace Nyangrak
 
         private static Sprite LoadCachedSprite(string resourcePath)
         {
-            if (_spriteCache.TryGetValue(resourcePath, out Sprite cached)) return cached;
+            if (_spriteCache.TryGetValue(resourcePath, out Sprite cached) && cached != null) return cached;
+
             Sprite loaded = Resources.Load<Sprite>(resourcePath);
             if (loaded == null)
             {
@@ -193,9 +291,12 @@ namespace Nyangrak
                 if (tex != null)
                 {
                     loaded = Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
+                    if (loaded != null) loaded.hideFlags = HideFlags.HideAndDontSave;
                 }
             }
-            _spriteCache[resourcePath] = loaded;
+
+            // Only cache sprites that actually resolved, so a missing icon can be retried later.
+            if (loaded != null) _spriteCache[resourcePath] = loaded;
             return loaded;
         }
 
@@ -206,17 +307,17 @@ namespace Nyangrak
         public static Sprite GetWhiteSprite()
         {
             if (_whiteSprite != null) return _whiteSprite;
-            Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false)
+            Texture2D tex = TrackTexture(new Texture2D(4, 4, TextureFormat.RGBA32, false)
             {
                 name = "UIKit_White",
                 hideFlags = HideFlags.HideAndDontSave
-            };
+            });
             Color32[] px = new Color32[16];
             for (int i = 0; i < px.Length; i++) px[i] = new Color32(255, 255, 255, 255);
             tex.SetPixels32(px);
             tex.Apply();
-            _whiteSprite = Sprite.Create(tex, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f), 100f);
-            _whiteSprite.hideFlags = HideFlags.HideAndDontSave;
+            _whiteSprite = Sprite.Create(tex, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+            if (_whiteSprite != null) _whiteSprite.hideFlags = HideFlags.HideAndDontSave;
             return _whiteSprite;
         }
 
@@ -228,17 +329,17 @@ namespace Nyangrak
 
             const int w = 256;
             const int h = 32;
-            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            Texture2D tex = TrackTexture(new Texture2D(w, h, TextureFormat.RGBA32, false)
             {
                 name = crimson ? "UIKit_HazardCrimson" : "UIKit_HazardYellow",
                 wrapMode = TextureWrapMode.Repeat,
                 filterMode = FilterMode.Bilinear,
                 hideFlags = HideFlags.HideAndDontSave
-            };
+            });
 
-            Color stripeA = crimson ? AlleyCrimson : HazardYellow;
-            Color stripeB = InkBlack;
-            Color[] px = new Color[w * h];
+            Color32 stripeA = crimson ? (Color32)AlleyCrimson : (Color32)HazardYellow;
+            Color32 stripeB = (Color32)InkBlack;
+            Color32[] px = new Color32[w * h];
             for (int y = 0; y < h; y++)
             {
                 for (int x = 0; x < w; x++)
@@ -247,11 +348,11 @@ namespace Nyangrak
                     px[y * w + x] = band == 0 ? stripeA : stripeB;
                 }
             }
-            tex.SetPixels(px);
+            tex.SetPixels32(px);
             tex.Apply();
 
-            Sprite sp = Sprite.Create(tex, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f);
-            sp.hideFlags = HideFlags.HideAndDontSave;
+            Sprite sp = Sprite.Create(tex, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+            if (sp != null) sp.hideFlags = HideFlags.HideAndDontSave;
             if (crimson) _hazardCrimsonSprite = sp;
             else _hazardYellowSprite = sp;
             return sp;
@@ -263,15 +364,15 @@ namespace Nyangrak
             if (_halftoneSprite != null) return _halftoneSprite;
 
             const int size = 256;
-            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            Texture2D tex = TrackTexture(new Texture2D(size, size, TextureFormat.RGBA32, false)
             {
                 name = "UIKit_Halftone",
                 wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Bilinear,
                 hideFlags = HideFlags.HideAndDontSave
-            };
+            });
 
-            Color[] px = new Color[size * size];
+            Color32[] px = new Color32[size * size];
             const float cell = 8f;
             for (int y = 0; y < size; y++)
             {
@@ -286,15 +387,15 @@ namespace Nyangrak
                     float dist = Mathf.Sqrt(cx * cx + cy * cy);
                     float radius = 0.30f * falloff;
                     float aa = Mathf.Clamp01((radius - dist) * 10f);
-                    float alpha = aa * 0.14f * falloff;
-                    px[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                    byte alpha = (byte)Mathf.Clamp(Mathf.RoundToInt(aa * 0.14f * falloff * 255f), 0, 255);
+                    px[y * size + x] = new Color32(255, 255, 255, alpha);
                 }
             }
-            tex.SetPixels(px);
+            tex.SetPixels32(px);
             tex.Apply();
 
             _halftoneSprite = Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
-            _halftoneSprite.hideFlags = HideFlags.HideAndDontSave;
+            if (_halftoneSprite != null) _halftoneSprite.hideFlags = HideFlags.HideAndDontSave;
             return _halftoneSprite;
         }
 
@@ -305,28 +406,29 @@ namespace Nyangrak
 
             const int w = 64;
             const int h = 32;
-            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            Texture2D tex = TrackTexture(new Texture2D(w, h, TextureFormat.RGBA32, false)
             {
                 name = "UIKit_BarSheen",
                 wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Bilinear,
                 hideFlags = HideFlags.HideAndDontSave
-            };
-            Color[] px = new Color[w * h];
+            });
+            Color32[] px = new Color32[w * h];
             for (int y = 0; y < h; y++)
             {
                 float ny = y / (float)(h - 1);
                 float a = ny > 0.52f ? Mathf.Lerp(0.06f, 0.28f, (ny - 0.52f) / 0.48f) : 0f;
+                byte alpha = (byte)Mathf.Clamp(Mathf.RoundToInt(a * 255f), 0, 255);
                 for (int x = 0; x < w; x++)
                 {
-                    px[y * w + x] = new Color(1f, 1f, 1f, a);
+                    px[y * w + x] = new Color32(255, 255, 255, alpha);
                 }
             }
-            tex.SetPixels(px);
+            tex.SetPixels32(px);
             tex.Apply();
 
             _diagonalSheenSprite = Sprite.Create(tex, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f);
-            _diagonalSheenSprite.hideFlags = HideFlags.HideAndDontSave;
+            if (_diagonalSheenSprite != null) _diagonalSheenSprite.hideFlags = HideFlags.HideAndDontSave;
             return _diagonalSheenSprite;
         }
 
@@ -359,7 +461,80 @@ namespace Nyangrak
             if (sk == null) sk = g.gameObject.AddComponent<UISkew>();
             sk.skewX = skewX;
             sk.skewY = 0f;
+            g.SetVerticesDirty();
             return sk;
+        }
+
+        /// <summary>
+        /// Shared show/hide wrapper for UI panels that may or may not contain the owning
+        /// MonoBehaviour. Switches to CanvasGroup alpha when deactivating would kill the script.
+        /// </summary>
+        public sealed class UIPanelTarget
+        {
+            private readonly GameObject _go;
+            private readonly CanvasGroup _group;
+            private bool _visible;
+
+            public UIPanelTarget(GameObject go, Transform self)
+            {
+                _go = go;
+                if (go == null)
+                {
+                    _group = null;
+                    return;
+                }
+
+                bool containsSelf = self != null && (go.transform == self || self.IsChildOf(go.transform));
+                if (!containsSelf)
+                {
+                    _visible = go.activeInHierarchy;
+                    _group = null;
+                    return;
+                }
+
+                _group = go.GetComponent<CanvasGroup>();
+                if (_group == null) _group = go.AddComponent<CanvasGroup>();
+
+                // 씬에 저장된 초기 상태를 그대로 존중한다. (여기서 강제로 켜지 않는다)
+                _visible = go.activeSelf && _group.alpha > 0.5f;
+                _group.alpha = _visible ? 1f : 0f;
+                _group.interactable = _visible;
+                _group.blocksRaycasts = _visible;
+            }
+
+            public bool IsVisible
+            {
+                get
+                {
+                    if (_go == null) return false;
+                    // CanvasGroup을 쓰지 않는 경우 외부 SetActive 변경도 그대로 반영한다.
+                    return _group != null ? _visible : _go.activeInHierarchy;
+                }
+            }
+
+            public void Set(bool visible)
+            {
+                _visible = visible;
+                ApplyVisible(visible);
+            }
+
+            private void ApplyVisible(bool visible)
+            {
+                if (_go == null) return;
+
+                if (_group != null)
+                {
+                    // CanvasGroup 모드에서는 오브젝트를 항상 켜 두어야 소유 스크립트가 살아 있다.
+                    if (!_go.activeSelf) _go.SetActive(true);
+                    _group.alpha = visible ? 1f : 0f;
+                    _group.interactable = visible;
+                    _group.blocksRaycasts = visible;
+                }
+                else if (_go.activeSelf != visible)
+                {
+                    _go.SetActive(visible);
+                }
+            }
         }
 
         public static Image AddSolidImage(RectTransform rt, Color color, Sprite sprite = null, bool raycast = false)

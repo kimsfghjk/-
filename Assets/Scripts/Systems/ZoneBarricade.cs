@@ -1,5 +1,6 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace Nyangrak
 {
@@ -29,10 +30,7 @@ namespace Nyangrak
             if (_isOpen) return;
             _isOpen = true;
 
-            if (blockingCollider != null)
-            {
-                blockingCollider.enabled = false;
-            }
+            DisableBlockers();
 
             if (!isActiveAndEnabled)
             {
@@ -41,6 +39,31 @@ namespace Nyangrak
             }
 
             StartCoroutine(OpenRoutine());
+        }
+
+        private void OnDisable()
+        {
+            // 연출 도중 오브젝트가 비활성화되면 조각이 하늘에 남으므로 즉시 정리한다.
+            if (_isOpen) HidePiecesImmediately();
+        }
+
+        /// <summary>통행 콜라이더/자식 충돌체/NavMeshObstacle을 모두 끈다(길이 실제로 열리도록).</summary>
+        private void DisableBlockers()
+        {
+            if (blockingCollider != null) blockingCollider.enabled = false;
+
+            NavMeshObstacle[] obstacles = GetComponentsInChildren<NavMeshObstacle>(true);
+            for (int i = 0; i < obstacles.Length; i++)
+            {
+                if (obstacles[i] != null) obstacles[i].enabled = false;
+            }
+
+            Collider[] colliders = GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                Collider col = colliders[i];
+                if (col != null && col != blockingCollider) col.enabled = false;
+            }
         }
 
         private void HidePiecesImmediately()
@@ -63,6 +86,10 @@ namespace Nyangrak
             Vector3[] endPositions = new Vector3[pieces.Length];
             Vector3[] tumbleAxes = new Vector3[pieces.Length];
 
+            // 월드 축이 아니라 바리케이드 로컬 기준으로 퍼지게 해서 배치 회전과 무관하게 자연스럽게 만든다.
+            Vector3 right = transform.right;
+            Vector3 forward = transform.forward;
+
             for (int i = 0; i < pieces.Length; i++)
             {
                 GameObject piece = pieces[i];
@@ -74,9 +101,14 @@ namespace Nyangrak
 
                 startPositions[i] = start;
                 startRotations[i] = piece.transform.rotation;
-                endPositions[i] = start + new Vector3(side * flyOutDistance, flyOutHeight, zSpread);
-                tumbleAxes[i] = new Vector3(0f, 0f, side);
+                endPositions[i] = start + right * (side * flyOutDistance) + Vector3.up * flyOutHeight + forward * zSpread;
+                tumbleAxes[i] = forward * side;
             }
+
+            // 출발 시점에 먼지/버스트를 터뜨려 "부서져 날아간다"는 인상을 준다.
+            Color dustColor = new Color(0.72f, 0.66f, 0.55f);
+            VFXHelper.SpawnDustPuff(center, dustColor);
+            VFXHelper.SpawnShockwaveRing(center, new Color(0.9f, 0.82f, 0.6f), flyOutDistance);
 
             float elapsed = 0f;
             while (elapsed < openDuration)
@@ -94,8 +126,11 @@ namespace Nyangrak
                     position.y += Mathf.Sin(eased * Mathf.PI) * 0.35f;
 
                     piece.transform.position = position;
-                    piece.transform.rotation = startRotations[i] *
-                        Quaternion.AngleAxis(tumbleDegrees * eased, tumbleAxes[i]);
+                    if (tumbleAxes[i].sqrMagnitude > 0.0001f)
+                    {
+                        piece.transform.rotation = startRotations[i] *
+                            Quaternion.AngleAxis(tumbleDegrees * eased, tumbleAxes[i].normalized);
+                    }
                 }
 
                 yield return null;
@@ -109,10 +144,8 @@ namespace Nyangrak
                 }
             }
 
-            Color dustColor = new Color(0.72f, 0.66f, 0.55f);
-            VFXHelper.SpawnDustPuff(center, dustColor);
-            VFXHelper.SpawnDustPuff(center + Vector3.left * 2.2f, dustColor);
-            VFXHelper.SpawnDustPuff(center + Vector3.right * 2.2f, dustColor);
+            VFXHelper.SpawnDustPuff(center + right * -2.2f, dustColor);
+            VFXHelper.SpawnDustPuff(center + right * 2.2f, dustColor);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "통로 개방!", Color.yellow);
         }
     }
