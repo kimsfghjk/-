@@ -45,6 +45,18 @@ namespace Nyangrak
         [Header("경고 표시 색상")]
         public Color dangerColor = new Color(1f, 0.15f, 0.1f, 0.55f);
 
+        [Header("보스 역할 / 증원")]
+        [Tooltip("최종 보스면 true. false면 중간 보스(짧은 인트로, 쓰러짐 연출, 보틀캡 드롭)로 동작한다.")]
+        public bool isFinalBoss = true;
+        [Tooltip("중간 보스 사망 시 뿌릴 보틀캡 총량. 4개 픽업으로 분산 배치된다.")]
+        public int bottleCapDrop = 0;
+        [Tooltip("인트로 배너 문구. 비워두면 기본 문구를 사용한다.")]
+        public string introBanner = "";
+        [Tooltip("Phase 2 진입 배너 문구. 비워두면 기본 문구를 사용한다.")]
+        public string phase2Banner = "";
+        [Tooltip("Phase 2 진입 시 함께 등장하는 호위 적들. 시작 시 자동으로 숨겨진다.")]
+        public EnemyAI[] phase2Summons;
+
         private const float ChargeWarningWidth = 2.6f;
         private const float ChargeHitRadius = 1.35f;
         private const float ChargeFloorHeight = 0.14f;
@@ -60,6 +72,7 @@ namespace Nyangrak
         private PlayerController _playerController;
         private WorldHealthBarBridge _healthBar;
         private bool _healthBarResolved;
+        private ZoneEncounter _encounter;
 
         private LineRenderer _chargeLine;
         private Material _dangerMaterial;
@@ -104,6 +117,15 @@ namespace Nyangrak
             }
 
             CreateWarningVisuals();
+
+            // Phase 2 호위대는 등장 전까지 숨겨둔다.
+            if (phase2Summons != null)
+            {
+                foreach (EnemyAI summon in phase2Summons)
+                {
+                    if (summon != null) summon.gameObject.SetActive(false);
+                }
+            }
         }
 
         private void Start()
@@ -154,6 +176,12 @@ namespace Nyangrak
             }
             StopMoving();
             HideWarningVisuals();
+        }
+
+        /// <summary>소속 구간 전투(ZoneEncounter)를 등록한다. 중간 보스 웨이브에서 사용.</summary>
+        public void SetEncounter(ZoneEncounter encounter)
+        {
+            _encounter = encounter;
         }
 
         #endregion
@@ -559,7 +587,9 @@ namespace Nyangrak
             {
                 if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Playing)
                 {
-                    GameManager.Instance.TriggerBossIntro(this);
+                    // 중간 보스는 짧은 전용 인트로를, 최종 보스는 기존 풀 인트로를 사용한다.
+                    if (isFinalBoss) GameManager.Instance.TriggerBossIntro(this);
+                    else GameManager.Instance.TriggerMiniBossIntro(this);
                 }
                 return;
             }
@@ -656,13 +686,44 @@ namespace Nyangrak
             VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.22f, 0.10f), 4.2f);
             VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.28f, 0.12f), 4.6f);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3f, "도핑 츄르 폭주!!", new Color(1f, 0.25f, 0.15f));
-            GameManager.Instance?.ShowBanner("뚱호가 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!", 3.2f);
+
+            string phase2Message = !string.IsNullOrEmpty(phase2Banner)
+                ? phase2Banner
+                : $"{bossName}이(가) 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!";
+            GameManager.Instance?.ShowBanner(phase2Message, 3.2f);
             GameManager.Instance?.cameraController?.Shake(0.45f, 0.35f);
             GameManager.Instance?.cameraController?.PulseFov(-8f, 0.35f);
 
             if (_agent != null) _agent.speed = moveSpeed * SpeedMult;
 
+            SpawnPhase2Summons();
+
             NotifyHealth();
+        }
+
+        /// <summary>Phase 2 진입 시 숨겨뒀던 호위대를 소환한다.</summary>
+        private void SpawnPhase2Summons()
+        {
+            if (phase2Summons == null) return;
+
+            bool spawned = false;
+            foreach (EnemyAI summon in phase2Summons)
+            {
+                if (summon == null) continue;
+
+                if (!summon.gameObject.activeSelf) summon.gameObject.SetActive(true);
+                summon.detectRange = Mathf.Max(summon.detectRange, 36f);
+                // 호위대는 1구간 레거시 카운트와 무관한 별도 적으로 취급한다.
+                summon.isZone1Enemy = false;
+                VFXHelper.SpawnSkillCastBurst(summon.transform.position, new Color(1f, 0.3f, 0.15f), 2.2f);
+                spawned = true;
+            }
+
+            if (spawned)
+            {
+                SoundManager.Instance?.PlaySwarmSummon();
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3.6f, "호위대 소환!!", new Color(1f, 0.55f, 0.2f), 1.35f);
+            }
         }
 
         private void Die()
@@ -706,7 +767,8 @@ namespace Nyangrak
                 animator.SetMoveSpeed(0f);
                 animator.SetFuryMode(false);
                 animator.ClearLoopAction();
-                animator.SetLoopAction(CatAnimationAction.Surrender);
+                // 최종 보스는 백기(항복), 중간 보스는 쓰러짐 연출.
+                animator.SetLoopAction(isFinalBoss ? CatAnimationAction.Surrender : CatAnimationAction.Dead);
             }
 
             VFXHelper.SpawnDustPuff(transform.position);
@@ -714,7 +776,77 @@ namespace Nyangrak
 
             RefreshHealthBar();
             NotifyHealth();
-            GameManager.Instance?.NotifyBossDefeated();
+
+            if (isFinalBoss)
+            {
+                // 승리 슬로우모션 동안 호위대가 플레이어를 때리지 못하게 즉시 무력화한다.
+                PacifyPhase2Summons();
+                GameManager.Instance?.NotifyBossDefeated();
+            }
+            else
+            {
+                VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.72f, 0.18f), 4.0f);
+                DropBottleCapScatter();
+                GameManager.Instance?.NotifyMiniBossDefeated(this);
+                _encounter?.NotifyMemberDefeated(this);
+                Destroy(gameObject, 2.6f);
+            }
+        }
+
+        /// <summary>생존한 Phase 2 호위대를 전투 불가 상태로 만든다(항복 연출).</summary>
+        private void PacifyPhase2Summons()
+        {
+            if (phase2Summons == null) return;
+
+            foreach (EnemyAI summon in phase2Summons)
+            {
+                if (summon == null) continue;
+
+                summon.enabled = false;
+
+                NavMeshAgent summonAgent = summon.GetComponent<NavMeshAgent>();
+                if (summonAgent != null)
+                {
+                    if (summonAgent.enabled && summonAgent.isOnNavMesh)
+                    {
+                        summonAgent.isStopped = true;
+                        summonAgent.ResetPath();
+                    }
+                    summonAgent.enabled = false;
+                }
+
+                Collider[] summonColliders = summon.GetComponentsInChildren<Collider>(true);
+                foreach (var col in summonColliders)
+                {
+                    if (col != null) col.enabled = false;
+                }
+
+                CatProceduralAnimator summonAnimator = summon.GetComponentInChildren<CatProceduralAnimator>(true);
+                if (summonAnimator != null)
+                {
+                    summonAnimator.SetMoveSpeed(0f);
+                    summonAnimator.ClearLoopAction();
+                    summonAnimator.SetLoopAction(CatAnimationAction.Surrender);
+                }
+            }
+        }
+
+        /// <summary>중간 보스 처치 보상: 보틀캡을 4개 픽업으로 쪼개 주변에 뿌린다.</summary>
+        private void DropBottleCapScatter()
+        {
+            if (bottleCapDrop <= 0) return;
+
+            const int PickupCount = 4;
+            int baseValue = bottleCapDrop / PickupCount;
+            int remainder = bottleCapDrop - baseValue * PickupCount;
+
+            for (int i = 0; i < PickupCount; i++)
+            {
+                float angle = (i / (float)PickupCount) * Mathf.PI * 2f + Random.Range(-0.35f, 0.35f);
+                Vector3 dropPos = transform.position + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * 1.2f;
+                int value = baseValue + (i == 0 ? remainder : 0);
+                GameManager.Instance?.SpawnBottleCapDrop(dropPos, Mathf.Max(1, value));
+            }
         }
 
         private void UpdateTimers(float dt)

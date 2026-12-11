@@ -44,15 +44,26 @@ namespace Nyangrak
         /// <summary>승리/게임오버가 이미 확정됐는지. 두 연출이 동시에 겹치지 않도록 잠근다.</summary>
         public bool IsOutcomeLocked { get; private set; }
 
+        public int TotalEnemiesDefeated { get; private set; }
+        public int CurrentZoneIndex { get; private set; } = 1;
+        public int TotalZones => 5;
+        public string CurrentObjectiveTitle { get; private set; } = "1구간: 골목 입구";
+        public string CurrentObjectiveDetail { get; private set; } = "적대 고양이를 처치하고 바리케이드를 돌파하라!";
+        /// <summary>현재 인트로/전투 중인 보스(최종/중간 보스 공통).</summary>
+        public BossAI ActiveBoss { get; private set; }
+
         public event Action<GameState> OnStateChanged;
         public event Action OnResourcesChanged;
         public event Action<string, float> OnBannerMessage;
         public event Action<bool, string> OnInteractPromptChanged;
         public event Action<string, float, float, bool> OnBossHealthChanged;
         public event Action<bool> OnBossBarVisibilityChanged;
+        public event Action<string, string, int, int> OnObjectiveChanged;
 
         private bool _bossIntroTriggered;
         private static bool _autoStartOnLoad;
+        private readonly HashSet<BossAI> _triggeredMiniBosses = new HashSet<BossAI>();
+        private ZoneEncounter _activeEncounter;
 
         // 여러 시스템(Victory 슬로우모션 / BulletTime / HitStop)이 Time.timeScale을
         // 직접 덮어쓰며 경쟁하던 문제를 한 곳에서 조율한다. 가장 느린 배율이 항상 이긴다.
@@ -80,6 +91,14 @@ namespace Nyangrak
             IsOutcomeLocked = false;
             ClearTimeScaleOverrides();
 
+            TotalEnemiesDefeated = 0;
+            CurrentZoneIndex = 1;
+            ActiveBoss = null;
+            CurrentObjectiveTitle = "1구간: 골목 입구";
+            CurrentObjectiveDetail = "적대 고양이를 처치하고 바리케이드를 돌파하라!";
+            _triggeredMiniBosses.Clear();
+            _activeEncounter = null;
+
             BottleCaps = startingBottleCaps;
             TunaCans = startingTunaCans;
             AllyCount = Mathf.Clamp(startingAllyCount, 1, MaxAllyCount);
@@ -94,7 +113,20 @@ namespace Nyangrak
             if (playerCombat == null && player != null) playerCombat = player.GetComponent<PlayerCombat>();
             if (cameraController == null) cameraController = FindAnyObjectByType<ThirdPersonCamera>();
             if (zoneBarricade == null) zoneBarricade = FindAnyObjectByType<ZoneBarricade>();
-            if (boss == null) boss = FindAnyObjectByType<BossAI>();
+            if (boss == null)
+            {
+                // 중간 보스와 최종 보스가 같은 씬에 있을 수 있으므로 최종 보스를 우선 선택한다.
+                BossAI[] bossCandidates = FindObjectsByType<BossAI>();
+                foreach (BossAI candidate in bossCandidates)
+                {
+                    if (candidate != null && candidate.isFinalBoss)
+                    {
+                        boss = candidate;
+                        break;
+                    }
+                }
+                if (boss == null) boss = FindAnyObjectByType<BossAI>();
+            }
 
             SetState(GameState.Title);
             OnResourcesChanged?.Invoke();
@@ -219,8 +251,30 @@ namespace Nyangrak
                 cameraController.SetYaw(player.transform.eulerAngles.y);
             }
             SetState(GameState.Playing);
-            ShowBanner("1구간: 골목 입구 — 적대 고양이 3마리를 처치하라!", 3.2f);
-            SoundManager.Instance?.PlaySwarmSummon();
+
+            // 게임 시작과 동시에 열리는 구간 전투가 있으면 목표/배너를 그쪽이 전담한다.
+            ZoneEncounter firstEncounter = null;
+            ZoneEncounter[] encounters = FindObjectsByType<ZoneEncounter>();
+            foreach (ZoneEncounter encounter in encounters)
+            {
+                if (encounter != null && encounter.startOnGameStart)
+                {
+                    firstEncounter = encounter;
+                    break;
+                }
+            }
+
+            if (firstEncounter != null)
+            {
+                firstEncounter.StartEncounter();
+            }
+            else
+            {
+                ShowBanner("1구간: 골목 입구 — 적대 고양이 3마리를 처치하라!", 3.2f);
+                SetObjective("1구간: 골목 입구", "적대 고양이 3마리 처치", 1);
+            }
+            SoundManager.Instance?.PlayCatMeow(0.98f, 1.12f);
+            SoundManager.Instance?.PlaySkillCast();
         }
 
         public void RestartGame()
@@ -357,9 +411,97 @@ namespace Nyangrak
                     zoneBarricade.OpenBarricade();
                 }
                 ShowBanner("길막 바리케이드 돌파! 2구간 양말이 암시장으로 전진하라!", 3.5f);
-                SoundManager.Instance?.PlayBossRoar();
+                SoundManager.Instance?.PlayZoneClear();
                 cameraController?.Shake(0.35f, 0.3f);
             }
+        }
+
+        // ==================== 구간 진행 / 목표 / 중간 보스 ====================
+
+        /// <summary>현재 목표를 갱신하고 UI 구독자에게 알린다. zoneIndex가 1 이상이면 현재 구역도 갱신한다.</summary>
+        public void SetObjective(string title, string detail, int zoneIndex = -1)
+        {
+            CurrentObjectiveTitle = title;
+            CurrentObjectiveDetail = detail;
+            if (zoneIndex >= 1)
+            {
+                CurrentZoneIndex = Mathf.Clamp(zoneIndex, 1, TotalZones);
+            }
+            OnObjectiveChanged?.Invoke(CurrentObjectiveTitle, CurrentObjectiveDetail, CurrentZoneIndex, TotalZones);
+        }
+
+        /// <summary>모든 적 처치(일반/엘리트/보스 포함)를 집계한다.</summary>
+        public void NotifyAnyEnemyDefeated()
+        {
+            TotalEnemiesDefeated++;
+        }
+
+        /// <summary>현재 진행 중인 구간 전투(ZoneEncounter)를 등록한다.</summary>
+        public void SetActiveEncounter(ZoneEncounter encounter)
+        {
+            _activeEncounter = encounter;
+        }
+
+        /// <summary>구간 전투 클리어 통지. 1구간이면 레거시 바리케이드 상태도 함께 연다.</summary>
+        public void NotifyEncounterCleared(ZoneEncounter encounter)
+        {
+            if (encounter != null && encounter.zoneNumber == 1)
+            {
+                IsBarricadeOpen = true;
+            }
+            if (_activeEncounter == encounter)
+            {
+                _activeEncounter = null;
+            }
+        }
+
+        /// <summary>중간 보스 인트로(짧은 연출). 보스바를 띄우고 1.35초 후 전투를 시작한다.</summary>
+        public void TriggerMiniBossIntro(BossAI miniBoss)
+        {
+            if (miniBoss == null || !miniBoss.IsAlive || _triggeredMiniBosses.Contains(miniBoss)) return;
+            if (CurrentState != GameState.Playing) return;
+
+            _triggeredMiniBosses.Add(miniBoss);
+            ActiveBoss = miniBoss;
+            StartCoroutine(MiniBossIntroRoutine(miniBoss));
+        }
+
+        private IEnumerator MiniBossIntroRoutine(BossAI miniBoss)
+        {
+            SetState(GameState.BossIntro);
+            IsBossFightActive = true;
+            OnBossBarVisibilityChanged?.Invoke(true);
+            NotifyBossHealthChanged(miniBoss.bossName, miniBoss.CurrentHP, miniBoss.MaxHP, miniBoss.IsPhase2);
+
+            string banner = !string.IsNullOrEmpty(miniBoss.introBanner)
+                ? miniBoss.introBanner
+                : $"중간 보스 '{miniBoss.bossName}' 등장!!";
+            ShowBanner(banner, 2.8f);
+            SoundManager.Instance?.PlayBossRoar();
+            cameraController?.Shake(0.32f, 0.28f);
+
+            yield return new WaitForSeconds(1.35f);
+
+            if (CurrentState == GameState.BossIntro)
+            {
+                SetState(GameState.Playing);
+                miniBoss?.ActivateBoss();
+            }
+        }
+
+        /// <summary>중간 보스 격파 처리. 최종 보스의 승리 연출과 달리 캠페인 전투를 계속 진행한다.</summary>
+        public void NotifyMiniBossDefeated(BossAI miniBoss)
+        {
+            TotalEnemiesDefeated++;
+            if (ActiveBoss == miniBoss)
+            {
+                ActiveBoss = null;
+            }
+            IsBossFightActive = false;
+            OnBossBarVisibilityChanged?.Invoke(false);
+            ShowBanner($"중간 보스 '{(miniBoss != null ? miniBoss.bossName : "행동대장")}' 격파!!", 3.0f);
+            SoundManager.Instance?.PlayHeavyImpact();
+            cameraController?.Shake(0.38f, 0.30f);
         }
 
         public void SpawnBottleCapDrop(Vector3 position, int capValue = 10)
@@ -395,6 +537,8 @@ namespace Nyangrak
             if (_bossIntroTriggered || CurrentState != GameState.Playing) return;
             _bossIntroTriggered = true;
             boss = targetBoss;
+            ActiveBoss = targetBoss;
+            SetObjective("5구간: 골목대장 뚱호의 광장", "최종 보스 '골목대장 뚱호'를 격파하라!", 5);
             StartCoroutine(BossIntroRoutine());
         }
 
@@ -408,7 +552,10 @@ namespace Nyangrak
                 NotifyBossHealthChanged(boss.bossName, boss.CurrentHP, boss.MaxHP, boss.IsPhase2);
             }
 
-            ShowBanner("최종 보스 '뚱호' 등장!! 골목대장 쟁탈전 시작!", 3.0f);
+            string introBanner = boss != null ? boss.introBanner : null;
+            ShowBanner(
+                !string.IsNullOrEmpty(introBanner) ? introBanner : "최종 보스 '골목대장 뚱호' 등장!! 골목대장 쟁탈전 시작!",
+                3.0f);
             SoundManager.Instance?.PlayBossRoar();
             cameraController?.Shake(0.4f, 0.35f);
 
@@ -430,6 +577,7 @@ namespace Nyangrak
         {
             if (IsOutcomeLocked || CurrentState == GameState.Victory || CurrentState == GameState.GameOver) return;
             IsOutcomeLocked = true;
+            TotalEnemiesDefeated++;
             IsBossFightActive = false;
             StartCoroutine(VictoryRoutine());
         }

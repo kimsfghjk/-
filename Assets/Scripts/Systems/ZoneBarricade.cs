@@ -107,6 +107,7 @@ namespace Nyangrak
 
             // 출발 시점에 먼지/버스트를 터뜨려 "부서져 날아간다"는 인상을 준다.
             Color dustColor = new Color(0.72f, 0.66f, 0.55f);
+            SoundManager.Instance?.PlayBarricadeBreak();
             VFXHelper.SpawnDustPuff(center, dustColor);
             VFXHelper.SpawnShockwaveRing(center, new Color(0.9f, 0.82f, 0.6f), flyOutDistance);
 

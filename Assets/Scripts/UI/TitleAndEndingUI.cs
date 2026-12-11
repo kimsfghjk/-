@@ -38,6 +38,7 @@ namespace Nyangrak
         private float _victoryTime;
         private int _victoryCaps;
         private int _victoryAllies;
+        private int _victoryKills;
 
         // ── 네오서울 스타일 런타임 참조 ──
         private bool _styled;
@@ -70,6 +71,7 @@ namespace Nyangrak
         private Text _statTimeValue;
         private Text _statCapsValue;
         private Text _statAllyValue;
+        private Text _statKillValue;
 
         private void Awake()
         {
@@ -329,7 +331,7 @@ namespace Nyangrak
             NyangrakUIKit.StretchFull(genreText.rectTransform, 14f, 2f, 14f, 2f);
 
             Text genreSub = NyangrakUIKit.CreateComicText(
-                badgeRow, "GenreSub", "3D 뒷골목 쿵푸 액션 · 벽달리기 & 냥떼 습격",
+                badgeRow, "GenreSub", "3D 뒷골목 5구간 쿵푸 액션 · 2단 점프 & 벽달리기",
                 14, FontStyle.Normal, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, true);
             SetLeftTop(genreSub.rectTransform, 146f, -62f, 500f, 26f);
 
@@ -403,9 +405,14 @@ namespace Nyangrak
             SetLeftTop(tip, 0f, -808f, 646f, 56f);
             Text tipText = NyangrakUIKit.CreateComicText(
                 tip, "Label",
-                "<color=#FFD42B>TIP</color> // 벽 달리기로 뚱호의 패턴을 흘려보낸 뒤 반격하라!",
+                "<color=#FFD42B>TIP</color> // 2단 점프와 벽 달리기로 실외기 위 황금 병뚜껑을 챙기고, 5구간 뚱호까지 돌파하라!",
                 15, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, false);
             NyangrakUIKit.StretchFull(tipText.rectTransform, 18f, 4f, 18f, 4f);
+            tipText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            tipText.verticalOverflow = VerticalWrapMode.Truncate;
+            tipText.resizeTextForBestFit = true;
+            tipText.resizeTextMinSize = 10;
+            tipText.resizeTextMaxSize = 15;
         }
 
         private void BuildKeycapGrid(RectTransform grid)
@@ -419,7 +426,7 @@ namespace Nyangrak
             {
                 "좌클릭 : 냥권 4연타 (선풍각→촌경)",
                 "우클릭 : 학권 비각 / 연계 쓸기",
-                "Space : 점프 · 벽 달리기 · 벽 점프",
+                "Space : 2단 점프 · 벽 달리기 · 벽 점프",
                 "Shift : 저스트 회피 (슬로우 반격)",
                 "Q·E·R : 난무 · 레이저 · 배치기",
                 "C·V·F : 태극반격 · 용권각 · 냥떼습격"
@@ -543,7 +550,8 @@ namespace Nyangrak
 
             BuildStatCard(statRow, "StatTime", 0f, NyangrakUIKit.StreetOrange, null, "클리어 시간", out _statTimeValue);
             BuildStatCard(statRow, "StatCaps", 258f, NyangrakUIKit.HazardYellow, "icon_caps", "남은 병뚜껑", out _statCapsValue);
-            BuildStatCard(statRow, "StatAlly", 516f, NyangrakUIKit.NeonCyan, "icon_swarm", "냥떼 부하", out _statAllyValue);
+            BuildStatCard(statRow, "StatKill", 516f, NyangrakUIKit.AlleyCrimson, "icon_skull", "처치한 적", out _statKillValue);
+            BuildStatCard(statRow, "StatAlly", 774f, NyangrakUIKit.NeonCyan, "icon_swarm", "냥떼 부하", out _statAllyValue);
 
             Button restart = NyangrakUIKit.CreateComicButton(
                 content, "Btn_VictoryRestart", new Vector2(320f, 74f),
@@ -864,6 +872,7 @@ namespace Nyangrak
             _victoryTime = _gm != null ? _gm.ElapsedPlayTime : 0f;
             _victoryCaps = _gm != null ? _gm.BottleCaps : 0;
             _victoryAllies = _gm != null ? _gm.AllyCount : 0;
+            _victoryKills = _gm != null ? _gm.TotalEnemiesDefeated : 0;
 
             _statsTimer = 0f;
             _victoryPop = 0f;
@@ -992,17 +1001,20 @@ namespace Nyangrak
             }
         }
 
-        /// <summary>progress 0~1 비율로 3개의 스탯 카드를 카운트업 한다.</summary>
+        /// <summary>progress 0~1 비율로 4개의 스탯 카드를 카운트업 한다.</summary>
         private void WriteVictoryStats(float progress)
         {
             float displayed = _victoryTime * progress;
             int caps = Mathf.RoundToInt(_victoryCaps * progress);
             int allies = Mathf.RoundToInt(_victoryAllies * progress);
+            int kills = Mathf.RoundToInt(_victoryKills * progress);
 
-            bool hasNeoStatCards = _statTimeValue != null || _statCapsValue != null || _statAllyValue != null;
+            bool hasNeoStatCards = _statTimeValue != null || _statCapsValue != null ||
+                                   _statKillValue != null || _statAllyValue != null;
 
             if (_statTimeValue != null) _statTimeValue.text = FormatClock(displayed);
             if (_statCapsValue != null) _statCapsValue.text = caps + "개";
+            if (_statKillValue != null) _statKillValue.text = kills + "마리";
             if (_statAllyValue != null) _statAllyValue.text = allies + "마리";
 
             // 네오서울 카드가 표시 중이면 숨겨진 레거시 텍스트는 매 프레임 갱신하지 않는다.
@@ -1010,7 +1022,7 @@ namespace Nyangrak
             {
                 victoryStatsText.text =
                     "골목대장 등극!\n클리어 " + FormatClock(displayed) +
-                    " · 병뚜껑 " + caps + "개 · 부하 " + allies + "마리";
+                    " · 병뚜껑 " + caps + "개 · 처치 " + kills + "마리 · 부하 " + allies + "마리";
                 victoryStatsText.color = Color.Lerp(Color.white, victoryAccent, 0.35f);
             }
         }

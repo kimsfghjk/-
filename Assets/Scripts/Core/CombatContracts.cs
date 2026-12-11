@@ -52,7 +52,8 @@ namespace Nyangrak
         KungFuHurricaneKick,
         WallRunLeft,
         WallRunRight,
-        WallJump
+        WallJump,
+        DoubleJump
     }
 
     public interface IDamageable

@@ -239,7 +239,9 @@ namespace Nyangrak
 
                 // Early landing (e.g. wall-jump clipped by geometry) must not leave the cat
                 // stuck holding an airborne one-shot pose until its timer runs out.
-                if (_hasOneShot && (_currentOneShot == CatAnimationAction.Jump || _currentOneShot == CatAnimationAction.WallJump))
+                if (_hasOneShot && (_currentOneShot == CatAnimationAction.Jump
+                    || _currentOneShot == CatAnimationAction.WallJump
+                    || _currentOneShot == CatAnimationAction.DoubleJump))
                     _hasOneShot = false;
             }
             else if (!grounded && _wasGrounded)
@@ -258,6 +260,12 @@ namespace Nyangrak
             _oneShotDuration = Mathf.Max(0.10f, duration);
             _oneShotTimer = _oneShotDuration;
             _hasOneShot = true;
+
+            if (action == CatAnimationAction.DoubleJump || action == CatAnimationAction.WallJump)
+            {
+                _launchStretch = 1f;
+                _launchPhase = 0f;
+            }
         }
 
         public void SetLoopAction(CatAnimationAction action)
@@ -471,7 +479,8 @@ namespace Nyangrak
             }
             else if (active == CatAnimationAction.WallRunLeft
                      || active == CatAnimationAction.WallRunRight
-                     || active == CatAnimationAction.WallJump)
+                     || active == CatAnimationAction.WallJump
+                     || active == CatAnimationAction.DoubleJump)
             {
                 // Sharp focused parkour gaze — pupils pinned on the line ahead
                 targetOpen = 0.88f;
@@ -818,6 +827,40 @@ namespace Nyangrak
                     shinRPitch = Mathf.Lerp(118f, 16f, extend);
 
                     jawOpen = 34f;
+                    aggressive = true;
+                    smoothRoot = false;
+                    break;
+                }
+
+                case CatAnimationAction.DoubleJump:
+                {
+                    // Nimble mid-air 360° twist-vault: tuck tight at launch, whip a crisp spin, then flare paws wide!
+                    float spinYaw = Mathf.SmoothStep(0f, 360f, t);
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float flare = Mathf.Clamp01((t - 0.48f) / 0.52f);
+
+                    hipsOffset.y = 0.22f * arc + 0.06f;
+                    bodyEuler = new Vector3(-14f * arc, spinYaw, -18f * arc);
+                    torsoEuler = new Vector3(12f * (1f - flare) - 8f * flare, 16f * arc, -10f * arc);
+                    headEuler = new Vector3(-16f * arc, -14f * arc, 6f * arc);
+                    targetSquash = new Vector3(
+                        Mathf.Lerp(0.84f, 0.98f, flare),
+                        Mathf.Lerp(1.24f, 1.04f, flare),
+                        Mathf.Lerp(0.88f, 0.98f, flare));
+
+                    // Arms tuck in to accelerate the spin, then snap wide & high at the apex
+                    armLEuler = new Vector3(Mathf.Lerp(-74f, -106f, flare), 22f * (1f - flare), Mathf.Lerp(-26f, -82f, flare));
+                    forearmLPitch = Mathf.Lerp(-104f, -24f, flare);
+                    armREuler = new Vector3(Mathf.Lerp(-74f, -106f, flare), -22f * (1f - flare), Mathf.Lerp(26f, 82f, flare));
+                    forearmRPitch = Mathf.Lerp(-104f, -24f, flare);
+
+                    // Air-kick split: right leg pushes down off the air while left knee drives skyward
+                    legLEuler = new Vector3(Mathf.Lerp(-78f, -54f, flare), 0f, -10f);
+                    shinLPitch = Mathf.Lerp(110f, 76f, flare);
+                    legREuler = new Vector3(Mathf.Lerp(32f, 16f, flare), 0f, 10f);
+                    shinRPitch = Mathf.Lerp(18f, 28f, flare);
+
+                    jawOpen = 24f * arc;
                     aggressive = true;
                     smoothRoot = false;
                     break;
@@ -1543,7 +1586,8 @@ namespace Nyangrak
 
             bool spinning = action == CatAnimationAction.KungFuSpinKick
                             || action == CatAnimationAction.KungFuSweepKick
-                            || action == CatAnimationAction.KungFuHurricaneKick;
+                            || action == CatAnimationAction.KungFuHurricaneKick
+                            || action == CatAnimationAction.DoubleJump;
             bool pitchSpinning = action == CatAnimationAction.WallJump;
 
             // Assign a spinning axis directly: a numeric lerp would take the short path
@@ -1643,6 +1687,7 @@ namespace Nyangrak
                 case CatAnimationAction.KungFuHurricaneKick:
                 case CatAnimationAction.KungFuSweepKick:
                 case CatAnimationAction.WallJump:
+                case CatAnimationAction.DoubleJump:
                 case CatAnimationAction.Jump:
                 case CatAnimationAction.Hit:
                     return 40f;
@@ -1717,6 +1762,7 @@ namespace Nyangrak
                             || action == CatAnimationAction.WallRunRight
                             || action == CatAnimationAction.KungFuAirDiveKick
                             || action == CatAnimationAction.Jump
+                            || action == CatAnimationAction.DoubleJump
                             || (action == CatAnimationAction.Run && _moveSpeed > 0.75f)
                             || action == CatAnimationAction.KungFuHurricaneKick;
             _earSweepWeight = Mathf.MoveTowards(_earSweepWeight, earSwept ? 1f : 0f, dt * 6f);
@@ -1805,7 +1851,8 @@ namespace Nyangrak
                         || action == CatAnimationAction.Laser
                         || action == CatAnimationAction.BossWindup
                         || action == CatAnimationAction.KungFuPalm
-                        || action == CatAnimationAction.WallJump;
+                        || action == CatAnimationAction.WallJump
+                        || action == CatAnimationAction.DoubleJump;
 
             _tailLashWeight = Mathf.MoveTowards(_tailLashWeight, lash ? 1f : 0f, dt * 5f);
             _tailWildWeight = Mathf.MoveTowards(_tailWildWeight, wild ? 1f : 0f, dt * 7f);

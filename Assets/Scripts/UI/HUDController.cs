@@ -100,6 +100,18 @@ namespace Nyangrak
         private float _capsPopTime = 1f;
         private int _lastCaps = -1;
 
+        // ── Stage objective tracker (NeoObjectiveCard) ──
+        private RectTransform _objectiveRoot;
+        private Image _objectiveAccentBar;
+        private Text _objectiveZoneText;
+        private Text _objectiveTitleText;
+        private Text _objectiveDetailText;
+        private Image[] _objectivePips;
+        private float _objectivePopTime = 1f;
+
+        private const float ObjectivePopDuration = 0.35f;
+        private const int ObjectivePipCount = 5;
+
         // ── Boss plate phase dressing ──
         private Image _bossHazardStripe;
         private Image _bossPhaseBadgeFill;
@@ -222,6 +234,7 @@ namespace Nyangrak
             HideLegacyScreenFlash(hudRoot.transform);
 
             BuildHeroPlate(hudRoot.transform);
+            BuildObjectiveCard(hudRoot.transform);
             BuildBossPlate(hudRoot.transform);
             BuildComboPanel(hudRoot.transform);
             BuildKungFuDeck(hudRoot.transform);
@@ -356,6 +369,7 @@ namespace Nyangrak
             _gm.OnInteractPromptChanged += HandleInteractPromptChanged;
             _gm.OnBossHealthChanged += HandleBossHealthChanged;
             _gm.OnBossBarVisibilityChanged += HandleBossBarVisibilityChanged;
+            _gm.OnObjectiveChanged += HandleObjectiveChanged;
 
             _subscribed = true;
             RefreshAllImmediate();
@@ -374,6 +388,7 @@ namespace Nyangrak
                 _gm.OnInteractPromptChanged -= HandleInteractPromptChanged;
                 _gm.OnBossHealthChanged -= HandleBossHealthChanged;
                 _gm.OnBossBarVisibilityChanged -= HandleBossBarVisibilityChanged;
+                _gm.OnObjectiveChanged -= HandleObjectiveChanged;
             }
 
             _subscribed = false;
@@ -470,6 +485,7 @@ namespace Nyangrak
             _lastTuna = int.MinValue;
 
             UpdateResources();
+            RefreshObjective();
             UpdateVitals(0f);
             UpdateHeroPortrait(0f);
             UpdateCapsBadge(0f);
@@ -508,6 +524,7 @@ namespace Nyangrak
             UpdateVitals(dt);
             UpdateHeroPortrait(dt);
             UpdateCapsBadge(dt);
+            UpdateObjectiveFeedback(dt);
             UpdateSkillVisuals(dt, false);
             UpdateKungFuDeck(dt, false);
             UpdateWallRunIndicator(dt);
@@ -691,6 +708,149 @@ namespace Nyangrak
         }
 
         // ──────────────────────────────────────────────
+        // Stage objective tracker (runtime)
+        // ──────────────────────────────────────────────
+
+        /// <summary>Pulls the current stage objective straight from GameManager.</summary>
+        private void RefreshObjective()
+        {
+            if (_gm == null) _gm = GameManager.Instance;
+            if (_gm == null) return;
+
+            ApplyObjective(
+                _gm.CurrentObjectiveTitle,
+                _gm.CurrentObjectiveDetail,
+                _gm.CurrentZoneIndex,
+                _gm.TotalZones,
+                true);
+        }
+
+        private void HandleObjectiveChanged(string title, string detail, int currentZone, int totalZones)
+        {
+            ApplyObjective(title, detail, currentZone, totalZones, false);
+        }
+
+        private void ApplyObjective(string title, string detail, int currentZone, int totalZones, bool immediate)
+        {
+            if (totalZones < 1) totalZones = ObjectivePipCount;
+            currentZone = Mathf.Clamp(currentZone, 1, totalZones);
+
+            bool changed = false;
+
+            if (_objectiveZoneText != null)
+            {
+                string zoneLabel = "ZONE " + currentZone + " / " + totalZones;
+                if (_objectiveZoneText.text != zoneLabel)
+                {
+                    _objectiveZoneText.text = zoneLabel;
+                    changed = true;
+                }
+            }
+
+            if (_objectiveTitleText != null)
+            {
+                string titleLabel = string.IsNullOrEmpty(title) ? "구간 목표" : title;
+                if (_objectiveTitleText.text != titleLabel)
+                {
+                    _objectiveTitleText.text = titleLabel;
+                    changed = true;
+                }
+            }
+
+            if (_objectiveDetailText != null)
+            {
+                string detailLabel = string.IsNullOrEmpty(detail) ? "적대 고양이를 격파하라" : detail;
+                if (_objectiveDetailText.text != detailLabel)
+                {
+                    _objectiveDetailText.text = detailLabel;
+                    changed = true;
+                }
+
+                // 마지막 구간(보스전)에서는 상세 문구를 경고색으로 승격한다.
+                _objectiveDetailText.color = currentZone >= totalZones
+                    ? NyangrakUIKit.HazardYellow
+                    : NyangrakUIKit.MutedInk;
+            }
+
+            if (_objectiveAccentBar != null)
+            {
+                _objectiveAccentBar.color = ObjectiveAccentForZone(currentZone);
+            }
+
+            UpdateObjectivePips(currentZone, totalZones);
+
+            if (immediate)
+            {
+                _objectivePopTime = ObjectivePopDuration;
+                if (_objectiveRoot != null) _objectiveRoot.localScale = Vector3.one;
+            }
+            else if (changed)
+            {
+                // 새 웨이브/구간이 뜨면 카드가 탄성 스케일로 튀어 오른다.
+                _objectivePopTime = 0f;
+            }
+        }
+
+        private static Color ObjectiveAccentForZone(int zone)
+        {
+            if (zone >= 5) return NyangrakUIKit.AlleyCrimson;
+            if (zone == 2 || zone == 4) return NyangrakUIKit.NeonCyan;
+            return NyangrakUIKit.StreetOrange;
+        }
+
+        private void UpdateObjectivePips(int currentZone, int totalZones)
+        {
+            if (_objectivePips == null) return;
+
+            for (int i = 0; i < _objectivePips.Length; i++)
+            {
+                Image pip = _objectivePips[i];
+                if (pip == null) continue;
+
+                int zone = i + 1;
+                Color color;
+
+                if (zone > totalZones)
+                {
+                    color = new Color(1f, 1f, 1f, 0.07f);
+                }
+                else if (zone < currentZone)
+                {
+                    color = NyangrakUIKit.JadeMint;          // cleared
+                }
+                else if (zone == currentZone)
+                {
+                    color = Color.Lerp(NyangrakUIKit.StreetOrange, NyangrakUIKit.HazardYellow, 0.65f);
+                }
+                else
+                {
+                    color = new Color(1f, 1f, 1f, 0.16f);    // upcoming
+                }
+
+                if (pip.color != color) pip.color = color;
+            }
+        }
+
+        private void UpdateObjectiveFeedback(float dt)
+        {
+            if (_objectiveRoot == null) return;
+
+            if (_objectivePopTime < ObjectivePopDuration)
+            {
+                _objectivePopTime = Mathf.Min(ObjectivePopDuration, _objectivePopTime + Mathf.Max(dt, 0.0001f));
+                float t = Mathf.Clamp01(_objectivePopTime / ObjectivePopDuration);
+
+                // 1.14 → 1.0 elastic pop.
+                float pop = 1f + 0.14f * Mathf.Exp(-6.5f * t) * Mathf.Cos(t * Mathf.PI * 2.2f);
+                _objectiveRoot.localScale = new Vector3(pop, pop, 1f);
+            }
+            else if (_objectiveRoot.localScale != Vector3.one)
+            {
+                _objectiveRoot.localScale = Vector3.one;
+            }
+        }
+
+        // ──────────────────────────────────────────────
         // 1. Top-left Nabi hero plate
         // ──────────────────────────────────────────────
 
@@ -801,6 +961,91 @@ namespace Nyangrak
         }
 
         // ──────────────────────────────────────────────
+        // 1-b. Stage objective tracker (NeoObjectiveCard)
+        // ──────────────────────────────────────────────
+
+        /// <summary>
+        /// NeoHeroPlate(y = -20 ~ -156) 바로 아래에 10px 간격으로 붙는 구간 목표 카드.
+        /// 하단 -236에서 끝나므로 4:3(1024x768)에서도 상단 중앙 보스 바/하단 스킬 덱과 겹치지 않는다.
+        /// </summary>
+        private void BuildObjectiveCard(Transform parent)
+        {
+            const float cardWidth = 368f;
+            const float cardHeight = 70f;
+            const float textLeft = 24f;
+            const float textWidth = cardWidth - 36f;
+
+            RectTransform card = NyangrakUIKit.CreateComicBox(
+                parent, "NeoObjectiveCard", new Vector2(cardWidth, cardHeight),
+                NyangrakUIKit.AsphaltDark, NyangrakUIKit.InkBlack,
+                0f, 3f, new Vector2(4f, -4f), true,
+                out _, out _);
+            card.anchorMin = new Vector2(0f, 1f);
+            card.anchorMax = new Vector2(0f, 1f);
+            card.pivot = new Vector2(0f, 1f);
+            card.anchoredPosition = new Vector2(24f, -166f);
+            _objectiveRoot = card;
+
+            // 좌측 세로 액센트 바 (구간별 색상).
+            RectTransform accent = MakeRect(card, "ObjectiveAccent",
+                new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(7f, -7f), new Vector2(6f, cardHeight - 14f));
+            _objectiveAccentBar = NyangrakUIKit.AddSolidImage(accent, NyangrakUIKit.StreetOrange);
+
+            // 상단 행: 구간 배지 필 + 5개 진행 핍.
+            RectTransform badge = NyangrakUIKit.CreateComicBox(
+                card, "ZoneBadge", new Vector2(94f, 19f),
+                NyangrakUIKit.HazardYellow, NyangrakUIKit.InkBlack,
+                -0.18f, 2f, new Vector2(2.5f, -2.5f), false,
+                out _, out _);
+            PlaceComic(badge, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(textLeft, -6f));
+
+            _objectiveZoneText = NyangrakUIKit.CreateComicText(
+                badge, "ZoneLabel", "ZONE 1 / 5", 11, FontStyle.Bold,
+                NyangrakUIKit.InkBlack, TextAnchor.MiddleCenter, false, false);
+            NyangrakUIKit.StretchFull(_objectiveZoneText.rectTransform, 4f, 0f, 4f, 0f);
+            TextSkew(_objectiveZoneText, -0.18f);
+
+            _objectivePips = new Image[ObjectivePipCount];
+            for (int i = 0; i < ObjectivePipCount; i++)
+            {
+                RectTransform pip = NyangrakUIKit.CreateComicBox(
+                    card, "ZonePip_" + i, new Vector2(18f, 7f),
+                    NyangrakUIKit.AsphaltLight, NyangrakUIKit.InkBlack,
+                    -0.24f, 1f, Vector2.zero, false,
+                    out Image pipFill, out _);
+                PlaceComic(pip, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(128f + i * 23f, -12f));
+                _objectivePips[i] = pipFill;
+            }
+
+            // 목표 제목 / 상세 (둘 다 자동 축소로 잘림 방지).
+            _objectiveTitleText = NyangrakUIKit.CreateComicText(
+                card, "ObjectiveTitle", "1구간: 골목 입구", 14, FontStyle.Bold,
+                NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
+            PlaceComic(_objectiveTitleText.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(textLeft, -28f));
+            _objectiveTitleText.rectTransform.sizeDelta = new Vector2(textWidth, 20f);
+            _objectiveTitleText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _objectiveTitleText.verticalOverflow = VerticalWrapMode.Truncate;
+            _objectiveTitleText.resizeTextForBestFit = true;
+            _objectiveTitleText.resizeTextMinSize = 10;
+            _objectiveTitleText.resizeTextMaxSize = 14;
+
+            _objectiveDetailText = NyangrakUIKit.CreateComicText(
+                card, "ObjectiveDetail", "WAVE 1/2 · 적대 고양이 격파", 12, FontStyle.Bold,
+                NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, true, false);
+            PlaceComic(_objectiveDetailText.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(textLeft, -48f));
+            _objectiveDetailText.rectTransform.sizeDelta = new Vector2(textWidth, 17f);
+            _objectiveDetailText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _objectiveDetailText.verticalOverflow = VerticalWrapMode.Truncate;
+            _objectiveDetailText.resizeTextForBestFit = true;
+            _objectiveDetailText.resizeTextMinSize = 9;
+            _objectiveDetailText.resizeTextMaxSize = 12;
+        }
+
+        // ──────────────────────────────────────────────
         // 2. Top-center boss plate
         // ──────────────────────────────────────────────
 
@@ -843,13 +1088,18 @@ namespace Nyangrak
             _bossPortraitRoot = portraitRoot;
 
             bossNameText = NyangrakUIKit.CreateComicText(
-                plate, "BossNameText", "골목대장 뚱호", 22, FontStyle.Bold,
+                plate, "BossNameText", "BOSS", 22, FontStyle.Bold,
                 NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
             bossNameText.rectTransform.anchorMin = new Vector2(0f, 1f);
             bossNameText.rectTransform.anchorMax = new Vector2(0f, 1f);
             bossNameText.rectTransform.pivot = new Vector2(0f, 1f);
             bossNameText.rectTransform.anchoredPosition = new Vector2(100f, -16f);
-            bossNameText.rectTransform.sizeDelta = new Vector2(280f, 32f);
+            bossNameText.rectTransform.sizeDelta = new Vector2(330f, 32f);
+            bossNameText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            bossNameText.verticalOverflow = VerticalWrapMode.Truncate;
+            bossNameText.resizeTextForBestFit = true;
+            bossNameText.resizeTextMinSize = 13;
+            bossNameText.resizeTextMaxSize = 22;
 
             // Phase badge sticker.
             RectTransform badge = NyangrakUIKit.CreateComicBox(
@@ -2204,7 +2454,8 @@ namespace Nyangrak
 
             if (bossNameText != null)
             {
-                bossNameText.text = string.IsNullOrEmpty(bossName) ? "골목대장 뚱호" : bossName;
+                // 중간보스('행동대장 까미')든 최종보스('골목대장 뚱호')든 전달된 이름을 그대로 쓴다.
+                bossNameText.text = string.IsNullOrEmpty(bossName) ? "BOSS" : bossName;
             }
 
             ApplyBossPhase(isPhase2);

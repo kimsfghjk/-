@@ -33,6 +33,11 @@ namespace Nyangrak
         [SerializeField] private float groundDeceleration = 24f;
         [SerializeField] private float airAcceleration = 14f;
 
+        [Header("Double Jump")]
+        [SerializeField] private int maxAirJumps = 1;
+        [SerializeField] private float doubleJumpForce = 7.8f;
+        [SerializeField] private float doubleJumpAirBoost = 1.12f;
+
         [Header("Wall Run")]
         [SerializeField] private float wallRunSpeed = 9.4f;
         [SerializeField] private float maxWallRunDuration = 1.65f;
@@ -63,6 +68,9 @@ namespace Nyangrak
         public Vector3 WallNormal { get; private set; }
         /// <summary>1 at wall-run start, easing to 0 as the run expires.</summary>
         public float WallRunStaminaRatio { get; private set; }
+        /// <summary>공중에서 추가로 사용 가능한 남은 점프 횟수 (2단 점프).</summary>
+        public int AirJumpsRemaining => _airJumpsRemaining;
+        public int MaxAirJumps => maxAirJumps;
 
         /// <summary>저스트 회피(Perfect Dodge)가 성공했을 때 발동.</summary>
         public event System.Action OnPerfectDodge;
@@ -74,6 +82,8 @@ namespace Nyangrak
         public event System.Action OnWallRunStart;
         /// <summary>벽 점프를 발동할 때 발동.</summary>
         public event System.Action OnWallJump;
+        /// <summary>공중 2단 점프를 발동할 때 발동.</summary>
+        public event System.Action OnDoubleJump;
         /// <summary>공격/스킬/패링 등 진행 중인 액션이 회피·피격·사망으로 중단될 때 발동.</summary>
         public event System.Action OnActionInterrupted;
 
@@ -101,6 +111,8 @@ namespace Nyangrak
         private float _coyoteTimer;
         private float _jumpBufferTimer;
         private float _dodgeBufferTimer;
+        private int _airJumpsRemaining;
+        private float _doubleJumpCooldown;
 
         // Wall run state
         private float _wallRunTimer;
@@ -140,6 +152,7 @@ namespace Nyangrak
             Animator = GetComponent<CatProceduralAnimator>();
             CurrentHP = maxHP;
             CurrentStamina = maxStamina;
+            _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
             _wasGrounded = _cc != null && _cc.isGrounded;
         }
 
@@ -165,6 +178,7 @@ namespace Nyangrak
 
             if (_jumpBufferTimer > 0f) _jumpBufferTimer -= dt;
             if (_dodgeBufferTimer > 0f) _dodgeBufferTimer -= dt;
+            if (_doubleJumpCooldown > 0f) _doubleJumpCooldown -= dt;
             if (_wallRunAttachCooldown > 0f) _wallRunAttachCooldown -= dt;
             if (_sameWallBlockTimer > 0f) _sameWallBlockTimer -= dt;
             if (_wallRunTextCooldown > 0f) _wallRunTextCooldown -= dt;
@@ -186,6 +200,7 @@ namespace Nyangrak
             {
                 if (!_wasGrounded) HandleLanding();
                 _coyoteTimer = coyoteTime;
+                _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
                 _minAirVelY = 0f;
             }
             else
@@ -329,11 +344,18 @@ namespace Nyangrak
             {
                 _jumpBufferTimer = 0f;
                 _coyoteTimer = 0f;
+                _doubleJumpCooldown = 0.08f;
                 _wallRunAttachCooldown = 0.09f;
                 _velocity.y = jumpForce;
                 CurrentState = PlayerState.Jump;
                 Animator?.PlayAction(CatAnimationAction.Jump, 0.35f);
+                SoundManager.Instance?.PlayJump();
                 VFXHelper.SpawnDustPuff(transform.position);
+            }
+            else if (allowJump && _jumpBufferTimer > 0f && !grounded && _coyoteTimer <= 0f
+                     && _airJumpsRemaining > 0 && _doubleJumpCooldown <= 0f)
+            {
+                ExecuteDoubleJump(moveDir);
             }
 
             // Variable jump height: releasing Space early clips the rise for crisp short hops.
@@ -420,9 +442,42 @@ namespace Nyangrak
             if (_minAirVelY < -5.5f)
             {
                 VFXHelper.SpawnDustPuff(transform.position);
-                SoundManager.Instance?.PlayFootstep();
+                float intensity = Mathf.InverseLerp(-5.5f, -15f, _minAirVelY);
+                SoundManager.Instance?.PlayLanding(Mathf.Lerp(0.45f, 1.0f, intensity));
             }
             _minAirVelY = 0f;
+        }
+
+        /// <summary>공중 2단 점프: 낙하 속도를 끊고 입력 방향으로 날렵하게 재도약한다.</summary>
+        private void ExecuteDoubleJump(Vector3 moveDir)
+        {
+            _jumpBufferTimer = 0f;
+            _airJumpsRemaining = Mathf.Max(0, _airJumpsRemaining - 1);
+            _doubleJumpCooldown = 0.12f;
+            _wallRunAttachCooldown = 0.08f;
+
+            _velocity.y = doubleJumpForce;
+
+            if (moveDir.sqrMagnitude > 0.05f)
+            {
+                Vector3 dir = moveDir.normalized;
+                float carrySpeed = Mathf.Max(_horizontalVelocity.magnitude, moveSpeed * doubleJumpAirBoost);
+                _horizontalVelocity = dir * carrySpeed;
+                FaceDirectionImmediate(dir);
+            }
+
+            CurrentState = PlayerState.Jump;
+            Animator?.PlayAction(CatAnimationAction.DoubleJump, 0.40f);
+            SoundManager.Instance?.PlayDoubleJump();
+
+            Color airCyan = new Color(0.55f, 0.96f, 1f);
+            VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.08f, airCyan, 1.85f);
+            VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.10f, new Color(0.85f, 0.96f, 1f, 0.65f));
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.50f, 0.96f, 1f, 0.62f));
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.65f, Vector3.up, airCyan, 5);
+            GameManager.Instance?.cameraController?.PulseFov(3.5f, 0.18f);
+
+            OnDoubleJump?.Invoke();
         }
 
         private void UpdateFootsteps(Vector3 moveDir, bool grounded)
@@ -524,6 +579,7 @@ namespace Nyangrak
             _wallRunDir = wallForward;
             _wallRunTimer = maxWallRunDuration;
             WallRunStaminaRatio = 1f;
+            _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
             _wallLostGrace = 0f;
             _wallInputReleaseTimer = 0f;
             _wallRunFxTimer = 0f;
@@ -944,6 +1000,8 @@ namespace Nyangrak
             FaceDirectionImmediate(launch);
             CurrentState = PlayerState.Jump;
             _coyoteTimer = 0f;
+            _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
+            _doubleJumpCooldown = 0.12f;
 
             RestoreStamina(10f);
             Animator?.PlayAction(CatAnimationAction.WallJump, 0.42f);

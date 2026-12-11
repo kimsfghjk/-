@@ -1,19 +1,23 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace Nyangrak
 {
     /// <summary>
-    /// Procedurally synthesised, deliberately goofy B-grade sound effects.
-    /// No audio assets are required: every clip is generated as PCM data in Awake.
+    /// B-grade cat-kung-fu SFX built from the real CC0 clips in Assets/Resources/SFX.
+    /// Every cue layers 2-3 clips with anti-repeating random variation; the classic
+    /// procedural PCM synthesis is kept only as an automatic fallback that runs when
+    /// (and only when) a clip family fails to load from Resources.
     /// </summary>
     [DisallowMultipleComponent]
     public class SoundManager : MonoBehaviour
     {
         private const int SampleRate = 44100;
         private const float TwoPi = Mathf.PI * 2f;
-        private const int SfxPoolSize = 8;
+        private const int SfxPoolSize = 12;
         private const float RetriggerCooldown = 0.035f;
+        private const float CatMeowCooldown = 0.08f;
 
         public static SoundManager Instance { get; private set; }
 
@@ -24,7 +28,8 @@ namespace Nyangrak
         private AudioSource[] _sfxPool;
         private AudioSource _stepSource;
         private int _nextPoolIndex;
-        private readonly List<AudioClip> _ownedClips = new List<AudioClip>(26);
+        // 절차 합성 "폴백" 클립만 추적한다. Resources 오디오 에셋은 절대 넣지 않는다.
+        private readonly List<AudioClip> _ownedClips = new List<AudioClip>(8);
 
         // Per-cue retrigger throttles so a whole combo in one frame cannot stack.
         private float _lastHitTime = -999f;
@@ -34,33 +39,44 @@ namespace Nyangrak
         private float _lastWallRunStepTime = -999f;
         private float _lastUiHoverTime = -999f;
         private float _lastUiDenyTime = -999f;
+        private float _lastCatMeowTime = -999f;
 
-        private AudioClip _punch;
-        private AudioClip _flurry;
-        private AudioClip _perfectDodge;
-        private AudioClip _laser;
-        private AudioClip _bellySlam;
-        private AudioClip _swarmSummon;
-        private AudioClip _dodge;
-        private AudioClip _hit;
-        private AudioClip _pickup;
-        private AudioClip _heal;
-        private AudioClip _bossRoar;
-        private AudioClip _victory;
-        private AudioClip _gameOver;
-        private AudioClip _shopBuy;
-        private AudioClip _kungFuKick;
-        private AudioClip _kungFuPalm;
-        private AudioClip _kungFuParry;
-        private AudioClip _wallRunStep;
-        private AudioClip _wallJump;
-        private AudioClip _footstep;
-        private AudioClip _skillCast;
-        private AudioClip _heavyImpact;
-        private AudioClip _shopOpen;
-        private AudioClip _shopClose;
-        private AudioClip _uiHover;
-        private AudioClip _uiDeny;
+        // 큐 계열별 그룹: Resources에서 로드한 실제 변형 클립들, 재생 반 커서,
+        // 그리고 변형 전체 로드에 실패했을 때만 합성되는 절차 폴백 클립.
+        private readonly CueGroup _punch = new CueGroup();
+        private readonly CueGroup _punchHeavy = new CueGroup();
+        private readonly CueGroup _swish = new CueGroup();
+        private readonly CueGroup _kick = new CueGroup();
+        private readonly CueGroup _hit = new CueGroup();
+        private readonly CueGroup _heavyBoom = new CueGroup();
+        private readonly CueGroup _heavyCrunch = new CueGroup();
+        private readonly CueGroup _parryBell = new CueGroup();
+        private readonly CueGroup _parryMetal = new CueGroup();
+        private readonly CueGroup _laser = new CueGroup();
+        private readonly CueGroup _slam = new CueGroup();
+        private readonly CueGroup _dodge = new CueGroup();
+        private readonly CueGroup _perfectDodge = new CueGroup();
+        private readonly CueGroup _step = new CueGroup();
+        private readonly CueGroup _wallStep = new CueGroup();
+        private readonly CueGroup _jump = new CueGroup();
+        private readonly CueGroup _doubleJump = new CueGroup();
+        private readonly CueGroup _wallJump = new CueGroup();
+        private readonly CueGroup _skillCast = new CueGroup();
+        private readonly CueGroup _pickup = new CueGroup();
+        private readonly CueGroup _heal = new CueGroup();
+        private readonly CueGroup _shopOpen = new CueGroup();
+        private readonly CueGroup _shopClose = new CueGroup();
+        private readonly CueGroup _shopBuy = new CueGroup();
+        private readonly CueGroup _uiHover = new CueGroup();
+        private readonly CueGroup _uiDeny = new CueGroup();
+        private readonly CueGroup _barricade = new CueGroup();
+        private readonly CueGroup _catMeow = new CueGroup();
+        private readonly CueGroup _bossRoar = new CueGroup();
+        private readonly CueGroup _zoneClear = new CueGroup();
+        private readonly CueGroup _victory = new CueGroup();
+        private readonly CueGroup _gameOver = new CueGroup();
+
+        private readonly List<CueGroup> _allGroups = new List<CueGroup>(32);
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureInstanceExists()
@@ -70,7 +86,7 @@ namespace Nyangrak
             // A SoundManager placed in the scene wins; otherwise create one on demand.
             if (FindAnyObjectByType<SoundManager>() != null) return;
 
-            GameObject go = new GameObject("SoundManager (Procedural SFX)");
+            GameObject go = new GameObject("SoundManager (SFX)");
             go.AddComponent<SoundManager>();
         }
 
@@ -102,11 +118,19 @@ namespace Nyangrak
             BuildSourcePool();
 
             BuildClipBank();
+
+#if UNITY_EDITOR
+            if (UnityEditor.EditorUtility.audioMasterMute)
+            {
+                Debug.LogWarning("[SoundManager] Unity Game View의 'Mute Audio'가 켜져 있어 소리가 나지 않습니다. Game 창 상단 Mute Audio 버튼을 해제해 주세요.");
+            }
+#endif
         }
 
         /// <summary>
-        /// Creates the dedicated child "SFX_AudioPool" with 8 pooled one-shot sources plus
-        /// one step source, so a random footstep pitch can never bend a long laser cue.
+        /// Creates the dedicated child "SFX_AudioPool" with 12 pooled one-shot sources plus
+        /// one step source, so layered cues never starve each other and a random footstep
+        /// pitch can never bend a long laser cue.
         /// </summary>
         private void BuildSourcePool()
         {
@@ -144,7 +168,8 @@ namespace Nyangrak
         {
             if (Instance == this) Instance = null;
 
-            // 절차 합성으로 만든 26개 클립을 모두 정리해 씬 재로드 시 누수를 막는다.
+            // 합성 폴백 클립만 여기서 정리해 누수를 막는다.
+            // Resources로 로드한 에셋은 프로젝트 자산이므로 절대 파괴하지 않는다.
             for (int i = 0; i < _ownedClips.Count; i++)
             {
                 AudioClip clip = _ownedClips[i];
@@ -160,104 +185,263 @@ namespace Nyangrak
         public void PlayPunch()
         {
             if (!TryThrottle(ref _lastPunchTime)) return;
-            Play(_punch, 0.78f);
+            PlayWithPitch(Pick(_swish), 0.45f, Random.Range(0.96f, 1.08f));
+            PlayWithPitch(Pick(_punch), 0.78f, Random.Range(0.94f, 1.06f));
         }
 
-        /// <summary>Combo-step punch: 1 = light, 2 = sharper, 3 = heavy finisher, 4 = finisher echo.</summary>
+        /// <summary>Combo-step punch: 1 = light jab, 2 = sharper cross, 3 = spin kick, 4 = chi palm.</summary>
         public void PlayPunch(int comboStep)
         {
             if (!TryThrottle(ref _lastPunchTime)) return;
 
-            float pitch = 1f;
-            float volumeScale = 1f;
-
             switch (comboStep)
             {
                 case 1:
-                    pitch = 0.96f;
-                    volumeScale = 0.78f;
+                    PlayWithPitch(Pick(_swish), 0.42f, Random.Range(1.00f, 1.08f));
+                    PlayWithPitch(Pick(_punch), 0.76f, Random.Range(0.95f, 1.03f));
                     break;
                 case 2:
-                    pitch = 1.08f;
-                    volumeScale = 0.80f;
+                    PlayWithPitch(Pick(_swish), 0.48f, Random.Range(1.08f, 1.16f));
+                    PlayWithPitch(Pick(_punch), 0.80f, Random.Range(1.05f, 1.13f));
                     break;
-                case 3:
-                    pitch = 0.82f;
-                    volumeScale = 0.96f;
+                case 3: // 회전 킥 마무리
+                    PlayWithPitch(Pick(_kick), 0.65f, Random.Range(0.96f, 1.04f));
+                    PlayWithPitch(Pick(_punchHeavy), 0.85f, Random.Range(0.90f, 0.98f));
                     break;
-                case 4:
-                    pitch = 0.76f;
-                    volumeScale = 1f;
+                case 4: // 기(氣) 장풍
+                    PlayWithPitch(Pick(_punchHeavy), 0.88f, Random.Range(0.84f, 0.92f));
+                    PlayWithPitch(Pick(_heavyBoom), 0.62f, Random.Range(0.92f, 1.00f));
+                    break;
+                default:
+                    PlayWithPitch(Pick(_swish), 0.45f, Random.Range(0.96f, 1.08f));
+                    PlayWithPitch(Pick(_punch), 0.78f, Random.Range(0.94f, 1.06f));
                     break;
             }
-
-            PlayWithPitch(_punch, volumeScale, pitch);
         }
 
         public void PlayFlurry()
         {
             if (!TryThrottle(ref _lastFlurryTime)) return;
-            Play(_flurry, 0.76f);
+            PlayWithPitch(Pick(_swish), 0.40f, Random.Range(1.18f, 1.30f));
+            PlayWithPitch(Pick(_punch), 0.72f, Random.Range(1.10f, 1.22f));
         }
 
-        public void PlayLaser() => Play(_laser, 0.82f);
-        public void PlayBellySlam() => Play(_bellySlam, 0.94f);
-        public void PlaySwarmSummon() => Play(_swarmSummon, 0.76f);
-        public void PlayDodge() => Play(_dodge, 0.74f);
-        public void PlayPerfectDodge() => Play(_perfectDodge, 0.90f);
+        /// <summary>Laser zap with the iconic high-pitched cat hiss layered on top.</summary>
+        public void PlayLaser()
+        {
+            PlayWithPitch(Pick(_laser), 0.82f, Random.Range(0.96f, 1.04f));
+            PlayMeowLayer(0.36f, 1.28f, 1.42f);
+        }
+
+        public void PlayBellySlam()
+        {
+            PlayWithPitch(Pick(_slam), 0.90f, Random.Range(0.88f, 0.96f));
+            PlayWithPitch(Pick(_heavyBoom), 0.58f, Random.Range(0.95f, 1.02f));
+        }
+
+        public void PlaySwarmSummon()
+        {
+            // 파워업 차임(perfect_dodge_1) 위로 고양이 소환 합창을 얹는다.
+            AudioClip chime = At(_perfectDodge.Variants, 1);
+            if (chime == null) chime = _perfectDodge.Fallback;
+            PlayWithPitch(chime, 0.65f, 1.08f);
+
+            PlayMeowLayer(0.54f, 0.90f, 1.25f);
+            StartCoroutine(SwarmMeowChorus());
+        }
+
+        /// <summary>Two more chorus meows, staggered at +0.09s and +0.19s with varied pitches.</summary>
+        private IEnumerator SwarmMeowChorus()
+        {
+            yield return new WaitForSecondsRealtime(0.09f);
+            PlayMeowLayer(0.54f, 0.90f, 1.25f);
+
+            yield return new WaitForSecondsRealtime(0.10f);
+            PlayMeowLayer(0.54f, 0.90f, 1.25f);
+        }
+
+        public void PlayDodge()
+        {
+            PlayWithPitch(Pick(_dodge), 0.68f, Random.Range(1.00f, 1.12f));
+            PlayWithPitch(Pick(_swish), 0.38f, Random.Range(1.16f, 1.26f));
+        }
+
+        /// <summary>Perfect dodge: the two chime variants ring together for a bright shimmer.</summary>
+        public void PlayPerfectDodge()
+        {
+            AudioClip open = At(_perfectDodge.Variants, 0);
+            AudioClip lift = At(_perfectDodge.Variants, 1);
+
+            if (open == null && lift == null)
+            {
+                Play(_perfectDodge.Fallback, 0.86f);
+                return;
+            }
+
+            PlayWithPitch(open, 0.82f, 1.00f);
+            if (lift != null && !ReferenceEquals(lift, open)) PlayWithPitch(lift, 0.74f, 1.08f);
+        }
 
         public void PlayHit()
         {
             if (!TryThrottle(ref _lastHitTime)) return;
-            PlayWithPitch(_hit, 0.80f, Random.Range(0.96f, 1.04f));
+            PlayWithPitch(Pick(_hit), 0.78f, Random.Range(0.94f, 1.06f));
         }
 
-        public void PlayPickup() => Play(_pickup, 0.78f);
-        public void PlayHeal() => Play(_heal, 0.82f);
-        public void PlayBossRoar() => Play(_bossRoar, 0.96f);
-        public void PlayVictory() => Play(_victory, 0.92f);
-        public void PlayGameOver() => Play(_gameOver, 0.90f);
-        public void PlayShopBuy() => Play(_shopBuy, 0.80f);
+        public void PlayPickup() => PlayWithPitch(Pick(_pickup), 0.78f, Random.Range(0.96f, 1.08f));
+        public void PlayHeal() => PlayWithPitch(Pick(_heal), 0.78f, Random.Range(1.00f, 1.06f));
+
+        public void PlayBossRoar()
+        {
+            PlayWithPitch(Pick(_bossRoar), 0.86f, Random.Range(0.90f, 1.00f));
+            PlayWithPitch(Pick(_heavyBoom), 0.52f, 0.88f);
+        }
+
+        public void PlayVictory()
+        {
+            PlayWithPitch(Pick(_victory), 0.90f, 1.00f);
+            PlayMeowLayer(0.38f, 1.12f, 1.20f);
+        }
+
+        public void PlayGameOver() => PlayWithPitch(Pick(_gameOver), 0.88f, 1.00f);
+
+        public void PlayShopBuy()
+        {
+            PlayWithPitch(Pick(_shopBuy), 0.78f, 1.00f);
+            PlayWithPitch(Pick(_pickup), 0.52f, Random.Range(1.10f, 1.18f));
+        }
 
         // ---- 상점 / UI (SimpleShopUI) ----
-        public void PlayShopOpen() => Play(_shopOpen, 0.72f);
-        public void PlayShopClose() => Play(_shopClose, 0.62f);
+        public void PlayShopOpen()
+        {
+            PlayWithPitch(Pick(_shopOpen), 0.72f, 1.00f);
+            PlayMeowLayer(0.28f, 1.04f, 1.14f);
+        }
+
+        public void PlayShopClose() => PlayWithPitch(Pick(_shopClose), 0.62f, 1.00f);
 
         public void PlayUiHover()
         {
             if (!TryThrottle(ref _lastUiHoverTime)) return;
-            PlayWithPitch(_uiHover, 0.42f, Random.Range(0.97f, 1.05f));
+            PlayWithPitch(Pick(_uiHover), 0.36f, Random.Range(0.96f, 1.05f));
         }
 
         public void PlayUiDeny()
         {
             if (!TryThrottle(ref _lastUiDenyTime)) return;
-            Play(_uiDeny, 0.72f);
+            PlayWithPitch(Pick(_uiDeny), 0.68f, 1.00f);
         }
 
         // ---- 쿵푸 무술 (냥권) ----
-        public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 0.86f, Random.Range(0.96f, 1.04f));
-        public void PlayKungFuPalm() => PlayWithPitch(_kungFuPalm, 0.92f, Random.Range(0.96f, 1.04f));
-        public void PlayKungFuParry() => Play(_kungFuParry, 0.94f);
+        public void PlayKungFuKick()
+        {
+            PlayWithPitch(Pick(_kick), 0.78f, Random.Range(0.96f, 1.06f));
+            PlayWithPitch(Pick(_punchHeavy), 0.62f, Random.Range(1.02f, 1.10f));
+        }
+
+        public void PlayKungFuPalm()
+        {
+            PlayWithPitch(Pick(_heavyBoom), 0.86f, Random.Range(0.92f, 1.00f));
+            PlayWithPitch(Pick(_punchHeavy), 0.76f, Random.Range(0.84f, 0.92f));
+        }
+
+        /// <summary>Parry: bell and metal ring together for a bright "챙~!".</summary>
+        public void PlayKungFuParry()
+        {
+            PlayWithPitch(Pick(_parryBell), 0.88f, Random.Range(0.96f, 1.04f));
+            PlayWithPitch(Pick(_parryMetal), 0.80f, Random.Range(1.06f, 1.16f));
+        }
 
         // ---- 이동 / 벽타기 / 스킬 ----
         public void PlayWallRunStep()
         {
             if (!TryThrottle(ref _lastWallRunStepTime)) return;
-            PlayStep(_wallRunStep, 0.52f, 0.90f, 1.14f);
+            PlayStep(Pick(_wallStep), 0.50f, 0.96f, 1.18f);
         }
 
         public void PlayFootstep()
         {
             if (!TryThrottle(ref _lastFootstepTime)) return;
-            PlayStep(_footstep, 0.36f, 0.88f, 1.12f);
+            PlayStep(Pick(_step), 0.44f, 0.92f, 1.10f);
         }
 
-        public void PlayWallJump() => Play(_wallJump, 0.82f);
-        public void PlaySkillCast() => Play(_skillCast, 0.80f);
+        /// <summary>
+        /// Landing thud. Intensity 0..1 scales the step volume; above 0.5 a soft low hit
+        /// layer is added for hard landings.
+        /// </summary>
+        public void PlayLanding(float intensity = 0.6f)
+        {
+            float clamped = Mathf.Clamp01(intensity);
+            PlayStep(Pick(_step), Mathf.Lerp(0.38f, 0.68f, clamped), 0.72f, 0.84f);
 
-        /// <summary>Heavy finisher impact: the loudest cue, kept clear of the normal base range.</summary>
-        public void PlayHeavyImpact() => Play(_heavyImpact, 0.98f);
+            if (clamped > 0.5f)
+            {
+                PlayWithPitch(Pick(_hit), 0.28f, 0.78f);
+            }
+        }
+
+        public void PlayJump()
+        {
+            PlayWithPitch(Pick(_jump), 0.52f, Random.Range(0.96f, 1.06f));
+            PlayWithPitch(Pick(_dodge), 0.26f, Random.Range(1.22f, 1.30f));
+        }
+
+        public void PlayDoubleJump()
+        {
+            PlayWithPitch(Pick(_doubleJump), 0.66f, Random.Range(0.98f, 1.08f));
+            PlayWithPitch(Pick(_swish), 0.48f, Random.Range(1.24f, 1.34f));
+        }
+
+        public void PlayWallJump()
+        {
+            PlayWithPitch(Pick(_wallJump), 0.70f, Random.Range(0.98f, 1.06f));
+            PlayStep(Pick(_wallStep), 0.62f, 0.88f, 0.96f);
+        }
+
+        public void PlaySkillCast() => PlayWithPitch(Pick(_skillCast), 0.72f, Random.Range(0.96f, 1.06f));
+
+        /// <summary>Heavy finisher impact: the loudest three-layer cue in the game.</summary>
+        public void PlayHeavyImpact()
+        {
+            PlayWithPitch(Pick(_heavyBoom), 0.90f, Random.Range(0.90f, 0.98f));
+            PlayWithPitch(Pick(_heavyCrunch), 0.70f, Random.Range(0.94f, 1.04f));
+            PlayWithPitch(Pick(_punchHeavy), 0.65f, Random.Range(0.85f, 0.92f));
+        }
+
+        // ---- 월드 오브젝트 / 진행 ----
+
+        /// <summary>Wooden barricade splintering apart.</summary>
+        public void PlayBarricadeBreak()
+        {
+            PlayWithPitch(Pick(_barricade), 0.88f, Random.Range(0.92f, 1.02f));
+            PlayWithPitch(Pick(_heavyCrunch), 0.76f, Random.Range(0.95f, 1.05f));
+        }
+
+        public void PlayZoneClear() => PlayWithPitch(Pick(_zoneClear), 0.82f, 1.00f);
+
+        /// <summary>
+        /// Ambient / dying-cat meow. Shared 0.08s cooldown so a chorus of calls cannot
+        /// stack into clipping.
+        /// </summary>
+        public void PlayCatMeow(float pitchMin = 0.92f, float pitchMax = 1.15f)
+        {
+            float now = Time.unscaledTime;
+            if (now - _lastCatMeowTime < CatMeowCooldown) return;
+            _lastCatMeowTime = now;
+
+            PlayMeowLayer(0.54f, pitchMin, pitchMax);
+        }
+
+        /// <summary>
+        /// Meow layer for composite cues — deliberately not throttled (designed chorus),
+        /// with the pitch range normalised so inverted arguments cannot break Random.Range.
+        /// </summary>
+        private void PlayMeowLayer(float volumeScale, float minPitch, float maxPitch)
+        {
+            float lo = Mathf.Min(minPitch, maxPitch);
+            float hi = Mathf.Max(minPitch, maxPitch);
+            PlayWithPitch(Pick(_catMeow), volumeScale, Random.Range(lo, hi));
+        }
 
         /// <summary>Returns false when the same cue was triggered within the throttle window.</summary>
         private static bool TryThrottle(ref float lastTime)
@@ -275,6 +459,7 @@ namespace Nyangrak
         private void PlayStep(AudioClip clip, float volumeScale, float minPitch, float maxPitch)
         {
             if (clip == null || _stepSource == null) return;
+            if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
             _stepSource.pitch = Random.Range(minPitch, maxPitch);
@@ -289,6 +474,7 @@ namespace Nyangrak
         private void PlayWithPitch(AudioClip clip, float volumeScale, float pitch)
         {
             if (clip == null) return;
+            if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
 
@@ -329,44 +515,166 @@ namespace Nyangrak
             return fallback;
         }
 
+        /// <summary>
+        /// Anti-repeat random pick: with two or more variants loaded it never plays the
+        /// same clip twice in a row; with none loaded it degrades to the synthesised
+        /// procedural fallback so a missing asset can never mute a cue entirely.
+        /// </summary>
+        private AudioClip Pick(AudioClip[] variants, ref int lastIndex, AudioClip fallback)
+        {
+            if (variants == null || variants.Length == 0) return fallback;
+            if (variants.Length == 1) return variants[0];
+
+            int index = Random.Range(0, variants.Length);
+            if (index == lastIndex) index = (index + 1) % variants.Length;
+            lastIndex = index;
+            return variants[index];
+        }
+
+        /// <summary>Group convenience overload of <see cref="Pick(AudioClip[], ref int, AudioClip)"/>.</summary>
+        private AudioClip Pick(CueGroup group)
+        {
+            if (group == null) return null;
+            return Pick(group.Variants, ref group.LastIndex, group.Fallback);
+        }
+
+        /// <summary>Indexed variant access that clamps instead of throwing; null when empty.</summary>
+        private static AudioClip At(AudioClip[] variants, int index)
+        {
+            if (variants == null || variants.Length == 0) return null;
+            return variants[Mathf.Clamp(index, 0, variants.Length - 1)];
+        }
+
         // ------------------------------------------------------------------
-        // Clip bank
+        // Clip bank: real CC0 variants from Resources/SFX + procedural fallback
         // ------------------------------------------------------------------
+
+        /// <summary>
+        /// One cue family: the loaded Resources variants, the anti-repeat cursor, and a
+        /// procedural clip built only when every variant failed to load. Resource clips
+        /// are shared project assets — only <see cref="Fallback"/> ever reaches
+        /// <see cref="_ownedClips"/>, so OnDestroy never destroys a project asset.
+        /// </summary>
+        private sealed class CueGroup
+        {
+            public AudioClip[] Variants = System.Array.Empty<AudioClip>();
+            public AudioClip Fallback;
+            public int LastIndex = -1;
+            public System.Func<float[], System.Random, AudioClip> Builder;
+        }
 
         private void BuildClipBank()
         {
             _ownedClips.Clear();
+            _allGroups.Clear();
 
-            // 한 개의 재사용 스크래치 버퍼(최장 클립 2.25s)로 LOH 반복 할당을 없앤다.
-            float[] scratch = new float[Mathf.CeilToInt(SampleRate * 2.25f)];
-            System.Random rng = new System.Random(20260417);
+            // 타격 계열
+            LoadGroup(_punch, BuildPunch, "punch_0", "punch_1", "punch_2", "punch_3");
+            LoadGroup(_punchHeavy, BuildPunchHeavy, "punch_heavy_0", "punch_heavy_1", "punch_heavy_2");
+            LoadGroup(_swish, BuildSwish, "swish_0", "swish_1", "swish_2", "swish_3");
+            LoadGroup(_kick, BuildKick, "kick_0", "kick_1", "kick_2");
+            LoadGroup(_hit, BuildHit, "hit_0", "hit_1", "hit_2");
+            LoadGroup(_heavyBoom, BuildHeavyBoom, "heavy_boom_0", "heavy_boom_1");
+            LoadGroup(_heavyCrunch, BuildHeavyCrunch, "heavy_crunch_0", "heavy_crunch_1");
+            LoadGroup(_parryBell, BuildParryBell, "parry_bell_0", "parry_bell_1");
+            LoadGroup(_parryMetal, BuildParryMetal, "parry_metal_0", "parry_metal_1");
 
-            _punch = Track(BuildPunch(scratch, rng));
-            _flurry = Track(BuildFlurry(scratch, rng));
-            _perfectDodge = Track(BuildPerfectDodge(scratch, rng));
-            _laser = Track(BuildLaser(scratch, rng));
-            _bellySlam = Track(BuildBellySlam(scratch, rng));
-            _swarmSummon = Track(BuildSwarmSummon(scratch, rng));
-            _dodge = Track(BuildDodge(scratch, rng));
-            _hit = Track(BuildHit(scratch, rng));
-            _pickup = Track(BuildPickup(scratch, rng));
-            _heal = Track(BuildHeal(scratch, rng));
-            _bossRoar = Track(BuildBossRoar(scratch, rng));
-            _victory = Track(BuildVictory(scratch, rng));
-            _gameOver = Track(BuildGameOver(scratch, rng));
-            _shopBuy = Track(BuildShopBuy(scratch, rng));
-            _kungFuKick = Track(BuildKungFuKick(scratch, rng));
-            _kungFuPalm = Track(BuildKungFuPalm(scratch, rng));
-            _kungFuParry = Track(BuildKungFuParry(scratch, rng));
-            _wallRunStep = Track(BuildWallRunStep(scratch, rng));
-            _wallJump = Track(BuildWallJump(scratch, rng));
-            _footstep = Track(BuildFootstep(scratch, rng));
-            _skillCast = Track(BuildSkillCast(scratch, rng));
-            _heavyImpact = Track(BuildHeavyImpact(scratch, rng));
-            _shopOpen = Track(BuildShopOpen(scratch, rng));
-            _shopClose = Track(BuildShopClose(scratch, rng));
-            _uiHover = Track(BuildUiHover(scratch, rng));
-            _uiDeny = Track(BuildUiDeny(scratch, rng));
+            // 액션 계열
+            LoadGroup(_laser, BuildLaser, "laser_0", "laser_1");
+            LoadGroup(_slam, BuildBellySlam, "slam_0", "slam_1");
+            LoadGroup(_dodge, BuildDodge, "dodge_0", "dodge_1");
+            LoadGroup(_perfectDodge, BuildPerfectDodge, "perfect_dodge_0", "perfect_dodge_1");
+            LoadGroup(_barricade, BuildBarricade, "barricade_0", "barricade_1");
+
+            // 이동 계열
+            LoadGroup(_step, BuildFootstep, "step_0", "step_1", "step_2", "step_3");
+            LoadGroup(_wallStep, BuildWallRunStep, "wallstep_0", "wallstep_1", "wallstep_2");
+            LoadGroup(_jump, BuildJump, "jump");
+            LoadGroup(_doubleJump, BuildDoubleJump, "double_jump");
+            LoadGroup(_wallJump, BuildWallJump, "wall_jump");
+            LoadGroup(_skillCast, BuildSkillCast, "skill_cast");
+
+            // 수집 / 상점 / UI 계열
+            LoadGroup(_pickup, BuildPickup, "pickup_0", "pickup_1");
+            LoadGroup(_heal, BuildHeal, "heal");
+            LoadGroup(_shopOpen, BuildShopOpen, "shop_open");
+            LoadGroup(_shopClose, BuildShopClose, "shop_close");
+            LoadGroup(_shopBuy, BuildShopBuy, "shop_buy");
+            LoadGroup(_uiHover, BuildUiHover, "ui_hover_0", "ui_hover_1");
+            LoadGroup(_uiDeny, BuildUiDeny, "ui_deny");
+
+            // 고양이 / 보스 / 진행 계열
+            LoadGroup(_catMeow, BuildCatMeow, "cat_meow_0", "cat_meow_1", "cat_meow_2");
+            LoadGroup(_bossRoar, BuildBossRoar, "boss_roar");
+            LoadGroup(_zoneClear, BuildZoneClear, "zone_clear");
+            LoadGroup(_victory, BuildVictory, "victory");
+            LoadGroup(_gameOver, BuildGameOver, "gameover");
+
+            // 외부 클립이 모두 정상 로드되면 합성을 완전히 건너뛴다 → Awake가 즉시 끝난다.
+            SynthesizeMissingFallbacks();
+        }
+
+        /// <summary>Registers one cue family and loads its real clips from Resources/SFX.</summary>
+        private void LoadGroup(CueGroup group, System.Func<float[], System.Random, AudioClip> builder,
+            params string[] names)
+        {
+            group.Builder = builder;
+            group.Variants = LoadVariants(names);
+            group.Fallback = null;
+            group.LastIndex = -1;
+            _allGroups.Add(group);
+        }
+
+        /// <summary>Loads every named clip from Assets/Resources/SFX (no extension), skipping misses.</summary>
+        private static AudioClip[] LoadVariants(params string[] names)
+        {
+            if (names == null || names.Length == 0) return System.Array.Empty<AudioClip>();
+
+            List<AudioClip> loaded = new List<AudioClip>(names.Length);
+            for (int i = 0; i < names.Length; i++)
+            {
+                AudioClip clip = LoadOne(names[i]);
+                if (clip != null) loaded.Add(clip);
+            }
+
+            return loaded.Count > 0 ? loaded.ToArray() : System.Array.Empty<AudioClip>();
+        }
+
+        private static AudioClip LoadOne(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            AudioClip clip = Resources.Load<AudioClip>("SFX/" + name);
+            if (clip != null && clip.loadState == AudioDataLoadState.Unloaded)
+            {
+                clip.LoadAudioData();
+            }
+            return clip;
+        }
+
+        /// <summary>
+        /// Synthesises a procedural clip only for families whose every variant failed to
+        /// load, so a missing or renamed asset degrades to the old goofy synth sound
+        /// instead of silence. Resource-loaded clips are never touched here.
+        /// </summary>
+        private void SynthesizeMissingFallbacks()
+        {
+            float[] scratch = null;
+            System.Random rng = null;
+
+            for (int i = 0; i < _allGroups.Count; i++)
+            {
+                CueGroup group = _allGroups[i];
+                if (group == null || group.Variants.Length > 0 || group.Builder == null) continue;
+
+                // 최장 폴백 클립(2.25s)에 맞춘 재사용 스크래치 버퍼를 실제 필요 시점에 만든다.
+                if (scratch == null)
+                {
+                    scratch = new float[Mathf.CeilToInt(SampleRate * 2.25f)];
+                    rng = new System.Random(20260417);
+                }
+
+                group.Fallback = Track(group.Builder(scratch, rng));
+            }
         }
 
         private AudioClip Track(AudioClip clip)
@@ -399,47 +707,6 @@ namespace Nyangrak
             }
 
             return MakeClip("SFX_Punch", buffer, 0.9f);
-        }
-
-        private AudioClip BuildFlurry(float[] scratch, System.Random rng)
-        {
-            const float duration = 0.55f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-            float whooshState = 0f;
-            float whooshStateAlpha = LowPassAlpha(2600f);
-
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-                float window = Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / duration));
-                buffer[i] += LowPassFast(ref whooshState, Noise(rng), whooshStateAlpha) * window * 0.18f;
-            }
-
-            const int hitCount = 6;
-            for (int hit = 0; hit < hitCount; hit++)
-            {
-                float startTime = 0.012f + hit * 0.078f + (float)rng.NextDouble() * 0.01f;
-                int start = Mathf.RoundToInt(startTime * SampleRate);
-                int length = Mathf.RoundToInt(0.08f * SampleRate);
-                float phase = 0f;
-
-                for (int i = 0; i < length; i++)
-                {
-                    int index = start + i;
-                    if (index >= buffer.Length) break;
-
-                    float t = i / (float)SampleRate;
-                    float env = Mathf.Exp(-t * 40f);
-                    float freq = Mathf.Lerp(190f + hit * 9f, 60f, Mathf.Clamp01(t * 18f));
-                    phase += freq / SampleRate;
-
-                    float body = Mathf.Sin(phase * TwoPi) * 0.8f;
-                    float slap = Noise(rng) * 0.5f;
-                    buffer[index] += (body + slap) * env * 0.45f;
-                }
-            }
-
-            return MakeClip("SFX_Flurry", buffer, 0.86f);
         }
 
         private AudioClip BuildPerfectDodge(float[] scratch, System.Random rng)
@@ -543,30 +810,6 @@ namespace Nyangrak
             }
 
             return MakeClip("SFX_BellySlam", buffer, 0.95f);
-        }
-
-        private AudioClip BuildSwarmSummon(float[] scratch, System.Random rng)
-        {
-            const float duration = 1.15f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-
-            AddMeow(buffer, 0.00f, 0.42f, 470f, 0.55f);
-            AddMeow(buffer, 0.16f, 0.36f, 555f, 0.42f);
-            AddMeow(buffer, 0.34f, 0.46f, 430f, 0.55f);
-            AddMeow(buffer, 0.52f, 0.34f, 605f, 0.40f);
-            AddMeow(buffer, 0.72f, 0.38f, 500f, 0.45f);
-            AddMeow(buffer, 0.88f, 0.24f, 660f, 0.30f);
-
-            float scurryState = 0f;
-            float scurryStateAlpha = LowPassAlpha(3500f);
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-                float window = Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / duration));
-                buffer[i] += LowPassFast(ref scurryState, Noise(rng), scurryStateAlpha) * window * 0.06f;
-            }
-
-            return MakeClip("SFX_SwarmSummon", buffer, 0.86f);
         }
 
         private AudioClip BuildDodge(float[] scratch, System.Random rng)
@@ -1290,6 +1533,293 @@ namespace Nyangrak
             }
 
             return MakeClip("SFX_HeavyImpact", buffer, 0.95f);
+        }
+
+        private AudioClip BuildJump(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.16f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float phase = 0f;
+            float airState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 가볍게 바닥을 박차는 탄력적인 상승 톤.
+                float freq = Mathf.Lerp(180f, 430f, Mathf.Pow(progress, 0.65f));
+                phase += freq / SampleRate;
+                float body = Mathf.Sin(phase * TwoPi) *
+                             Mathf.Clamp01(t / 0.008f) *
+                             Mathf.Exp(-t * 22f) * 0.72f;
+
+                float sweep = Mathf.Lerp(900f, 2600f, progress);
+                float air = LowPass(ref airState, Noise(rng), sweep) *
+                            Mathf.Exp(-t * 26f) * 0.28f;
+
+                buffer[i] = body + air;
+            }
+
+            return MakeClip("SFX_Jump", buffer, 0.78f);
+        }
+
+        private AudioClip BuildDoubleJump(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.28f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float kickPhase = 0f;
+            float liftPhase = 0f;
+            float airState = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 공기를 밟고 차오르는 경쾌한 공중 탄성 킥.
+                float kickFreq = Mathf.Lerp(260f, 110f, Mathf.Clamp01(t * 16f));
+                kickPhase += kickFreq / SampleRate;
+                float kick = Mathf.Sin(kickPhase * TwoPi) * Mathf.Exp(-t * 24f) * 0.62f;
+
+                // 날렵하게 치솟는 상승 휘슬 톤.
+                float liftFreq = Mathf.Lerp(360f, 920f, Mathf.Pow(Mathf.Clamp01(progress * 1.25f), 0.7f));
+                liftPhase += liftFreq / SampleRate;
+                float lift = Mathf.Sin(liftPhase * TwoPi) *
+                             Mathf.Clamp01(t / 0.012f) *
+                             Mathf.Exp(-t * 12f) * 0.45f;
+
+                // 휙 감기는 공중 바람 소리.
+                float sweep = Mathf.Lerp(1100f, 4600f, Mathf.Clamp01(progress * 1.3f));
+                float air = LowPass(ref airState, Noise(rng), sweep) *
+                            Mathf.Clamp01(t / 0.015f) *
+                            Mathf.Exp(-t * 11f) * 0.40f;
+
+                buffer[i] = kick + lift + air;
+            }
+
+            // 2단 점프만의 경쾌한 공중 반짝임 화음.
+            AddTone(buffer, 0.03f, 0.14f, 1046.50f, 0.20f, WaveKind.Sine, 0.002f, 14f);
+            AddTone(buffer, 0.065f, 0.17f, 1567.98f, 0.18f, WaveKind.Sine, 0.002f, 12f);
+
+            return MakeClip("SFX_DoubleJump", buffer, 0.88f);
+        }
+
+        // ------------------------------------------------------------------
+        // Procedural fallback builders — synthesised only when a whole family
+        // of Resources clips failed to load. Goofy on purpose, as always.
+        // ------------------------------------------------------------------
+
+        private AudioClip BuildPunchHeavy(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.30f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float phase = 0f;
+            float noiseState = 0f;
+            float noiseStateAlpha = LowPassAlpha(1400f);
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float bodyEnv = Mathf.Exp(-t * 14f);
+                float freq = Mathf.Lerp(120f, 38f, Mathf.Clamp01(t * 9f));
+                phase += freq / SampleRate;
+
+                float body = Mathf.Sin(phase * TwoPi) * bodyEnv;
+                float noise = LowPassFast(ref noiseState, Noise(rng), noiseStateAlpha) *
+                              Mathf.Exp(-t * 34f);
+                float sub = Mathf.Sin(phase * TwoPi * 0.5f) * bodyEnv * 0.35f;
+
+                buffer[i] = body * 0.95f + noise * 0.6f + sub;
+            }
+
+            return MakeClip("SFX_PunchHeavy", buffer, 0.95f);
+        }
+
+        private AudioClip BuildSwish(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.22f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float state = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 허리케인 필터로 위→아래로 부는 한 번의 바람 스윕.
+                float window = Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress));
+                float cutoff = Mathf.Lerp(900f, 5200f, window);
+                buffer[i] = LowPass(ref state, Noise(rng), cutoff) * window * 0.85f;
+            }
+
+            return MakeClip("SFX_Swish", buffer, 0.7f);
+        }
+
+        private AudioClip BuildKick(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.24f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float phase = 0f;
+            float snapState = 0f;
+            float snapStateAlpha = LowPassAlpha(6000f);
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float freq = Mathf.Lerp(180f, 48f, Mathf.Clamp01(t * 16f));
+                phase += freq / SampleRate;
+
+                float body = Mathf.Sin(phase * TwoPi) * Mathf.Exp(-t * 18f);
+                float snap = LowPassFast(ref snapState, Noise(rng), snapStateAlpha) *
+                             Mathf.Exp(-t * 90f) * 0.5f;
+                buffer[i] = body * 0.95f + snap;
+            }
+
+            return MakeClip("SFX_Kick", buffer, 0.92f);
+        }
+
+        private AudioClip BuildHeavyBoom(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.7f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float phase = 0f;
+            float rumbleState = 0f;
+            float rumbleStateAlpha = LowPassAlpha(300f);
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float freq = Mathf.Lerp(90f, 30f, Mathf.Clamp01(t * 4f));
+                phase += freq / SampleRate;
+
+                float boom = Mathf.Sin(phase * TwoPi) * Mathf.Exp(-t * 5.5f);
+                float rumble = LowPassFast(ref rumbleState, Noise(rng), rumbleStateAlpha) *
+                               Mathf.Exp(-t * 5.5f) * 0.6f;
+                buffer[i] = boom + rumble;
+            }
+
+            return MakeClip("SFX_HeavyBoom", buffer, 0.95f);
+        }
+
+        private AudioClip BuildHeavyCrunch(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.4f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float crunchState = 0f;
+            float crunchStateAlpha = LowPassAlpha(4200f);
+            float thudPhase = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float crunch = LowPassFast(ref crunchState, Noise(rng), crunchStateAlpha) *
+                               Mathf.Exp(-t * 18f) * 0.85f;
+
+                float thudFreq = Mathf.Lerp(160f, 52f, Mathf.Clamp01(t * 10f));
+                thudPhase += thudFreq / SampleRate;
+                float thud = Mathf.Sin(thudPhase * TwoPi) * Mathf.Exp(-t * 14f) * 0.6f;
+
+                buffer[i] = crunch + thud;
+            }
+
+            return MakeClip("SFX_HeavyCrunch", buffer, 0.9f);
+        }
+
+        private AudioClip BuildParryBell(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.75f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+
+            // 밝은 차임벨: 순수 배음 세 개가 길게 울린다.
+            AddTone(buffer, 0f, duration, 1046.50f, 0.42f, WaveKind.Sine, 0.001f, 5.2f);
+            AddTone(buffer, 0f, duration, 2093.00f, 0.20f, WaveKind.Sine, 0.001f, 6.8f);
+            AddTone(buffer, 0f, duration, 2637.02f, 0.10f, WaveKind.Sine, 0.001f, 8.4f);
+
+            float strikeState = 0f;
+            float strikeStateAlpha = LowPassAlpha(6000f);
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                buffer[i] += LowPassFast(ref strikeState, Noise(rng), strikeStateAlpha) *
+                             Mathf.Exp(-t * 160f) * 0.35f;
+            }
+
+            return MakeClip("SFX_ParryBell", buffer, 0.88f);
+        }
+
+        private AudioClip BuildParryMetal(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.6f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+
+            // 비화성 배음이 겹친 금속 링.
+            float[] partials = { 1f, 1.62f, 2.47f, 3.71f, 5.13f };
+            float[] gains = { 0.40f, 0.26f, 0.18f, 0.11f, 0.07f };
+            float[] decays = { 6f, 7.5f, 9f, 12f, 16f };
+
+            for (int i = 0; i < partials.Length; i++)
+            {
+                AddTone(buffer, 0f, duration, 740f * partials[i], gains[i],
+                    WaveKind.Sine, 0.001f, decays[i]);
+            }
+
+            return MakeClip("SFX_ParryMetal", buffer, 0.85f);
+        }
+
+        private AudioClip BuildBarricade(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.55f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float crackState = 0f;
+            float crackStateAlpha = LowPassAlpha(3200f);
+            float debrisState = 0f;
+            float debrisStateAlpha = LowPassAlpha(1600f);
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+
+                // 나무가 갈라지는 날카로운 크랙.
+                float crack = LowPassFast(ref crackState, Noise(rng), crackStateAlpha) *
+                              Mathf.Exp(-t * 26f) * 0.8f;
+                // 흩어지는 파편 마찰.
+                float debris = LowPassFast(ref debrisState, Noise(rng), debrisStateAlpha) *
+                               Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / duration)) * 0.35f;
+                buffer[i] = crack + debris;
+            }
+
+            // 세 번의 나무 갈라짐 톤.
+            for (int hit = 0; hit < 3; hit++)
+            {
+                AddTone(buffer, 0.02f + hit * 0.11f, 0.12f, 150f - hit * 28f, 0.5f,
+                    WaveKind.Triangle, 0.002f, 22f);
+            }
+
+            return MakeClip("SFX_Barricade", buffer, 0.9f);
+        }
+
+        private AudioClip BuildZoneClear(float[] scratch, System.Random rng)
+        {
+            const float duration = 1.1f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+
+            // 구역 해제 팡파레: E5 - G5 - B5 - E6 상승 아르페지오.
+            AddTone(buffer, 0.00f, 0.14f, 659.25f, 0.34f, WaveKind.Square, 0.004f, 7f);
+            AddTone(buffer, 0.12f, 0.14f, 783.99f, 0.34f, WaveKind.Square, 0.004f, 7f);
+            AddTone(buffer, 0.24f, 0.14f, 987.77f, 0.36f, WaveKind.Square, 0.004f, 6f);
+            AddTone(buffer, 0.36f, 0.60f, 1318.51f, 0.40f, WaveKind.Square, 0.004f, 4.5f);
+            AddTone(buffer, 0.36f, 0.60f, 659.25f, 0.18f, WaveKind.Triangle, 0.01f, 3.5f);
+
+            return MakeClip("SFX_ZoneClear", buffer, 0.88f);
+        }
+
+        private AudioClip BuildCatMeow(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.5f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            AddMeow(buffer, 0f, 0.42f, 520f, 0.85f);
+            return MakeClip("SFX_CatMeow", buffer, 0.85f);
         }
 
         // ------------------------------------------------------------------

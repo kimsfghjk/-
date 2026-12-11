@@ -22,6 +22,12 @@ namespace Nyangrak
         public int bottleCapDrop = 10;
         public bool isZone1Enemy = true;
 
+        [Header("엘리트 / 구간 소속")]
+        [Tooltip("이름 라벨. 엘리트 격파 배너에 사용된다.")]
+        public string enemyTitle = "";
+        [Tooltip("엘리트 적: 넉백/경직 저항, 격파 시 화려한 연출과 보틀캡 분산 드롭.")]
+        public bool isElite = false;
+
         [Header("참조")]
         public CatProceduralAnimator animator;
         [Tooltip("월드 HP바 컴포넌트. 비워두면 자식 오브젝트에서 자동 탐색한다.")]
@@ -65,6 +71,8 @@ namespace Nyangrak
         private bool _healthBarResolved;
         private bool _registeredZone1;
         private bool _defeatedNotified;
+        private ZoneEncounter _encounter;
+        private float _eliteStaggerImmunityTimer;
 
         public float CurrentHP { get; private set; }
         public float MaxHP => maxHP;
@@ -108,12 +116,27 @@ namespace Nyangrak
             StopMoving();
         }
 
+        /// <summary>
+        /// 구간 전투(ZoneEncounter)에 이 적을 등록한다.
+        /// forceAggro가 true면 증원 웨이브처럼 즉시 플레이어를 추격하도록 시야를 넓힌다.
+        /// </summary>
+        public void SetEncounter(ZoneEncounter encounter, bool forceAggro = false)
+        {
+            _encounter = encounter;
+            if (forceAggro)
+            {
+                detectRange = Mathf.Max(detectRange, 30f);
+            }
+        }
+
         private void Start()
         {
             ResolveHealthBar();
             RefreshHealthBar();
 
-            if (isZone1Enemy)
+            // 구간 전투(ZoneEncounter)에 소속된 적은 웨이브 시스템이 카운트하므로
+            // 구간이 하나도 없는 레거시 씬에서만 1구간 레거시 카운트에 등록한다.
+            if (isZone1Enemy && _encounter == null && FindAnyObjectByType<ZoneEncounter>() == null)
             {
                 _registeredZone1 = true;
                 GameManager.Instance?.RegisterZone1Enemy();
@@ -124,13 +147,21 @@ namespace Nyangrak
         {
             ActiveEnemies.Remove(this);
 
-            // 살아있는 채로 파괴되면 1구간 카운트가 영구히 남아 바리케이드가 열리지 않는 소프트락이 된다.
-            if (_dead || _defeatedNotified || !_registeredZone1) return;
+            // 살아있는 채로 파괴되면 구간/1구간 카운트가 영구히 남아 진행이 막히는 소프트락이 된다.
+            if (_dead || _defeatedNotified) return;
+            if (!_registeredZone1 && _encounter == null) return;
             if (!gameObject.scene.isLoaded) return;
             if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Playing) return;
 
             _defeatedNotified = true;
-            GameManager.Instance.NotifyZone1EnemyDefeated();
+            if (_encounter != null)
+            {
+                _encounter.NotifyMemberDefeated(this);
+            }
+            else
+            {
+                GameManager.Instance.NotifyZone1EnemyDefeated();
+            }
         }
 
         private void Update()
@@ -412,6 +443,12 @@ namespace Nyangrak
         {
             if (_dead || amount <= 0f) return;
 
+            // 구간 전투 시작 전에 맞았다면 여기서 웨이브 전투를 먼저 열어 처치 수를 정상적으로 세게 한다.
+            if (_encounter != null && !_encounter.IsActive)
+            {
+                _encounter.EnsureStartedFromCombat();
+            }
+
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
 
             animator?.FlashHit();
@@ -464,6 +501,11 @@ namespace Nyangrak
                 away.y = 0f;
                 if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * 3f;
             }
+            if (isElite)
+            {
+                // 엘리트는 넉백 저항으로 밀리는 거리가 짧다.
+                knockback *= 0.62f;
+            }
             _knockbackVelocity = Vector3.ClampMagnitude(_knockbackVelocity + knockback, maxKnockbackSpeed);
 
             if (stunDuration > 0f)
@@ -471,10 +513,15 @@ namespace Nyangrak
                 _stunTimer = Mathf.Max(_stunTimer, stunDuration);
                 animator?.SetLoopAction(CatAnimationAction.Stunned);
             }
-            else if (isStagger)
+            else if (isStagger && (!isElite || _eliteStaggerImmunityTimer <= 0f))
             {
                 _staggerTimer = Mathf.Max(_staggerTimer, staggerDuration);
                 animator?.PlayAction(CatAnimationAction.Hit, staggerDuration);
+                if (isElite)
+                {
+                    // 엘리트는 연속 경직에 짧은 면역을 얻어 무한 경직당하지 않는다.
+                    _eliteStaggerImmunityTimer = 1.8f;
+                }
             }
 
             RefreshHealthBar();
@@ -495,6 +542,7 @@ namespace Nyangrak
 
             if (_staggerTimer > 0f) _staggerTimer -= dt;
             if (_strafeTimer > 0f) _strafeTimer -= dt;
+            if (_eliteStaggerImmunityTimer > 0f) _eliteStaggerImmunityTimer -= dt;
         }
 
         private void Die()
@@ -536,12 +584,50 @@ namespace Nyangrak
 
             RefreshHealthBar();
 
-            if (isZone1Enemy && !_defeatedNotified)
+            // 격파된 길고양이는 코믹한 비명을 남겨 처치 손맛을 살린다.
+            SoundManager.Instance?.PlayCatMeow(1.16f, 1.38f);
+
+            GameManager.Instance?.NotifyAnyEnemyDefeated();
+
+            if (isElite)
+            {
+                SoundManager.Instance?.PlayHeavyImpact();
+                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.78f, 0.18f), 3.4f);
+                VFXHelper.SpawnFloatingText(
+                    transform.position + Vector3.up * 2.4f,
+                    string.IsNullOrEmpty(enemyTitle) ? "엘리트 격파!!" : $"{enemyTitle} 격파!!",
+                    new Color(1f, 0.86f, 0.22f), 1.35f);
+            }
+
+            if (_encounter != null && !_defeatedNotified)
+            {
+                _defeatedNotified = true;
+                _encounter.NotifyMemberDefeated(this);
+            }
+            else if (isZone1Enemy && _registeredZone1 && !_defeatedNotified)
             {
                 _defeatedNotified = true;
                 GameManager.Instance?.NotifyZone1EnemyDefeated();
             }
-            GameManager.Instance?.SpawnBottleCapDrop(transform.position, bottleCapDrop);
+
+            // 엘리트는 보틀캡을 2~3개로 쪼개 주변에 뿌려 처치 보상이 쏠쏠하게 느껴지게 한다.
+            if (isElite && bottleCapDrop >= 15)
+            {
+                int dropCount = Random.Range(2, 4);
+                int baseValue = bottleCapDrop / dropCount;
+                int remainder = bottleCapDrop - baseValue * dropCount;
+                for (int i = 0; i < dropCount; i++)
+                {
+                    Vector2 scatter = Random.insideUnitCircle.normalized * Random.Range(0.3f, 0.7f);
+                    Vector3 dropPos = transform.position + new Vector3(scatter.x, 0f, scatter.y);
+                    int value = baseValue + (i == 0 ? remainder : 0);
+                    GameManager.Instance?.SpawnBottleCapDrop(dropPos, Mathf.Max(1, value));
+                }
+            }
+            else
+            {
+                GameManager.Instance?.SpawnBottleCapDrop(transform.position, bottleCapDrop);
+            }
 
             Destroy(gameObject, Mathf.Max(0.1f, deathDelay));
         }

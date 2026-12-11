@@ -1,0 +1,16 @@
+Nyangrak (냥락) — CC0 Public Domain Sound Effects Credits
+
+All audio files in Assets/Resources/SFX/ are licensed under CC0 1.0 Universal (Public Domain):
+
+1. Kenney.nl Audio Packs (CC0 1.0) — https://kenney.nl/assets/category:Audio
+   - Impact Sounds (punches, hits, wood barricade, bell/metal parry, concrete/wood footsteps, slam)
+   - RPG Audio (bottle cap coin pickups, cloth dodge)
+   - Interface Sounds (shop open/close/buy, UI hover/deny)
+   - Sci-Fi Sounds (laser beam, explosions, crunch, forcefield)
+   - Digital Audio (jump, double jump, wall jump, skill cast, heal, powerups)
+   - Music Jingles (zone clear, victory, game over fanfares)
+
+2. OpenGameArt.org (CC0 1.0)
+   - Swishes Sound Pack by artisticdude (swish_0..3, kick_0..2)
+   - Cat Purr & Meow / Meow / Kitten Mew (cat_meow_0..2)
+   - Deep Monster Roar (boss_roar)

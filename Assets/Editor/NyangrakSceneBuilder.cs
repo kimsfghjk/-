@@ -78,7 +78,7 @@ namespace Nyangrak.EditorTools
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.fieldOfView = 58f;
             cam.nearClipPlane = 0.1f;
-            cam.farClipPlane = 180f;
+            cam.farClipPlane = 240f;
             UniversalAdditionalCameraData camData = camObj.AddComponent<UniversalAdditionalCameraData>();
             camData.renderPostProcessing = true;
             camData.antialiasing = AntialiasingMode.FastApproximateAntialiasing;
@@ -87,38 +87,11 @@ namespace Nyangrak.EditorTools
             ThirdPersonCamera tpc = camObj.AddComponent<ThirdPersonCamera>();
             gm.cameraController = tpc;
 
-            // 3. Detailed Korean Back-Alley ('실외기 뒷골목')
+            // 3. Detailed Korean Back-Alley ('실외기 뒷골목' — 5-Zone Grand Campaign)
             GameObject envRoot = new GameObject("--- ENVIRONMENT (실외기 뒷골목) ---");
             BuildAlleyEnvironment(envRoot.transform);
 
-            // 4. Detailed Zone Barricade (between Zone 1 and Zone 2)
-            ZoneBarricade barricade = BuildBarricade(envRoot.transform);
-            gm.zoneBarricade = barricade;
-
-            // 5. Player ('나비')
-            GameObject charsRoot = new GameObject("--- CHARACTERS ---");
-            GameObject playerObj = BuildPlayerNabi(charsRoot.transform, new Vector3(0f, 0.02f, 0.8f));
-            gm.player = playerObj.GetComponent<PlayerController>();
-            gm.playerCombat = playerObj.GetComponent<PlayerCombat>();
-            tpc.target = playerObj.transform;
-
-            // 6. Zone 1 Hostile Cats (3 distinct street thugs!)
-            BuildEnemyCat(charsRoot.transform, "EnemyCat_Calico", new Vector3(-2.1f, 0.02f, 9.8f),
-                "calico", new Color(1f, 0.96f, 0.9f), new Color(1f, 0.88f, 0.72f), new Color(0.95f, 0.55f, 0.1f), CatAccessoryStyle.PunkCollar);
-            BuildEnemyCat(charsRoot.transform, "EnemyCat_Black", new Vector3(2.2f, 0.02f, 14.8f),
-                "black_scar", new Color(0.85f, 0.86f, 0.92f), new Color(0.32f, 0.32f, 0.36f), new Color(1f, 0.25f, 0.15f), CatAccessoryStyle.ScarredThug);
-            BuildEnemyCat(charsRoot.transform, "EnemyCat_Tuxedo", new Vector3(-0.2f, 0.02f, 19.4f),
-                "tuxedo", Color.white, new Color(0.98f, 0.98f, 1f), new Color(0.3f, 0.85f, 1f), CatAccessoryStyle.TuxedoBowTie);
-
-            // 7. Zone 2 Shop NPC ('양말이') + Pocha Black Market Stall
-            BuildShopStallAndNpc(envRoot.transform, charsRoot.transform);
-
-            // 8. Zone 3 Final Boss ('뚱호') + Arena Trigger
-            BossAI boss = BuildBossDtungho(charsRoot.transform, new Vector3(36f, 0.02f, 34f));
-            gm.boss = boss;
-            BuildBossArenaTrigger(envRoot.transform, boss);
-
-            // 9. Reusable Sculpted Templates (Box-Helmet Ally Cat & Crimped Bottle Cap)
+            // 4. Reusable Sculpted Templates (Box-Helmet Ally Cat & Crimped Bottle Cap)
             GameObject templatesRoot = new GameObject("--- TEMPLATES ---");
             GameObject allyTemplate = BuildAllyCatTemplate(templatesRoot.transform);
             allyTemplate.SetActive(false);
@@ -128,10 +101,82 @@ namespace Nyangrak.EditorTools
             capTemplate.SetActive(false);
             gm.bottleCapTemplate = capTemplate;
 
+            // 4.5 Bonus Golden Bottle Caps atop Parkour Catwalks & Platforms
+            Transform bonusCapsRoot = new GameObject("BonusParkourCaps").transform;
+            bonusCapsRoot.SetParent(envRoot.transform, false);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk2", new Vector3(33.5f, 3.95f, 41.9f), 10);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk3", new Vector3(41.5f, 4.65f, 41.9f), 15);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_CenterPocha", new Vector3(35.5f, 2.75f, 33.8f), 10);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunW1", new Vector3(36.1f, 2.95f, 19.2f), 10);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunE1", new Vector3(49.9f, 4.05f, 13.8f), 10);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z5_CornerDeckNW", new Vector3(64.0f, 2.75f, 14.5f), 10);
+
+            // 5. Zone Barricades (Zone 1->2, Zone 3->4, Zone 4->Outpost)
+            ZoneBarricade barricade1 = BuildBarricade(envRoot.transform, "ZoneBarricade_Z1", new Vector3(0f, 0f, 24.5f), Quaternion.identity, 11f);
+            gm.zoneBarricade = barricade1;
+            ZoneBarricade barricade3 = BuildBarricade(envRoot.transform, "ZoneBarricade_Z3", new Vector3(43f, 0f, 25.0f), Quaternion.identity, 16f);
+            ZoneBarricade barricade4 = BuildBarricade(envRoot.transform, "ZoneBarricade_Z4", new Vector3(51.0f, 0f, 3.0f), Quaternion.Euler(0f, 90f, 0f), 14f);
+
+            // 6. Player ('나비')
+            GameObject charsRoot = new GameObject("--- CHARACTERS ---");
+            GameObject playerObj = BuildPlayerNabi(charsRoot.transform, new Vector3(0f, 0.02f, 0.8f));
+            gm.player = playerObj.GetComponent<PlayerController>();
+            gm.playerCombat = playerObj.GetComponent<PlayerCombat>();
+            tpc.target = playerObj.transform;
+
+            // 7. Zone 1, 3, 4 Enemies, Elite Captain, Mid-Boss & ZoneEncounters
+            GameObject encountersRoot = new GameObject("--- ENCOUNTERS ---");
+            BuildCampaignEncounters(encountersRoot.transform, charsRoot.transform, barricade1, barricade3, barricade4);
+
+            // 8. Shop 1 (Zone 2) & Shop 2 (Zone 4 Outpost before Final Boss)
+            BuildShopStallAndNpc(envRoot.transform, charsRoot.transform,
+                "Yangmal_BlackMarketStall", "NPC_Yangmal_Shop",
+                new Vector3(4.5f, 0f, 38.2f), Quaternion.identity, "양말이 암시장 [G]");
+            BuildShopStallAndNpc(envRoot.transform, charsRoot.transform,
+                "Yangmal_OutpostStall", "NPC_Yangmal_Outpost",
+                new Vector3(56.0f, 0f, 8.6f), Quaternion.identity, "양말이 출장점 [G]");
+
+            // 9. Zone 5 Final Boss ('골목대장 뚱호') + Phase-2 Escort Summons + Arena Trigger
+            BossAI finalBoss = BuildBossCat(
+                charsRoot.transform,
+                "Boss_Dtungho",
+                new Vector3(79f, 0.02f, 3f),
+                Quaternion.Euler(0f, -90f, 0f),
+                new Vector3(2.05f, 1.85f, 1.98f),
+                "boss_tiger",
+                new Color(0.98f, 0.89f, 0.70f),
+                new Color(1f, 0.72f, 0.12f),
+                CatAccessoryStyle.BossDtungho,
+                bossName: "골목대장 뚱호",
+                isFinalBoss: true,
+                maxHP: 850f,
+                moveSpeed: 4.2f,
+                chargeSpeed: 13.5f,
+                punchDamage: 24f,
+                punchDamagePhase2: 30f,
+                bottleCapDrop: 100,
+                introBanner: "최종 보스 '골목대장 뚱호' 등장!! 5구간 최후의 결전!",
+                phase2Banner: "뚱호가 도핑 츄르를 빨았다!! 호위대 소환 & 광폭화!!");
+
+            EnemyAI bossSummon1 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon1", new Vector3(76f, 0.02f, 10.5f),
+                "tuxedo", Color.white, new Color(0.98f, 0.98f, 1f), new Color(0.3f, 0.85f, 1f), CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI bossSummon2 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon2", new Vector3(76f, 0.02f, -4.5f),
+                "black_scar", new Color(0.85f, 0.86f, 0.92f), new Color(0.32f, 0.32f, 0.36f), new Color(1f, 0.25f, 0.15f), CatAccessoryStyle.ScarredThug,
+                scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
+            bossSummon1.gameObject.SetActive(false);
+            bossSummon2.gameObject.SetActive(false);
+            finalBoss.phase2Summons = new EnemyAI[] { bossSummon1, bossSummon2 };
+
+            gm.boss = finalBoss;
+            BuildBossArenaTrigger(envRoot.transform, finalBoss);
+
             // 10. Complete UI Canvas (Title, HUD, Shop, Boss Bar, Victory, Game Over)
             BuildUICanvas();
 
-            // 10.5 Bake NavMesh before saving so enemies/boss have a valid walkable surface.
+            // 10.5 Save scene to disk BEFORE baking NavMesh so Unity never opens
+            // the modal "The untitled scene needs saving" dialog, then save again with NavMesh linked.
+            EditorSceneManager.SaveScene(scene, ScenePath);
 #pragma warning disable CS0618
             UnityEditor.AI.NavMeshBuilder.BuildNavMesh();
 #pragma warning restore CS0618
@@ -297,7 +342,7 @@ namespace Nyangrak.EditorTools
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = new Color(0.30f, 0.16f, 0.22f);
-            RenderSettings.fogDensity = 0.010f;
+            RenderSettings.fogDensity = 0.0075f;
 
             // Main Sunset Directional Light
             GameObject sunObj = new GameObject("Sunset Directional Light");
@@ -412,7 +457,12 @@ namespace Nyangrak.EditorTools
 
             Material asphaltZ1 = GetMat("Asphalt_Z1", Color.white, 0.05f, 0.48f, null, asphaltTex, asphaltNorm, new Vector2(2.4f, 6.5f), 0.9f);
             Material asphaltZ2 = GetMat("Asphalt_Z2", Color.white, 0.05f, 0.48f, null, asphaltTex, asphaltNorm, new Vector2(5.5f, 3.5f), 0.9f);
-            Material asphaltBoss = GetMat("Asphalt_Boss", Color.white, 0.05f, 0.52f, null, asphaltTex, asphaltNorm, new Vector2(5.0f, 5.0f), 0.9f);
+            Material asphaltZ3 = GetMat("Asphalt_Z3", Color.white, 0.05f, 0.50f, null, asphaltTex, asphaltNorm, new Vector2(6.5f, 4.0f), 0.9f);
+            Material asphaltZ4 = GetMat("Asphalt_Z4", Color.white, 0.05f, 0.50f, null, asphaltTex, asphaltNorm, new Vector2(3.5f, 6.8f), 0.9f);
+            Material asphaltOutpost = GetMat("Asphalt_Outpost", Color.white, 0.05f, 0.48f, null, asphaltTex, asphaltNorm, new Vector2(2.4f, 3.2f), 0.9f);
+            Material asphaltBoss = GetMat("Asphalt_Boss", Color.white, 0.05f, 0.52f, null, asphaltTex, asphaltNorm, new Vector2(6.0f, 6.0f), 0.9f);
+            Material parkourDeckMat = GetMat("ParkourDeck_Steel", new Color(0.28f, 0.34f, 0.42f), 0.65f, 0.55f, new Color(0.05f, 0.14f, 0.22f), concTex, concNorm, new Vector2(2f, 1f), 1.0f);
+            Material pochaCanopyMat = GetMat("PochaCanopy_Deck", Color.white, 0.05f, 0.35f, new Color(0.18f, 0.06f, 0.03f), NyangrakTextureFactory.GetAwningStripeAlbedo(), null, new Vector2(2f, 2f));
 
             Material brickLong = GetMat("BrickWall_Long", new Color(0.95f, 0.88f, 0.85f), 0f, 0.25f, null, brickTex, brickNorm, new Vector2(9f, 2.4f), 1.35f);
             Material brickMed = GetMat("BrickWall_Med", new Color(0.95f, 0.88f, 0.85f), 0f, 0.25f, null, brickTex, brickNorm, new Vector2(6f, 2.4f), 1.35f);
@@ -444,119 +494,288 @@ namespace Nyangrak.EditorTools
             Material darkWinMat = GetMat("WindowDark", new Color(0.10f, 0.12f, 0.18f), 0.2f, 0.92f);
             Material bulbGlowMat = GetMat("LampBulbGlow", new Color(1f, 0.90f, 0.65f), 0f, 0.9f, new Color(3.2f, 2.4f, 1.2f));
 
-            // 1. Walkable Asphalt Floor Sections (Static for NavMesh)
+            // 1. Walkable Asphalt Floor Sections (Static for NavMesh, seamless edge-to-edge at y = -0.5, height = 1.0 -> top y = 0.0)
             CreateBox(root, "Floor_Zone1", new Vector3(0f, -0.5f, 10.5f), new Vector3(11f, 1f, 29f), asphaltZ1, true, true);
             CreateBox(root, "Floor_Zone2", new Vector3(7.75f, -0.5f, 32.5f), new Vector3(26.5f, 1f, 15f), asphaltZ2, true, true);
-            CreateBox(root, "Floor_Zone3_BossArena", new Vector3(33f, -0.5f, 34.5f), new Vector3(24f, 1f, 23f), asphaltBoss, true, true);
+            CreateBox(root, "Floor_Zone3", new Vector3(36f, -0.5f, 34f), new Vector3(30f, 1f, 18f), asphaltZ3, true, true);
+            CreateBox(root, "Floor_Zone4_Alley", new Vector3(43f, -0.5f, 9.5f), new Vector3(16f, 1f, 31f), asphaltZ4, true, true);
+            CreateBox(root, "Floor_Zone4_Outpost", new Vector3(56f, -0.5f, 3f), new Vector3(10f, 1f, 14f), asphaltOutpost, true, true);
+            CreateBox(root, "Floor_Zone5_BossArena", new Vector3(75f, -0.5f, 3f), new Vector3(28f, 1f, 28f), asphaltBoss, true, true);
 
-            // Side Curbs, Road Markings & Manhole Covers
+            // Side Curbs, Road Markings & Manhole Covers across all 5 Zones
             CreateBox(root, "Curb_Z1_L", new Vector3(-4.9f, 0.09f, 10.5f), new Vector3(0.75f, 0.18f, 28.5f), curbMat, true, false);
             CreateBox(root, "Curb_Z1_R", new Vector3(4.9f, 0.09f, 10.5f), new Vector3(0.75f, 0.18f, 28.5f), curbMat, true, false);
-            CreateBox(root, "YellowEdge_L", new Vector3(-4.2f, 0.01f, 10.5f), new Vector3(0.12f, 0.02f, 26f), yellowLineMat, true, false);
-            CreateBox(root, "YellowEdge_R", new Vector3(4.2f, 0.01f, 10.5f), new Vector3(0.12f, 0.02f, 26f), yellowLineMat, true, false);
-            CreateManhole(root, "Manhole_1", new Vector3(0.6f, 0.015f, 6.2f), manholeMat);
-            CreateManhole(root, "Manhole_2", new Vector3(-0.8f, 0.015f, 17.5f), manholeMat);
-            CreateManhole(root, "Manhole_3", new Vector3(11.5f, 0.015f, 31.5f), manholeMat);
-            CreateManhole(root, "Manhole_Boss", new Vector3(33f, 0.015f, 34.5f), manholeMat, 2.2f);
+            CreateBox(root, "YellowEdge_Z1_L", new Vector3(-4.2f, 0.01f, 10.5f), new Vector3(0.12f, 0.02f, 26f), yellowLineMat, true, false);
+            CreateBox(root, "YellowEdge_Z1_R", new Vector3(4.2f, 0.01f, 10.5f), new Vector3(0.12f, 0.02f, 26f), yellowLineMat, true, false);
 
-            // 2. Alley Boundary Walls + Base Dado + Roofline Parapets
-            BuildDetailedWall(root, "Wall_StartBack", new Vector3(0f, 4.5f, -4.2f), new Vector3(12f, 9f, 1f), concMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_West", new Vector3(-5.8f, 4.8f, 18f), new Vector3(1.2f, 9.6f, 45f), brickLong, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Zone1_East", new Vector3(5.8f, 4.6f, 10.5f), new Vector3(1.2f, 9.2f, 30f), concLong, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Zone2_North", new Vector3(7.75f, 4.8f, 40.3f), new Vector3(27f, 9.6f, 1.2f), brickMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Zone2_South", new Vector3(13.25f, 4.5f, 24.7f), new Vector3(16f, 9f, 1.2f), concMed, dadoMat, parapetMat);
+            CreateBox(root, "YellowEdge_Z3_N", new Vector3(36f, 0.01f, 41.8f), new Vector3(26f, 0.02f, 0.12f), yellowLineMat, true, false);
+            CreateBox(root, "Curb_Z4_L", new Vector3(35.4f, 0.09f, 9.5f), new Vector3(0.70f, 0.18f, 30f), curbMat, true, false);
+            CreateBox(root, "Curb_Z4_R_N", new Vector3(50.6f, 0.09f, 17.5f), new Vector3(0.70f, 0.18f, 14.5f), curbMat, true, false);
+            CreateBox(root, "YellowEdge_Z4_L", new Vector3(36.2f, 0.01f, 9.5f), new Vector3(0.12f, 0.02f, 28f), yellowLineMat, true, false);
+            CreateBox(root, "YellowEdge_Z4_R_N", new Vector3(49.8f, 0.01f, 17.5f), new Vector3(0.12f, 0.02f, 14f), yellowLineMat, true, false);
 
-            BuildDetailedWall(root, "Wall_Boss_North", new Vector3(33f, 5.2f, 46.2f), new Vector3(25f, 10.4f, 1.2f), brickMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Boss_South", new Vector3(33f, 5.2f, 22.8f), new Vector3(25f, 10.4f, 1.2f), brickMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Boss_East", new Vector3(45.2f, 5.5f, 34.5f), new Vector3(1.2f, 11f, 24.5f), concMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Boss_GateN", new Vector3(21f, 5.2f, 43.2f), new Vector3(1.2f, 10.4f, 6.2f), brickMed, dadoMat, parapetMat);
-            BuildDetailedWall(root, "Wall_Boss_GateS", new Vector3(21f, 5.2f, 23.8f), new Vector3(1.2f, 10.4f, 2.5f), brickMed, dadoMat, parapetMat);
-            // Archway Header Beam over Boss Arena entrance
-            CreateBox(root, "BossArena_ArchBeam", new Vector3(21f, 8.6f, 32.5f), new Vector3(1.4f, 2.4f, 16.5f), parapetMat, true, false);
+            CreateManhole(root, "Manhole_Z1_1", new Vector3(0.6f, 0.015f, 6.2f), manholeMat);
+            CreateManhole(root, "Manhole_Z1_2", new Vector3(-0.8f, 0.015f, 17.5f), manholeMat);
+            CreateManhole(root, "Manhole_Z2", new Vector3(11.5f, 0.015f, 31.5f), manholeMat);
+            CreateManhole(root, "Manhole_Z3_W", new Vector3(28.5f, 0.015f, 33.5f), manholeMat, 1.4f);
+            CreateManhole(root, "Manhole_Z3_E", new Vector3(44.5f, 0.015f, 34.0f), manholeMat, 1.4f);
+            CreateManhole(root, "Manhole_Z4", new Vector3(43.0f, 0.015f, 12.0f), manholeMat, 1.5f);
+            CreateManhole(root, "Manhole_Outpost", new Vector3(56.0f, 0.015f, 1.8f), manholeMat, 1.25f);
+            CreateManhole(root, "Manhole_Boss", new Vector3(75.0f, 0.015f, 3.0f), manholeMat, 2.4f);
+
+            // 2. Alley Boundary Walls + Base Dado + Roofline Parapets (sealed perimeter, open corridors)
+            // Zone 1 & 2
+            BuildDetailedWall(root, "Wall_StartBack", new Vector3(0f, 4.5f, -4.5f), new Vector3(12.2f, 9f, 1.0f), concMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_West", new Vector3(-6.1f, 4.8f, 18f), new Vector3(1.2f, 9.6f, 45.6f), brickLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Zone1_East", new Vector3(6.1f, 4.6f, 10.5f), new Vector3(1.2f, 9.2f, 30.2f), concLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Zone2_North", new Vector3(7.75f, 4.8f, 40.6f), new Vector3(27.6f, 9.6f, 1.2f), brickMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Zone2_South", new Vector3(13.25f, 4.5f, 24.4f), new Vector3(15.5f, 9f, 1.2f), concMed, dadoMat, parapetMat);
+            CreateBox(root, "Zone2_3_ArchBeam", new Vector3(21f, 8.2f, 32.5f), new Vector3(1.4f, 2.4f, 15.6f), parapetMat, true, false);
+
+            // Zone 3
+            BuildDetailedWall(root, "Wall_Z3_WestStepN", new Vector3(20.6f, 5.2f, 42.0f), new Vector3(1.2f, 10.4f, 4.0f), brickMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z3_North", new Vector3(36f, 5.2f, 43.6f), new Vector3(31.6f, 10.4f, 1.2f), brickLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z3_East", new Vector3(51.6f, 5.2f, 34f), new Vector3(1.2f, 10.4f, 20.4f), concMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z3_SouthWest", new Vector3(28f, 5.0f, 24.4f), new Vector3(14.4f, 10f, 1.2f), concMed, dadoMat, parapetMat);
+            CreateBox(root, "Zone3_4_ArchBeam", new Vector3(43f, 8.4f, 25f), new Vector3(16.4f, 2.2f, 1.4f), parapetMat, true, false);
+
+            // Zone 4 & Outpost
+            BuildDetailedWall(root, "Wall_Z4_West", new Vector3(34.4f, 5.2f, 9.5f), new Vector3(1.2f, 10.4f, 32.2f), brickLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z4_South", new Vector3(43f, 5.2f, -6.6f), new Vector3(18.4f, 10.4f, 1.2f), brickMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z4_EastNorth", new Vector3(51.6f, 5.2f, 17.5f), new Vector3(1.2f, 10.4f, 15.6f), concMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Z4_EastSouth", new Vector3(51.6f, 5.2f, -5.3f), new Vector3(1.2f, 10.4f, 3.0f), concMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Outpost_North", new Vector3(56f, 5.0f, 10.6f), new Vector3(11.2f, 10f, 1.2f), brickMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Outpost_South", new Vector3(56f, 5.0f, -4.6f), new Vector3(11.2f, 10f, 1.2f), concMed, dadoMat, parapetMat);
+
+            // Zone 5 Boss Arena
+            BuildDetailedWall(root, "Wall_Boss_North", new Vector3(75f, 5.5f, 17.6f), new Vector3(29.6f, 11f, 1.2f), brickLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Boss_South", new Vector3(75f, 5.5f, -11.6f), new Vector3(29.6f, 11f, 1.2f), brickLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Boss_East", new Vector3(89.6f, 5.8f, 3f), new Vector3(1.2f, 11.6f, 30.4f), concLong, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Boss_GateN", new Vector3(60.8f, 5.5f, 14.0f), new Vector3(1.2f, 11f, 8.0f), brickMed, dadoMat, parapetMat);
+            BuildDetailedWall(root, "Wall_Boss_GateS", new Vector3(60.8f, 5.5f, -8.0f), new Vector3(1.2f, 11f, 8.0f), brickMed, dadoMat, parapetMat);
+            CreateBox(root, "BossArena_ArchBeam", new Vector3(61f, 8.6f, 3f), new Vector3(1.4f, 2.4f, 14.8f), parapetMat, true, false);
+
+            // 2.5 Parkour Platforms & Catwalks (2-Step Jump & Wall-Run Playground!)
+            CreateParkourPlatform(root, "Z3_Platform_1", new Vector3(26.5f, 1.65f, 41.9f), new Vector3(3.2f, 0.30f, 2.0f), parkourDeckMat, darkMetal);
+            CreateParkourPlatform(root, "Z3_Platform_2", new Vector3(33.5f, 3.15f, 41.9f), new Vector3(3.8f, 0.30f, 2.0f), parkourDeckMat, darkMetal);
+            CreateParkourPlatform(root, "Z3_Platform_3", new Vector3(41.5f, 3.85f, 41.9f), new Vector3(4.2f, 0.30f, 2.0f), parkourDeckMat, darkMetal);
+
+            // Zone 3 Center Pocha Canopy Platform with 4 slim corner pillars
+            CreateParkourPlatform(root, "Z3_CenterPochaPlatform", new Vector3(35.5f, 1.95f, 33.8f), new Vector3(3.8f, 0.30f, 2.8f), pochaCanopyMat, darkMetal);
+            for (int px = -1; px <= 1; px += 2)
+            {
+                for (int pz = -1; pz <= 1; pz += 2)
+                {
+                    CreateBox(root, $"Z3_PochaPillar_{px}_{pz}",
+                        new Vector3(35.5f + px * 1.65f, 0.90f, 33.8f + pz * 1.15f),
+                        new Vector3(0.16f, 1.80f, 0.16f), darkMetal, true, true);
+                }
+            }
+            CreatePointLight(root, "Z3_PochaWarmLight", new Vector3(35.5f, 1.55f, 33.8f), new Color(1f, 0.78f, 0.42f), 14f, 14f);
+
+            // Zone 4 Alternating Wall-Run + Double-Jump Platforms
+            CreateParkourPlatform(root, "Z4_Platform_W1", new Vector3(36.1f, 2.15f, 19.2f), new Vector3(2.2f, 0.30f, 3.6f), parkourDeckMat, darkMetal);
+            CreateParkourPlatform(root, "Z4_Platform_E1", new Vector3(49.9f, 3.25f, 13.8f), new Vector3(2.2f, 0.30f, 3.6f), parkourDeckMat, darkMetal);
+
+            // Zone 5 Tactical High-Ground Deck
+            CreateParkourPlatform(root, "Z5_CornerDeck_NW", new Vector3(64.0f, 1.95f, 14.5f), new Vector3(3.2f, 0.30f, 3.2f), parkourDeckMat, darkMetal);
 
             // 3. Recessed Apartment Windows on Upper Walls (gives rich architectural scale!)
-            CreateBuildingWindow(root, "Win_W1", new Vector3(-5.15f, 5.8f, 3.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, warmWinMat);
-            CreateBuildingWindow(root, "Win_W2", new Vector3(-5.15f, 6.2f, 14.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, darkWinMat);
-            CreateBuildingWindow(root, "Win_W3", new Vector3(-5.15f, 5.8f, 27.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, coolWinMat);
-            CreateBuildingWindow(root, "Win_E1", new Vector3(5.15f, 6.0f, 6.0f), Quaternion.Euler(0f, -90f, 0f), darkMetal, coolWinMat);
-            CreateBuildingWindow(root, "Win_E2", new Vector3(5.15f, 6.0f, 19.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, warmWinMat);
-            CreateBuildingWindow(root, "Win_Z2N", new Vector3(13.5f, 6.4f, 39.65f), Quaternion.Euler(0f, 180f, 0f), darkMetal, warmWinMat);
-            CreateBuildingWindow(root, "Win_BossN1", new Vector3(28.5f, 6.8f, 45.55f), Quaternion.Euler(0f, 180f, 0f), darkMetal, warmWinMat);
-            CreateBuildingWindow(root, "Win_BossN2", new Vector3(37.5f, 6.8f, 45.55f), Quaternion.Euler(0f, 180f, 0f), darkMetal, darkWinMat);
-            CreateBuildingWindow(root, "Win_BossE", new Vector3(44.55f, 7.6f, 28.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_W1", new Vector3(-5.45f, 5.8f, 3.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_W2", new Vector3(-5.45f, 6.2f, 14.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, darkWinMat);
+            CreateBuildingWindow(root, "Win_W3", new Vector3(-5.45f, 5.8f, 27.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, coolWinMat);
+            CreateBuildingWindow(root, "Win_E1", new Vector3(5.45f, 6.0f, 6.0f), Quaternion.Euler(0f, -90f, 0f), darkMetal, coolWinMat);
+            CreateBuildingWindow(root, "Win_E2", new Vector3(5.45f, 6.0f, 19.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_Z2N", new Vector3(13.5f, 6.4f, 39.95f), Quaternion.Euler(0f, 180f, 0f), darkMetal, warmWinMat);
+            // Zone 3 Windows
+            CreateBuildingWindow(root, "Win_Z3N1", new Vector3(28.5f, 6.8f, 42.95f), Quaternion.Euler(0f, 180f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_Z3N2", new Vector3(44.5f, 6.8f, 42.95f), Quaternion.Euler(0f, 180f, 0f), darkMetal, coolWinMat);
+            CreateBuildingWindow(root, "Win_Z3E", new Vector3(50.95f, 6.6f, 34.0f), Quaternion.Euler(0f, -90f, 0f), darkMetal, warmWinMat);
+            // Zone 4 Windows
+            CreateBuildingWindow(root, "Win_Z4W1", new Vector3(35.05f, 6.5f, 20.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, coolWinMat);
+            CreateBuildingWindow(root, "Win_Z4W2", new Vector3(35.05f, 6.5f, 5.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_Z4S", new Vector3(38.5f, 7.4f, -5.95f), Quaternion.identity, darkMetal, darkWinMat);
+            // Zone 5 Windows
+            CreateBuildingWindow(root, "Win_BossN1", new Vector3(69.5f, 7.2f, 16.95f), Quaternion.Euler(0f, 180f, 0f), darkMetal, warmWinMat);
+            CreateBuildingWindow(root, "Win_BossN2", new Vector3(81.5f, 7.2f, 16.95f), Quaternion.Euler(0f, 180f, 0f), darkMetal, darkWinMat);
+            CreateBuildingWindow(root, "Win_BossS1", new Vector3(74.0f, 7.2f, -10.95f), Quaternion.identity, darkMetal, coolWinMat);
+            CreateBuildingWindow(root, "Win_BossE", new Vector3(88.95f, 7.8f, 10.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, warmWinMat);
 
             // 4. Detailed AC Outdoor Units (실외기 with L-brackets, grilles, spinning curved propeller, copper pipes!)
-            CreateDetailedACUnit(root, "ACUnit_1", new Vector3(-4.85f, 1.9f, 5.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_2", new Vector3(-4.85f, 3.35f, 5.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_3", new Vector3(4.85f, 2.2f, 11.8f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_4", new Vector3(-4.85f, 2.0f, 18.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_5", new Vector3(11.8f, 2.4f, 39.3f), Quaternion.Euler(0f, 180f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_6", new Vector3(27.5f, 2.7f, 45.2f), Quaternion.Euler(0f, 180f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_7", new Vector3(44.2f, 2.5f, 30.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
-            CreateDetailedACUnit(root, "ACUnit_8", new Vector3(44.2f, 4.1f, 38.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_1", new Vector3(-5.15f, 1.9f, 5.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_2", new Vector3(-5.15f, 3.35f, 5.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_3", new Vector3(5.15f, 2.2f, 11.8f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_4", new Vector3(-5.15f, 2.0f, 18.2f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_5", new Vector3(11.8f, 2.4f, 39.65f), Quaternion.Euler(0f, 180f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            // Zone 3 AC Units
+            CreateDetailedACUnit(root, "ACUnit_Z3_1", new Vector3(23.5f, 2.6f, 42.65f), Quaternion.Euler(0f, 180f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z3_2", new Vector3(50.65f, 2.8f, 38.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z3_3", new Vector3(50.65f, 4.3f, 30.0f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            // Zone 4 AC Units
+            CreateDetailedACUnit(root, "ACUnit_Z4_1", new Vector3(35.35f, 2.4f, 11.5f), Quaternion.Euler(0f, 90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z4_2", new Vector3(50.65f, 2.6f, 21.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z4_3", new Vector3(39.0f, 2.8f, -5.65f), Quaternion.identity, acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            // Zone 5 AC Units
+            CreateDetailedACUnit(root, "ACUnit_Z5_1", new Vector3(75.0f, 3.2f, 16.65f), Quaternion.Euler(0f, 180f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z5_2", new Vector3(88.65f, 3.0f, -4.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
+            CreateDetailedACUnit(root, "ACUnit_Z5_3", new Vector3(88.65f, 4.5f, 10.5f), Quaternion.Euler(0f, -90f, 0f), acMetal, acDark, acBladeMat, darkMetal, copperPipeMat);
 
-            // 5. Authentic Glowing Korean Neon Signboards (실제 한글 네온 간판!)
+            // 5. Authentic Glowing Korean Neon Signboards (BMP symbols only — no color emojis!)
             CreateKoreanNeonSign(root, "Neon_Nyangrak24", "냥락 24시",
-                new Vector3(-4.95f, 4.9f, 9.2f), Quaternion.Euler(0f, -90f, 0f), new Vector2(3.3f, 1.35f),
+                new Vector3(-5.25f, 4.9f, 9.2f), Quaternion.Euler(0f, -90f, 0f), new Vector2(3.3f, 1.35f),
                 new Color(0.16f, 0.03f, 0.14f), new Color(1f, 0.25f, 0.72f), new Color(1f, 0.85f, 0.95f), darkMetal);
 
             CreateKoreanNeonSign(root, "Neon_TunaPocha", "참치 포차",
-                new Vector3(4.95f, 4.6f, 16.8f), Quaternion.Euler(0f, 90f, 0f), new Vector2(3.1f, 1.25f),
+                new Vector3(5.25f, 4.6f, 16.8f), Quaternion.Euler(0f, 90f, 0f), new Vector2(3.1f, 1.25f),
                 new Color(0.03f, 0.12f, 0.18f), new Color(0.15f, 0.92f, 1f), new Color(0.85f, 0.98f, 1f), darkMetal);
 
-            CreateKoreanNeonSign(root, "Neon_BossArrow", "보스 구역 →",
-                new Vector3(13.5f, 4.2f, 39.45f), Quaternion.Euler(0f, 0f, 0f), new Vector2(3.6f, 1.2f),
+            CreateKoreanNeonSign(root, "Neon_Z2_Arrow", "3구간 난투 광장 →",
+                new Vector3(13.5f, 4.2f, 39.75f), Quaternion.Euler(0f, 0f, 0f), new Vector2(4.2f, 1.2f),
                 new Color(0.18f, 0.08f, 0.02f), new Color(1f, 0.58f, 0.12f), new Color(1f, 0.92f, 0.55f), darkMetal);
 
+            CreateKoreanNeonSign(root, "Neon_Z2_Gate", "포장마차 광장 ★",
+                new Vector3(20.15f, 6.2f, 32.5f), Quaternion.Euler(0f, 90f, 0f), new Vector2(4.6f, 1.4f),
+                new Color(0.16f, 0.04f, 0.12f), new Color(1f, 0.35f, 0.65f), new Color(1f, 0.92f, 0.78f), darkMetal);
+
+            // Zone 3 Neon Signs
+            CreateKoreanNeonSign(root, "Neon_Z3_Pocha", "포장마차 난투 ⚡",
+                new Vector3(36.0f, 5.8f, 42.75f), Quaternion.identity, new Vector2(4.8f, 1.45f),
+                new Color(0.18f, 0.06f, 0.02f), new Color(1f, 0.45f, 0.12f), new Color(1f, 0.94f, 0.68f), darkMetal);
+
+            CreateKoreanNeonSign(root, "Neon_Z3_Parkour", "실외기 파쿠르 ↑",
+                new Vector3(26.5f, 4.8f, 42.75f), Quaternion.identity, new Vector2(3.9f, 1.2f),
+                new Color(0.03f, 0.14f, 0.18f), new Color(0.20f, 0.92f, 1f), new Color(0.88f, 0.98f, 1f), darkMetal);
+
+            CreateKoreanNeonSign(root, "Neon_Z3_ToZ4", "4구간 야시장 ↓",
+                new Vector3(43.0f, 6.4f, 25.85f), Quaternion.Euler(0f, 180f, 0f), new Vector2(4.4f, 1.35f),
+                new Color(0.14f, 0.03f, 0.18f), new Color(0.88f, 0.25f, 1f), new Color(0.98f, 0.88f, 1f), darkMetal);
+
+            // Zone 4 Neon Signs
+            CreateKoreanNeonSign(root, "Neon_Z4_ChuruClub", "심야 츄르 클럽",
+                new Vector3(35.25f, 4.9f, 15.8f), Quaternion.Euler(0f, -90f, 0f), new Vector2(4.1f, 1.35f),
+                new Color(0.18f, 0.02f, 0.12f), new Color(1f, 0.22f, 0.68f), new Color(1f, 0.86f, 0.96f), darkMetal);
+
+            CreateKoreanNeonSign(root, "Neon_Z4_Market24", "네온 야시장 24시",
+                new Vector3(50.75f, 5.2f, 17.5f), Quaternion.Euler(0f, 90f, 0f), new Vector2(4.3f, 1.35f),
+                new Color(0.03f, 0.12f, 0.18f), new Color(0.18f, 0.88f, 1f), new Color(0.88f, 0.98f, 1f), darkMetal);
+
+            CreateKoreanNeonSign(root, "Neon_Z4_KamiZone", "행동대장 까미 구역",
+                new Vector3(43.0f, 5.4f, -5.75f), Quaternion.Euler(0f, 180f, 0f), new Vector2(5.2f, 1.5f),
+                new Color(0.20f, 0.03f, 0.05f), new Color(1f, 0.20f, 0.22f), new Color(1f, 0.85f, 0.72f), darkMetal);
+
+            // Outpost & Zone 5 Neon Signs
+            CreateKoreanNeonSign(root, "Neon_Outpost_ToBoss", "최종 보스 뚱호 →",
+                new Vector3(58.5f, 4.5f, 9.75f), Quaternion.identity, new Vector2(4.0f, 1.2f),
+                new Color(0.18f, 0.06f, 0.02f), new Color(1f, 0.52f, 0.14f), new Color(1f, 0.92f, 0.62f), darkMetal);
+
             CreateKoreanNeonSign(root, "Neon_BossGate", "뚱호 구역 ☠",
-                new Vector3(20.15f, 6.2f, 32.5f), Quaternion.Euler(0f, 90f, 0f), new Vector2(4.6f, 1.45f),
+                new Vector3(60.15f, 6.2f, 3.0f), Quaternion.Euler(0f, 90f, 0f), new Vector2(4.8f, 1.45f),
                 new Color(0.20f, 0.02f, 0.03f), new Color(1f, 0.15f, 0.15f), new Color(1f, 0.82f, 0.75f), darkMetal);
 
             CreateKoreanNeonSign(root, "Neon_BossThrone", "골목대장 뚱호",
-                new Vector3(44.35f, 5.8f, 34.5f), Quaternion.Euler(0f, 90f, 0f), new Vector2(6.2f, 1.85f),
+                new Vector3(88.75f, 6.2f, 3.0f), Quaternion.Euler(0f, 90f, 0f), new Vector2(6.8f, 1.95f),
                 new Color(0.20f, 0.02f, 0.10f), new Color(1f, 0.18f, 0.42f), new Color(1f, 0.88f, 0.35f), darkMetal);
 
-            // 6. Pipes + Utility Poles (전봇대) + Overhead Sagging Power Wires!
-            CreateWallPipeRun(root, "Pipe_West", new Vector3(-5.05f, 5.9f, 14f), 34f, true, pipeMat, darkMetal);
-            CreateWallPipeRun(root, "Pipe_East", new Vector3(5.05f, 5.2f, 10f), 24f, true, pipeMat, darkMetal);
+            // 6. Pipes + Utility Poles (전봇대) + Overhead Sagging Power Wires across all 5 Zones!
+            CreateWallPipeRun(root, "Pipe_West", new Vector3(-5.3f, 5.9f, 14f), 34f, true, pipeMat, darkMetal);
+            CreateWallPipeRun(root, "Pipe_East", new Vector3(5.3f, 5.2f, 10f), 24f, true, pipeMat, darkMetal);
+            CreateWallPipeRun(root, "Pipe_Z3_North", new Vector3(36f, 6.4f, 42.8f), 26f, false, pipeMat, darkMetal);
+            CreateWallPipeRun(root, "Pipe_Z4_West", new Vector3(35.2f, 5.8f, 10f), 26f, true, pipeMat, darkMetal);
+            CreateWallPipeRun(root, "Pipe_Z5_South", new Vector3(75f, 6.6f, -10.8f), 24f, false, pipeMat, darkMetal);
 
             CreateUtilityPole(root, "UtilityPole_1", new Vector3(-4.65f, 0f, 1.8f), poleConcrete, darkMetal);
             CreateUtilityPole(root, "UtilityPole_2", new Vector3(4.65f, 0f, 22.0f), poleConcrete, darkMetal);
             CreateUtilityPole(root, "UtilityPole_3", new Vector3(-4.5f, 0f, 38.5f), poleConcrete, darkMetal);
-            CreateUtilityPole(root, "UtilityPole_4", new Vector3(22.2f, 0f, 24.4f), poleConcrete, darkMetal);
+            CreateUtilityPole(root, "UtilityPole_4", new Vector3(22.2f, 0f, 26.2f), poleConcrete, darkMetal);
+            CreateUtilityPole(root, "UtilityPole_5", new Vector3(49.6f, 0f, 41.2f), poleConcrete, darkMetal);
+            CreateUtilityPole(root, "UtilityPole_6", new Vector3(36.2f, 0f, -4.6f), poleConcrete, darkMetal);
+            CreateUtilityPole(root, "UtilityPole_7", new Vector3(62.2f, 0f, -9.6f), poleConcrete, darkMetal);
+            CreateUtilityPole(root, "UtilityPole_8", new Vector3(87.6f, 0f, 15.6f), poleConcrete, darkMetal);
 
             CreateOverheadCableSpan(root, "CableSpan_1", new Vector3(-4.65f, 7.6f, 1.8f), new Vector3(4.65f, 7.6f, 22.0f), cableMat);
             CreateOverheadCableSpan(root, "CableSpan_2", new Vector3(-4.9f, 7.2f, 7.5f), new Vector3(4.9f, 7.0f, 12.5f), cableMat);
-            CreateOverheadCableSpan(root, "CableSpan_3", new Vector3(-4.5f, 7.6f, 38.5f), new Vector3(22.2f, 7.6f, 24.4f), cableMat);
-            CreateOverheadCableSpan(root, "CableSpan_4", new Vector3(22.2f, 7.8f, 24.4f), new Vector3(44.2f, 8.2f, 44.5f), cableMat);
+            CreateOverheadCableSpan(root, "CableSpan_3", new Vector3(-4.5f, 7.6f, 38.5f), new Vector3(22.2f, 7.6f, 26.2f), cableMat);
+            CreateOverheadCableSpan(root, "CableSpan_4", new Vector3(22.2f, 7.6f, 26.2f), new Vector3(49.6f, 7.6f, 41.2f), cableMat);
+            CreateOverheadCableSpan(root, "CableSpan_5", new Vector3(49.6f, 7.6f, 41.2f), new Vector3(36.2f, 7.6f, -4.6f), cableMat);
+            CreateOverheadCableSpan(root, "CableSpan_6", new Vector3(62.2f, 7.6f, -9.6f), new Vector3(87.6f, 7.6f, 15.6f), cableMat);
 
-            // 7. Rich Korean Back-Alley Ground Props
+            // 7. Rich Korean Back-Alley Ground Props (tucked along walls, never blocking spawns or corridors!)
             CreateBoxStack(root, "Boxes_Z1_A", new Vector3(-4.15f, 0f, 3.2f), cardboard);
             CreateBoxStack(root, "Boxes_Z1_B", new Vector3(4.05f, 0f, 16.5f), cardboard);
             CreateBoxStack(root, "Boxes_Z2_A", new Vector3(-3.8f, 0f, 37.2f), cardboard);
-            CreateBoxStack(root, "Boxes_Boss_NE", new Vector3(42.5f, 0f, 43.5f), cardboard);
-            CreateBoxStack(root, "Boxes_Boss_SE", new Vector3(42.5f, 0f, 25.5f), cardboard);
+            CreateBoxStack(root, "Boxes_Z3_SE", new Vector3(49.4f, 0f, 26.2f), cardboard);
+            CreateBoxStack(root, "Boxes_Z4_SW", new Vector3(36.4f, 0f, -4.4f), cardboard);
+            CreateBoxStack(root, "Boxes_Outpost_SW", new Vector3(52.3f, 0f, -2.8f), cardboard);
+            CreateBoxStack(root, "Boxes_Boss_NE", new Vector3(87.2f, 0f, 14.8f), cardboard);
+            CreateBoxStack(root, "Boxes_Boss_SE", new Vector3(87.2f, 0f, -9.2f), cardboard);
 
             // Plastic Bottle Crates (노랑/파랑 맥주·소주 궤짝!)
             CreateBottleCrateStack(root, "Crates_Z1", new Vector3(4.05f, 0f, 3.5f), crateYellow, crateBlue, bottleGreen);
             CreateBottleCrateStack(root, "Crates_Z2", new Vector3(9.6f, 0f, 38.5f), crateBlue, crateYellow, bottleGreen);
-            CreateBottleCrateStack(root, "Crates_Boss", new Vector3(24.0f, 0f, 25.2f), crateYellow, crateYellow, bottleGreen);
+            CreateBottleCrateStack(root, "Crates_Z3", new Vector3(24.0f, 0f, 26.0f), crateYellow, crateBlue, bottleGreen);
+            CreateBottleCrateStack(root, "Crates_Z4", new Vector3(49.5f, 0f, 21.8f), crateBlue, crateYellow, bottleGreen);
+            CreateBottleCrateStack(root, "Crates_Outpost", new Vector3(59.4f, 0f, -2.9f), crateYellow, crateYellow, bottleGreen);
+            CreateBottleCrateStack(root, "Crates_Boss", new Vector3(62.8f, 0f, -9.6f), crateYellow, crateBlue, bottleGreen);
 
             // Sculpted Tied-Top Trash Bags
             CreateTrashBagCluster(root, "Trash_Z1_A", new Vector3(3.95f, 0f, 7.4f), trashBagBlack, trashBagBlue);
             CreateTrashBagCluster(root, "Trash_Z1_B", new Vector3(-4.0f, 0f, 14.8f), trashBagBlue, trashBagBlack);
             CreateTrashBagCluster(root, "Trash_Z2_A", new Vector3(14.5f, 0f, 26.2f), trashBagBlack, trashBagBlue);
+            CreateTrashBagCluster(root, "Trash_Z3", new Vector3(33.2f, 0f, 26.0f), trashBagBlack, trashBagBlue);
+            CreateTrashBagCluster(root, "Trash_Z4", new Vector3(36.2f, 0f, 7.8f), trashBagBlue, trashBagBlack);
+            CreateTrashBagCluster(root, "Trash_Boss", new Vector3(72.0f, 0f, -9.8f), trashBagBlack, trashBagBlue);
 
             // Detailed Metal Dumpsters with Lids & Wheels
             CreateDetailedDumpster(root, "Dumpster_Z1", new Vector3(-4.05f, 0f, 21.4f), Quaternion.Euler(0f, 90f, 0f), dumpsterMat, darkMetal);
-            CreateDetailedDumpster(root, "Dumpster_Boss", new Vector3(25.2f, 0f, 44.3f), Quaternion.identity, dumpsterMat, darkMetal);
+            CreateDetailedDumpster(root, "Dumpster_Z3", new Vector3(48.8f, 0f, 41.6f), Quaternion.identity, dumpsterMat, darkMetal);
+            CreateDetailedDumpster(root, "Dumpster_Z4", new Vector3(48.8f, 0f, -4.8f), Quaternion.identity, dumpsterMat, darkMetal);
+            CreateDetailedDumpster(root, "Dumpster_Boss", new Vector3(79.5f, 0f, 15.6f), Quaternion.identity, dumpsterMat, darkMetal);
 
-            // 8. Alley Street Lamps (Physical fixture + warm glow + real illumination)
+            // 8. Alley Street Lamps (Physical fixture + warm glow + real illumination across all 5 Zones)
             CreateStreetLamp(root, "Lamp_Start", new Vector3(-4.75f, 0f, 3.8f), Quaternion.Euler(0f, 90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.78f, 0.48f), 18f, 24f);
             CreateStreetLamp(root, "Lamp_Mid", new Vector3(4.75f, 0f, 15.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.74f, 0.44f), 20f, 24f);
-            CreateStreetLamp(root, "Lamp_Shop", new Vector3(-4.5f, 0f, 32.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.84f, 0.56f), 24f, 26f);
-            CreateStreetLamp(root, "Lamp_Boss1", new Vector3(33f, 0f, 44.9f), Quaternion.Euler(0f, 180f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.68f, 0.42f), 32f, 34f);
-            CreatePointLight(root, "BossArena_DramaticFill", new Vector3(35f, 6.5f, 34.5f), new Color(1f, 0.55f, 0.35f), 24f, 30f);
+            CreateStreetLamp(root, "Lamp_Shop1", new Vector3(-4.5f, 0f, 32.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.84f, 0.56f), 24f, 26f);
+            CreateStreetLamp(root, "Lamp_Z3_West", new Vector3(28.0f, 0f, 25.6f), Quaternion.identity, darkMetal, bulbGlowMat, new Color(1f, 0.76f, 0.44f), 26f, 28f);
+            CreateStreetLamp(root, "Lamp_Z3_East", new Vector3(49.8f, 0f, 34.0f), Quaternion.Euler(0f, -90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.72f, 0.48f), 26f, 28f);
+            CreateStreetLamp(root, "Lamp_Z4_North", new Vector3(36.0f, 0f, 14.5f), Quaternion.Euler(0f, 90f, 0f), darkMetal, bulbGlowMat, new Color(0.95f, 0.65f, 0.95f), 24f, 26f);
+            CreateStreetLamp(root, "Lamp_Z4_Kami", new Vector3(49.8f, 0f, -3.5f), Quaternion.Euler(0f, -90f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.58f, 0.42f), 26f, 28f);
+            CreateStreetLamp(root, "Lamp_Outpost", new Vector3(56.0f, 0f, -3.6f), Quaternion.identity, darkMetal, bulbGlowMat, new Color(1f, 0.86f, 0.58f), 24f, 24f);
+            CreateStreetLamp(root, "Lamp_Boss_N", new Vector3(75.0f, 0f, 16.2f), Quaternion.Euler(0f, 180f, 0f), darkMetal, bulbGlowMat, new Color(1f, 0.68f, 0.42f), 32f, 34f);
+            CreateStreetLamp(root, "Lamp_Boss_S", new Vector3(75.0f, 0f, -10.2f), Quaternion.identity, darkMetal, bulbGlowMat, new Color(1f, 0.62f, 0.42f), 30f, 32f);
+            CreatePointLight(root, "Z3_ArenaFill", new Vector3(36f, 6.2f, 34f), new Color(1f, 0.68f, 0.42f), 20f, 28f);
+            CreatePointLight(root, "Z4_AlleyFill", new Vector3(43f, 6.0f, 5.5f), new Color(0.95f, 0.45f, 0.72f), 20f, 28f);
+            CreatePointLight(root, "BossArena_DramaticFill", new Vector3(77f, 7.0f, 3.0f), new Color(1f, 0.55f, 0.35f), 28f, 34f);
+        }
+
+        private static void CreateParkourPlatform(Transform parent, string name, Vector3 pos, Vector3 size, Material deckMat, Material steelMat)
+        {
+            CreateBox(parent, name, pos, size, deckMat, true, true);
+            // Parent trim & underside brackets to env root so deck scale never distorts them (non-collider so jump/wall-run never snags)
+            CreateBox(parent, name + "_RimTrim", pos - new Vector3(0f, size.y * 0.5f + 0.04f, 0f),
+                new Vector3(size.x + 0.08f, 0.08f, size.z + 0.08f), steelMat, true, false);
+            float bracketOffsetX = Mathf.Max(0.45f, size.x * 0.32f);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                GameObject strut = CreateBox(parent, $"{name}_SupportBracket_{side}",
+                    pos + new Vector3(side * bracketOffsetX, -size.y * 0.5f - 0.24f, 0f),
+                    new Vector3(0.14f, 0.48f, size.z * 0.72f), steelMat, true, false);
+                strut.transform.rotation = Quaternion.Euler(0f, 0f, side * 14f);
+            }
+        }
+
+        private static void PlaceBonusBottleCap(Transform parent, GameObject capTemplate, string name, Vector3 pos, int capValue)
+        {
+            if (capTemplate == null) return;
+            GameObject capObj = Object.Instantiate(capTemplate, parent);
+            capObj.name = name;
+            capObj.transform.position = pos;
+            capObj.transform.rotation = Quaternion.identity;
+            capObj.SetActive(true);
+            BottleCapPickup pickup = capObj.GetComponent<BottleCapPickup>();
+            if (pickup != null)
+            {
+                pickup.capAmount = capValue;
+            }
         }
 
         private static void BuildDetailedWall(Transform parent, string name, Vector3 pos, Vector3 scale, Material mainMat, Material dadoMat, Material parapetMat)
@@ -962,49 +1181,79 @@ namespace Nyangrak.EditorTools
             b3.transform.rotation = Quaternion.Euler(0f, 28f, 0f);
         }
 
-        private static ZoneBarricade BuildBarricade(Transform parent)
+        private static GameObject CreateLocalSolidBox(Transform parent, string name, Vector3 localPos, Vector3 localScale, Material mat, bool isStatic = true, bool collider = true)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
+            go.GetComponent<Renderer>().sharedMaterial = mat;
+            if (!collider)
+            {
+                Object.DestroyImmediate(go.GetComponent<Collider>());
+            }
+            if (isStatic) go.isStatic = true;
+            return go;
+        }
+
+        private static ZoneBarricade BuildBarricade(Transform parent, string name, Vector3 pos, Quaternion rot, float width = 11f)
         {
             Material hazardMat = GetMat("BarricadeHazard", Color.white, 0.05f, 0.42f, new Color(0.28f, 0.20f, 0f), NyangrakTextureFactory.GetHazardStripeAlbedo());
             Material woodMat = GetMat("BarricadeWood", Color.white, 0f, 0.22f, null, NyangrakTextureFactory.GetWoodCrateAlbedo());
             Material coneMat = GetMat("TrafficConeOrange", new Color(1f, 0.32f, 0.06f), 0.05f, 0.52f, new Color(0.35f, 0.08f, 0f));
             Material darkSteel = GetMat("DarkSteel", new Color(0.16f, 0.17f, 0.20f), 0.75f, 0.52f);
 
-            GameObject go = new GameObject("ZoneBarricade");
+            GameObject go = new GameObject(name);
             go.transform.SetParent(parent, false);
-            go.transform.position = new Vector3(0f, 0f, 24.5f);
+            go.transform.position = pos;
+            go.transform.rotation = rot;
 
             BoxCollider blocker = go.AddComponent<BoxCollider>();
             blocker.center = new Vector3(0f, 1.8f, 0f);
-            blocker.size = new Vector3(11f, 3.6f, 1.5f);
+            blocker.size = new Vector3(width, 3.6f, 1.5f);
 
             List<GameObject> pieces = new List<GameObject>();
-            // Wooden Pallets & Crates
-            for (int i = -1; i <= 1; i++)
+            float span = width * 0.30f;
+
+            // Wooden Pallets & Crates in LOCAL coordinates
+            int palletCount = width > 12.5f ? 4 : 3;
+            for (int i = 0; i < palletCount; i++)
             {
-                GameObject crate = CreateBox(go.transform, $"BarricadePallet_{i + 1}", new Vector3(i * 2.8f, 0.58f, 24.5f), new Vector3(1.65f, 1.16f, 0.95f), woodMat, false, false);
-                crate.transform.rotation = Quaternion.Euler(0f, i * 6f, 0f);
+                float t = palletCount == 1 ? 0f : (i / (float)(palletCount - 1)) * 2f - 1f;
+                GameObject crate = CreateLocalSolidBox(go.transform, $"BarricadePallet_{i}",
+                    new Vector3(t * span, 0.58f, 0f), new Vector3(1.65f, 1.16f, 0.95f), woodMat, false, false);
+                crate.transform.localRotation = Quaternion.Euler(0f, (i % 2 == 0 ? 1f : -1f) * 6f, 0f);
                 pieces.Add(crate);
             }
 
-            // Striped Hazard Caution Boards
-            GameObject beamTop = CreateBox(go.transform, "HazardBeamTop", new Vector3(0f, 1.55f, 24.3f), new Vector3(9.6f, 0.36f, 0.16f), hazardMat, false, false);
-            GameObject beamLow = CreateBox(go.transform, "HazardBeamLow", new Vector3(0f, 0.92f, 24.3f), new Vector3(9.6f, 0.26f, 0.14f), hazardMat, false, false);
+            // Striped Hazard Caution Boards scaled to barricade width
+            float beamWidth = Mathf.Max(4f, width * 0.88f);
+            GameObject beamTop = CreateLocalSolidBox(go.transform, "HazardBeamTop", new Vector3(0f, 1.55f, -0.2f), new Vector3(beamWidth, 0.36f, 0.16f), hazardMat, false, false);
+            GameObject beamLow = CreateLocalSolidBox(go.transform, "HazardBeamLow", new Vector3(0f, 0.92f, -0.2f), new Vector3(beamWidth, 0.26f, 0.14f), hazardMat, false, false);
             pieces.Add(beamTop);
             pieces.Add(beamLow);
 
             // Sculpted Traffic Cones!
             Mesh coneMesh = NyangrakMeshFactory.GetTrafficConeMesh();
-            float[] coneXs = { -3.8f, -1.4f, 1.4f, 3.8f };
-            for (int i = 0; i < coneXs.Length; i++)
+            int coneCount = width > 12.5f ? 5 : 4;
+            float coneSpan = width * 0.35f;
+            for (int i = 0; i < coneCount; i++)
             {
-                GameObject cone = CreateMeshPart(coneMesh, go.transform, $"TrafficCone_{i}", new Vector3(coneXs[i], 0f, -0.75f), Quaternion.identity, Vector3.one * 1.05f, coneMat, false, false);
+                float t = coneCount == 1 ? 0f : (i / (float)(coneCount - 1)) * 2f - 1f;
+                GameObject cone = CreateMeshPart(coneMesh, go.transform, $"TrafficCone_{i}",
+                    new Vector3(t * coneSpan, 0f, -0.75f), Quaternion.identity, Vector3.one * 1.05f, coneMat, false, false);
                 pieces.Add(cone);
             }
 
             // Upright steel posts
-            for (int x = -4; x <= 4; x += 4)
+            int postCount = width > 12.5f ? 4 : 3;
+            float postSpan = width * 0.36f;
+            for (int i = 0; i < postCount; i++)
             {
-                GameObject post = CreateBox(go.transform, $"BarricadePost_{x}", new Vector3(x, 0.95f, 24.4f), new Vector3(0.14f, 1.9f, 0.14f), darkSteel, false, false);
+                float t = postCount == 1 ? 0f : (i / (float)(postCount - 1)) * 2f - 1f;
+                GameObject post = CreateLocalSolidBox(go.transform, $"BarricadePost_{i}",
+                    new Vector3(t * postSpan, 0.95f, -0.1f), new Vector3(0.14f, 1.9f, 0.14f), darkSteel, false, false);
                 pieces.Add(post);
             }
 
@@ -1014,7 +1263,10 @@ namespace Nyangrak.EditorTools
             return zb;
         }
 
-        private static void BuildShopStallAndNpc(Transform envRoot, Transform charsRoot)
+        private static void BuildShopStallAndNpc(
+            Transform envRoot, Transform charsRoot,
+            string stallName, string npcName,
+            Vector3 stallPos, Quaternion stallRot, string signText)
         {
             Material stallWood = GetMat("StallWood_PBR", Color.white, 0f, 0.28f, null, NyangrakTextureFactory.GetWoodCrateAlbedo());
             Material awningMat = GetMat("StallAwning_PBR", Color.white, 0f, 0.25f, new Color(0.18f, 0.05f, 0.04f), NyangrakTextureFactory.GetAwningStripeAlbedo(), null, new Vector2(2f, 1f));
@@ -1023,19 +1275,20 @@ namespace Nyangrak.EditorTools
             Material darkSteel = GetMat("DarkSteel", new Color(0.16f, 0.17f, 0.20f), 0.75f, 0.52f);
             Material bulbMat = GetMat("StallBulbGlow", new Color(1f, 0.88f, 0.55f), 0f, 0.9f, new Color(2.8f, 2.0f, 0.9f));
 
-            GameObject stall = new GameObject("Yangmal_BlackMarketStall");
+            GameObject stall = new GameObject(stallName);
             stall.transform.SetParent(envRoot, false);
-            Vector3 stallPos = new Vector3(4.5f, 0f, 37.8f);
             stall.transform.position = stallPos;
+            stall.transform.rotation = stallRot;
 
-            CreateBox(stall.transform, "Counter", stallPos + new Vector3(0f, 0.55f, -0.6f), new Vector3(4.8f, 1.1f, 1.15f), stallWood, true, true);
-            CreateBox(stall.transform, "CounterTop", stallPos + new Vector3(0f, 1.14f, -0.6f), new Vector3(5.0f, 0.08f, 1.28f), stallWood, true, false);
-            CreateBox(stall.transform, "PillarL", stallPos + new Vector3(-2.2f, 1.65f, -0.6f), new Vector3(0.20f, 3.3f, 0.20f), darkSteel, true, false);
-            CreateBox(stall.transform, "PillarR", stallPos + new Vector3(2.2f, 1.65f, -0.6f), new Vector3(0.20f, 3.3f, 0.20f), darkSteel, true, false);
-            CreateBox(stall.transform, "PollockRackBar", stallPos + new Vector3(-1.35f, 2.55f, -1.0f), new Vector3(1.8f, 0.06f, 0.06f), darkSteel, true, false);
+            // Build all stall pieces in LOCAL coordinates so rotation works cleanly!
+            CreateLocalSolidBox(stall.transform, "Counter", new Vector3(0f, 0.55f, -0.6f), new Vector3(4.8f, 1.1f, 1.15f), stallWood, true, true);
+            CreateLocalSolidBox(stall.transform, "CounterTop", new Vector3(0f, 1.14f, -0.6f), new Vector3(5.0f, 0.08f, 1.28f), stallWood, true, false);
+            CreateLocalSolidBox(stall.transform, "PillarL", new Vector3(-2.2f, 1.65f, -0.6f), new Vector3(0.20f, 3.3f, 0.20f), darkSteel, true, false);
+            CreateLocalSolidBox(stall.transform, "PillarR", new Vector3(2.2f, 1.65f, -0.6f), new Vector3(0.20f, 3.3f, 0.20f), darkSteel, true, false);
+            CreateLocalSolidBox(stall.transform, "PollockRackBar", new Vector3(-1.35f, 2.55f, -1.0f), new Vector3(1.8f, 0.06f, 0.06f), darkSteel, true, false);
 
-            GameObject roof = CreateBox(stall.transform, "Awning", stallPos + new Vector3(0f, 3.25f, -0.95f), new Vector3(5.4f, 0.18f, 2.4f), awningMat, true, false);
-            roof.transform.rotation = Quaternion.Euler(14f, 0f, 0f);
+            GameObject roof = CreateLocalSolidBox(stall.transform, "Awning", new Vector3(0f, 3.25f, -0.95f), new Vector3(5.4f, 0.18f, 2.4f), awningMat, true, false);
+            roof.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
 
             // Hanging Pocha Edison bulbs!
             for (int i = -2; i <= 2; i++)
@@ -1043,15 +1296,15 @@ namespace Nyangrak.EditorTools
                 GameObject bulb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
                 bulb.name = $"StallBulb_{i + 2}";
                 bulb.transform.SetParent(stall.transform, false);
-                bulb.transform.position = stallPos + new Vector3(i * 1.0f, 2.82f, -1.85f);
+                bulb.transform.localPosition = new Vector3(i * 1.0f, 2.82f, -1.85f);
                 bulb.transform.localScale = Vector3.one * 0.16f;
                 bulb.GetComponent<Renderer>().sharedMaterial = bulbMat;
                 Object.DestroyImmediate(bulb.GetComponent<Collider>());
             }
 
             // Glowing Korean Shop Sign right above the awning!
-            CreateKoreanNeonSign(envRoot, "Neon_YangmalShop", "양말이 암시장 [G]",
-                stallPos + new Vector3(0f, 4.15f, -1.45f), Quaternion.identity, new Vector2(4.4f, 1.15f),
+            CreateKoreanNeonSign(envRoot, $"Neon_{stallName}", signText,
+                stallPos + stallRot * new Vector3(0f, 4.15f, -1.45f), stallRot, new Vector2(4.4f, 1.15f),
                 new Color(0.18f, 0.10f, 0.02f), new Color(1f, 0.72f, 0.15f), new Color(1f, 0.96f, 0.75f), darkSteel);
 
             // Hanging Sculpted Dried Pollocks (북어포!)
@@ -1079,18 +1332,19 @@ namespace Nyangrak.EditorTools
                     GameObject can = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                     can.name = $"DisplayTuna_{row}_{i}";
                     can.transform.SetParent(stall.transform, false);
-                    can.transform.position = stallPos + new Vector3(0.75f + (i + row * 0.5f) * 0.40f, 1.29f + row * 0.22f, -0.6f);
+                    can.transform.localPosition = new Vector3(0.75f + (i + row * 0.5f) * 0.40f, 1.29f + row * 0.22f, -0.6f);
                     can.transform.localScale = new Vector3(0.34f, 0.11f, 0.34f);
                     can.GetComponent<Renderer>().sharedMaterial = tunaMat;
                     Object.DestroyImmediate(can.GetComponent<Collider>());
                 }
             }
 
-            // Merchant Cat '양말이' (Grey tabby with white socks, shady bandana & golden glasses!)
+            // Merchant Cat '양말이' positioned cleanly in front of counter
+            Vector3 npcPos = stallPos + stallRot * new Vector3(0f, 0.02f, -2.3f);
             GameObject npc = BuildCatModel(
                 charsRoot,
-                "NPC_Yangmal_Shop",
-                new Vector3(4.5f, 0.02f, 35.5f),
+                npcName,
+                npcPos,
                 new Vector3(1.04f, 1.04f, 1.04f),
                 "grey_tabby",
                 Color.white,
@@ -1099,10 +1353,224 @@ namespace Nyangrak.EditorTools
                 CatAccessoryStyle.MerchantYangmal,
                 hasPollockSlot: false,
                 isBoss: false);
-            npc.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            npc.transform.rotation = stallRot * Quaternion.Euler(0f, 180f, 0f);
 
             ShopNPC shopNpc = npc.AddComponent<ShopNPC>();
             shopNpc.interactRange = 4.4f;
+        }
+
+        private static void BuildCampaignEncounters(
+            Transform encountersRoot, Transform charsRoot,
+            ZoneBarricade barricade1, ZoneBarricade barricade3, ZoneBarricade barricade4)
+        {
+            Color calicoFur = new Color(1f, 0.96f, 0.9f);
+            Color calicoBelly = new Color(1f, 0.88f, 0.72f);
+            Color calicoEye = new Color(0.95f, 0.55f, 0.1f);
+
+            Color blackFur = new Color(0.85f, 0.86f, 0.92f);
+            Color blackBelly = new Color(0.32f, 0.32f, 0.36f);
+            Color blackEye = new Color(1f, 0.25f, 0.15f);
+
+            Color tuxBelly = new Color(0.98f, 0.98f, 1f);
+            Color tuxEye = new Color(0.3f, 0.85f, 1f);
+
+            // ==================== ZONE 1: 골목 입구 (2 Waves) ====================
+            GameObject z1Obj = new GameObject("ZoneEncounter_1");
+            z1Obj.transform.SetParent(encountersRoot, false);
+            ZoneEncounter z1 = z1Obj.AddComponent<ZoneEncounter>();
+            z1.zoneNumber = 1;
+            z1.zoneTitle = "1구간: 골목 입구";
+            z1.objectivePrefix = "1구간 적 격파";
+            z1.startOnGameStart = true;
+            z1.barricadeToOpen = barricade1;
+            z1.clearBannerMessage = "1구간 돌파!! 바리케이드가 열렸다! 2구간 양말이 암시장으로 전진하라!";
+            z1.nextZoneNumber = 2;
+            z1.nextObjectiveTitle = "2구간: 양말이 암시장";
+            z1.nextObjectiveDetail = "양말이에게 정비 후 동쪽 3구간으로 전진";
+            z1.clearHealAmount = 15f;
+            z1.lockEntranceOnStart = false;
+            z1.nextWaveDelay = 1.6f;
+
+            EnemyAI z1w1_1 = BuildEnemyCat(charsRoot, "Z1_W1_Calico", new Vector3(-2.1f, 0.02f, 9.8f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
+            EnemyAI z1w1_2 = BuildEnemyCat(charsRoot, "Z1_W1_Black", new Vector3(2.2f, 0.02f, 14.8f),
+                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
+            EnemyAI z1w1_3 = BuildEnemyCat(charsRoot, "Z1_W1_Tuxedo", new Vector3(-0.2f, 0.02f, 19.4f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.04f, maxHp: 90f, damage: 11f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
+
+            EnemyAI z1w2_1 = BuildEnemyCat(charsRoot, "Z1_W2_Scout", new Vector3(-2.6f, 0.02f, 21.8f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 0.98f, maxHp: 85f, damage: 10f, speed: 4.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
+            EnemyAI z1w2_2 = BuildEnemyCat(charsRoot, "Z1_W2_Bruiser", new Vector3(0.0f, 0.02f, 22.4f),
+                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.16f, maxHp: 125f, damage: 13f, speed: 3.6f, caps: 8, yaw: 180f).GetComponent<EnemyAI>();
+            EnemyAI z1w2_3 = BuildEnemyCat(charsRoot, "Z1_W2_Flanker", new Vector3(2.6f, 0.02f, 21.6f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.02f, maxHp: 95f, damage: 11f, speed: 4.5f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
+            z1w2_1.gameObject.SetActive(false);
+            z1w2_2.gameObject.SetActive(false);
+            z1w2_3.gameObject.SetActive(false);
+
+            z1.waves = new ZoneEncounter.WaveData[]
+            {
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "1구간: 골목 입구 — 적대 고양이 선발대를 격파하라!",
+                    enemies = new EnemyAI[] { z1w1_1, z1w1_2, z1w1_3 }
+                },
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "경보!! 골목 증원대 3마리가 몰려온다!",
+                    enemies = new EnemyAI[] { z1w2_1, z1w2_2, z1w2_3 }
+                }
+            };
+
+            // ==================== ZONE 3: 포장마차 난투 광장 (2 Waves + Elite Captain) ====================
+            GameObject z3Obj = new GameObject("ZoneEncounter_3");
+            z3Obj.transform.SetParent(encountersRoot, false);
+            z3Obj.transform.position = new Vector3(23.5f, 2f, 33f);
+            BoxCollider z3Col = z3Obj.AddComponent<BoxCollider>();
+            z3Col.isTrigger = true;
+            z3Col.size = new Vector3(3f, 5f, 15f);
+
+            ZoneEncounter z3 = z3Obj.AddComponent<ZoneEncounter>();
+            z3.zoneNumber = 3;
+            z3.zoneTitle = "3구간: 포장마차 난투 광장";
+            z3.objectivePrefix = "3구간 적 격파";
+            z3.startOnGameStart = false;
+            z3.barricadeToOpen = barricade3;
+            z3.clearBannerMessage = "3구간 정예 부대 격파!! 남쪽 네온 야시장으로 전진하라!";
+            z3.nextZoneNumber = 4;
+            z3.nextObjectiveTitle = "4구간: 네온 야시장 골목";
+            z3.nextObjectiveDetail = "남쪽 네온 골목으로 진입해 행동대장을 격파하라!";
+            z3.clearHealAmount = 20f;
+            z3.lockEntranceOnStart = false;
+            z3.nextWaveDelay = 1.8f;
+
+            EnemyAI z3w1_1 = BuildEnemyCat(charsRoot, "Z3_W1_Fast1", new Vector3(29.5f, 0.02f, 37.5f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w1_2 = BuildEnemyCat(charsRoot, "Z3_W1_Fast2", new Vector3(30.5f, 0.02f, 29.5f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w1_3 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser1", new Vector3(39.5f, 0.02f, 36.5f),
+                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w1_4 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser2", new Vector3(40.5f, 0.02f, 30.0f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
+
+            EnemyAI z3w2_1 = BuildEnemyCat(charsRoot, "Z3_W2_Guard1", new Vector3(45.0f, 0.02f, 37.5f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w2_2 = BuildEnemyCat(charsRoot, "Z3_W2_Guard2", new Vector3(45.0f, 0.02f, 29.0f),
+                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.04f, maxHp: 110f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w2_3 = BuildEnemyCat(charsRoot, "Z3_W2_Guard3", new Vector3(36.0f, 0.02f, 27.8f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.06f, maxHp: 115f, damage: 13f, speed: 4.3f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
+            EnemyAI z3w2_elite = BuildEnemyCat(charsRoot, "Z3_W2_EliteCaptain", new Vector3(44.5f, 0.02f, 33.5f),
+                "tuxedo", Color.white, tuxBelly, new Color(1f, 0.78f, 0.15f), CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.34f, maxHp: 250f, damage: 17f, speed: 4.3f, caps: 18, isElite: true, title: "철권 턱시도", yaw: -90f).GetComponent<EnemyAI>();
+
+            foreach (EnemyAI e in new[] { z3w1_1, z3w1_2, z3w1_3, z3w1_4, z3w2_1, z3w2_2, z3w2_3, z3w2_elite })
+                e.gameObject.SetActive(false);
+
+            z3.waves = new ZoneEncounter.WaveData[]
+            {
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "3구간: 포장마차 광장 — 매복한 갱단을 쓸어버려라!",
+                    enemies = new EnemyAI[] { z3w1_1, z3w1_2, z3w1_3, z3w1_4 }
+                },
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "엘리트 '철권 턱시도'와 정예 부대가 나타났다!!",
+                    enemies = new EnemyAI[] { z3w2_1, z3w2_2, z3w2_3, z3w2_elite }
+                }
+            };
+
+            // ==================== ZONE 4: 네온 야시장 골목 (Wave 1 Patrol + Wave 2 Mid-Boss 까미) ====================
+            GameObject z4Obj = new GameObject("ZoneEncounter_4");
+            z4Obj.transform.SetParent(encountersRoot, false);
+            z4Obj.transform.position = new Vector3(43f, 2f, 21.5f);
+            BoxCollider z4Col = z4Obj.AddComponent<BoxCollider>();
+            z4Col.isTrigger = true;
+            z4Col.size = new Vector3(15f, 5f, 3f);
+
+            ZoneEncounter z4 = z4Obj.AddComponent<ZoneEncounter>();
+            z4.zoneNumber = 4;
+            z4.zoneTitle = "4구간: 네온 야시장 골목";
+            z4.objectivePrefix = "4구간 적 격파";
+            z4.startOnGameStart = false;
+            z4.barricadeToOpen = barricade4;
+            z4.clearBannerMessage = "행동대장 까미 격파!! 양말이 출장점으로 전진하라!";
+            z4.nextZoneNumber = 5;
+            z4.nextObjectiveTitle = "5구간 진입 전: 양말이 출장점";
+            z4.nextObjectiveDetail = "최종 정비 후 동쪽 뚱호의 대광장으로 진입하라!";
+            z4.clearHealAmount = 30f;
+            z4.lockEntranceOnStart = false;
+            z4.nextWaveDelay = 2.0f;
+
+            EnemyAI z4w1_1 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol1", new Vector3(39.5f, 0.02f, 15.5f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
+            EnemyAI z4w1_2 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol2", new Vector3(46.5f, 0.02f, 13.0f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
+            EnemyAI z4w1_3 = BuildEnemyCat(charsRoot, "Z4_W1_Heavy", new Vector3(43.0f, 0.02f, 9.0f),
+                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                scale: 1.20f, maxHp: 150f, damage: 15f, speed: 3.9f, caps: 10, yaw: 0f).GetComponent<EnemyAI>();
+
+            BossAI miniBossKami = BuildBossCat(
+                charsRoot,
+                "MiniBoss_Kami",
+                new Vector3(43.0f, 0.02f, 1.5f),
+                Quaternion.identity,
+                new Vector3(1.58f, 1.50f, 1.56f),
+                "black_scar",
+                blackBelly,
+                new Color(1f, 0.22f, 0.16f),
+                CatAccessoryStyle.ScarredThug,
+                bossName: "행동대장 까미",
+                isFinalBoss: false,
+                maxHP: 420f,
+                moveSpeed: 5.0f,
+                chargeSpeed: 14.5f,
+                punchDamage: 18f,
+                punchDamagePhase2: 24f,
+                bottleCapDrop: 30,
+                introBanner: "중간 보스 '행동대장 까미' 출현!! 네온 골목의 수문장!",
+                phase2Banner: "행동대장 까미가 폭주했다!! 날카로운 발톱 돌진을 피하라!");
+
+            EnemyAI z4w2_1 = BuildEnemyCat(charsRoot, "Z4_W2_Escort1", new Vector3(38.5f, 0.02f, 4.0f),
+                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
+            EnemyAI z4w2_2 = BuildEnemyCat(charsRoot, "Z4_W2_Escort2", new Vector3(47.5f, 0.02f, 4.0f),
+                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
+
+            foreach (EnemyAI e in new[] { z4w1_1, z4w1_2, z4w1_3, z4w2_1, z4w2_2 })
+                e.gameObject.SetActive(false);
+            miniBossKami.gameObject.SetActive(false);
+
+            z4.waves = new ZoneEncounter.WaveData[]
+            {
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "4구간: 네온 야시장 — 정예 순찰대를 돌파하라!",
+                    enemies = new EnemyAI[] { z4w1_1, z4w1_2, z4w1_3 }
+                },
+                new ZoneEncounter.WaveData
+                {
+                    waveBanner = "",
+                    miniBoss = miniBossKami,
+                    enemies = new EnemyAI[] { z4w2_1, z4w2_2 }
+                }
+            };
         }
 
         private static GameObject BuildPlayerNabi(Transform parent, Vector3 pos)
@@ -1135,13 +1603,15 @@ namespace Nyangrak.EditorTools
 
         private static GameObject BuildEnemyCat(
             Transform parent, string name, Vector3 pos,
-            string furStyle, Color furTint, Color bellyColor, Color eyeColor, CatAccessoryStyle accessory)
+            string furStyle, Color furTint, Color bellyColor, Color eyeColor, CatAccessoryStyle accessory,
+            float scale = 1.02f, float maxHp = 85f, float damage = 10f, float speed = 3.8f, int caps = 7,
+            bool isElite = false, string title = "", bool isZone1Enemy = false, float yaw = 180f)
         {
             GameObject enemy = BuildCatModel(
                 parent,
                 name,
                 pos,
-                new Vector3(1.02f, 1.02f, 1.02f),
+                new Vector3(scale, scale, scale),
                 furStyle,
                 furTint,
                 bellyColor,
@@ -1149,85 +1619,125 @@ namespace Nyangrak.EditorTools
                 accessory,
                 hasPollockSlot: false,
                 isBoss: false);
-            enemy.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            enemy.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
 
             CapsuleCollider col = enemy.AddComponent<CapsuleCollider>();
-            col.center = new Vector3(0f, 0.78f, 0f);
-            col.radius = 0.44f;
-            col.height = 1.56f;
+            col.center = new Vector3(0f, 0.76f * scale, 0f);
+            col.radius = 0.43f * scale;
+            col.height = 1.52f * scale;
 
             NavMeshAgent agent = enemy.AddComponent<NavMeshAgent>();
-            agent.speed = 3.8f;
+            agent.speed = speed;
             agent.angularSpeed = 360f;
             agent.acceleration = 12f;
-            agent.stoppingDistance = 1.5f;
-            agent.radius = 0.42f;
-            agent.height = 1.6f;
+            agent.stoppingDistance = isElite ? 1.8f : 1.5f;
+            agent.radius = 0.41f * scale;
+            agent.height = 1.56f * scale;
 
             GameObject hpBarObj = new GameObject("WorldHealthBar");
             hpBarObj.transform.SetParent(enemy.transform, false);
-            hpBarObj.transform.localPosition = new Vector3(0f, 1.88f, 0f);
+            hpBarObj.transform.localPosition = new Vector3(0f, isElite ? 2.35f : 1.85f * scale, 0f);
             hpBarObj.AddComponent<WorldHealthBar>();
 
             EnemyAI ai = enemy.AddComponent<EnemyAI>();
-            ai.maxHP = 80f;
-            ai.detectRange = 8f;
-            ai.attackRange = 1.8f;
-            ai.attackInterval = 1.5f;
-            ai.attackDamage = 10f;
-            ai.moveSpeed = 3.8f;
-            ai.bottleCapDrop = 10;
-            ai.isZone1Enemy = true;
+            ai.maxHP = maxHp;
+            ai.detectRange = isElite ? 16f : 12f;
+            ai.attackRange = isElite ? 2.15f : 1.8f;
+            ai.attackInterval = isElite ? 1.3f : 1.5f;
+            ai.attackDamage = damage;
+            ai.moveSpeed = speed;
+            ai.bottleCapDrop = caps;
+            ai.isZone1Enemy = isZone1Enemy;
+            ai.isElite = isElite;
+            ai.enemyTitle = title;
 
             return enemy;
         }
 
-        private static BossAI BuildBossDtungho(Transform parent, Vector3 pos)
+        private static BossAI BuildBossCat(
+            Transform parent,
+            string objName,
+            Vector3 pos,
+            Quaternion rot,
+            Vector3 bodyScale,
+            string furStyle,
+            Color bellyColor,
+            Color eyeColor,
+            CatAccessoryStyle accessory,
+            string bossName,
+            bool isFinalBoss,
+            float maxHP,
+            float moveSpeed,
+            float chargeSpeed,
+            float punchDamage,
+            float punchDamagePhase2,
+            int bottleCapDrop,
+            string introBanner,
+            string phase2Banner)
         {
             GameObject bossObj = BuildCatModel(
                 parent,
-                "Boss_Dtungho",
+                objName,
                 pos,
-                new Vector3(2.05f, 1.85f, 1.98f),
-                "boss_tiger",
+                bodyScale,
+                furStyle,
                 Color.white,
-                new Color(0.98f, 0.89f, 0.70f),
-                new Color(1f, 0.72f, 0.12f),
-                CatAccessoryStyle.BossDtungho,
+                bellyColor,
+                eyeColor,
+                accessory,
                 hasPollockSlot: false,
                 isBoss: true);
-            bossObj.transform.rotation = Quaternion.Euler(0f, -90f, 0f);
+            bossObj.transform.rotation = rot;
 
             CapsuleCollider col = bossObj.AddComponent<CapsuleCollider>();
-            col.center = new Vector3(0f, 1.40f, 0f);
-            col.radius = 0.92f;
-            col.height = 2.8f;
+            col.center = new Vector3(0f, 0.76f * bodyScale.y, 0f);
+            col.radius = 0.46f * bodyScale.x;
+            col.height = 1.52f * bodyScale.y;
 
             NavMeshAgent agent = bossObj.AddComponent<NavMeshAgent>();
-            agent.speed = 4.2f;
+            agent.speed = moveSpeed;
             agent.angularSpeed = 320f;
             agent.acceleration = 14f;
-            agent.stoppingDistance = 2.4f;
-            agent.radius = 0.88f;
-            agent.height = 2.8f;
+            agent.stoppingDistance = isFinalBoss ? 2.4f : 2.0f;
+            agent.radius = isFinalBoss ? 0.88f : 0.65f;
+            agent.height = isFinalBoss ? 2.8f : 2.3f;
 
             BossAI bossAi = bossObj.AddComponent<BossAI>();
-            bossAi.bossName = "뚱호";
-            bossAi.maxHP = 500f;
+            bossAi.bossName = bossName;
+            bossAi.isFinalBoss = isFinalBoss;
+            bossAi.maxHP = maxHP;
+            bossAi.moveSpeed = moveSpeed;
+            bossAi.chargeSpeed = chargeSpeed;
+            bossAi.punchDamage = punchDamage;
+            bossAi.punchDamagePhase2 = punchDamagePhase2;
+            bossAi.bottleCapDrop = bottleCapDrop;
+            bossAi.introBanner = introBanner;
+            bossAi.phase2Banner = phase2Banner;
             return bossAi;
         }
 
         private static void BuildBossArenaTrigger(Transform parent, BossAI boss)
         {
+            GameObject blockerObj = new GameObject("BossArena_EntranceBlocker");
+            blockerObj.transform.SetParent(parent, false);
+            blockerObj.transform.position = new Vector3(60.8f, 3.5f, 3f);
+            BoxCollider blocker = blockerObj.AddComponent<BoxCollider>();
+            blocker.isTrigger = false;
+            blocker.size = new Vector3(1.2f, 7f, 14f);
+            blocker.enabled = false;
+
             GameObject triggerObj = new GameObject("BossArenaTrigger");
             triggerObj.transform.SetParent(parent, false);
-            triggerObj.transform.position = new Vector3(23.5f, 2f, 33f);
+            triggerObj.transform.position = new Vector3(63.5f, 2f, 3f);
             BoxCollider bc = triggerObj.AddComponent<BoxCollider>();
             bc.isTrigger = true;
-            bc.size = new Vector3(2.5f, 5f, 16f);
+            bc.size = new Vector3(3f, 5f, 14f);
 
             BossArenaTrigger trigger = triggerObj.AddComponent<BossArenaTrigger>();
             trigger.targetBoss = boss;
+            trigger.isMiniBossTrigger = false;
+            trigger.closeEntranceBehind = true;
+            trigger.entranceBlocker = blocker;
         }
 
         private static GameObject BuildAllyCatTemplate(Transform parent)
@@ -1705,6 +2215,13 @@ namespace Nyangrak.EditorTools
                 }
             }
 
+            // Give any boss (including Mid-Boss Kami) a Phase-2 FuryAura if not already created
+            if (isBoss && furyAura == null)
+            {
+                Material auraMat = GetMat("BossFuryAura", new Color(1f, 0.16f, 0.08f, 0.6f), 0f, 0.9f, new Color(3.0f, 0.35f, 0.1f));
+                furyAura = CreatePrimitivePart(PrimitiveType.Cylinder, root.transform, "FuryAura", new Vector3(0f, 0.06f, 0f), new Vector3(2.5f, 0.05f, 2.5f), auraMat);
+            }
+
             // Stun Stars ring above bipedal cat head
             GameObject stunStars = new GameObject("StunStars");
             stunStars.transform.SetParent(root.transform, false);
@@ -2084,15 +2601,17 @@ namespace Nyangrak.EditorTools
 
             try
             {
+                cam.farClipPlane = 240f;
                 RenderShot(cam, new Vector3(0f, 2.6f, -2.8f), new Vector3(0f, 1.5f, 12f), "Screenshots/06_zone1_final.png");
-                RenderShot(cam, new Vector3(4.5f, 2.3f, 28.8f), new Vector3(4.5f, 1.6f, 36.5f), "Screenshots/07_shop_yangmal.png");
-                RenderShot(cam, new Vector3(26.5f, 3.0f, 34f), new Vector3(36f, 2.1f, 34f), "Screenshots/08_boss_dtungho.png");
+                RenderShot(cam, new Vector3(23.5f, 3.8f, 29.0f), new Vector3(36.0f, 2.4f, 38.5f), "Screenshots/07_zone3_parkour.png");
+                RenderShot(cam, new Vector3(43.0f, 3.2f, 21.0f), new Vector3(43.0f, 2.0f, 3.0f), "Screenshots/08_zone4_alley.png");
+                RenderShot(cam, new Vector3(63.5f, 4.2f, 3.0f), new Vector3(81.0f, 2.4f, 3.0f), "Screenshots/09_zone5_boss_arena.png");
             }
             finally
             {
                 Object.DestroyImmediate(camObj);
             }
-            Debug.Log("[NyangrakSceneBuilder] Captured all 3 showcase screenshots!");
+            Debug.Log("[NyangrakSceneBuilder] Captured all 4 showcase screenshots!");
         }
 
         private static void RenderShot(Camera cam, Vector3 pos, Vector3 lookTarget, string path)
