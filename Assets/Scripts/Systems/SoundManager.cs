@@ -24,7 +24,7 @@ namespace Nyangrak
         private AudioSource[] _sfxPool;
         private AudioSource _stepSource;
         private int _nextPoolIndex;
-        private readonly List<AudioClip> _ownedClips = new List<AudioClip>(24);
+        private readonly List<AudioClip> _ownedClips = new List<AudioClip>(26);
 
         // Per-cue retrigger throttles so a whole combo in one frame cannot stack.
         private float _lastHitTime = -999f;
@@ -32,6 +32,8 @@ namespace Nyangrak
         private float _lastFlurryTime = -999f;
         private float _lastFootstepTime = -999f;
         private float _lastWallRunStepTime = -999f;
+        private float _lastUiHoverTime = -999f;
+        private float _lastUiDenyTime = -999f;
 
         private AudioClip _punch;
         private AudioClip _flurry;
@@ -55,6 +57,10 @@ namespace Nyangrak
         private AudioClip _footstep;
         private AudioClip _skillCast;
         private AudioClip _heavyImpact;
+        private AudioClip _shopOpen;
+        private AudioClip _shopClose;
+        private AudioClip _uiHover;
+        private AudioClip _uiDeny;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureInstanceExists()
@@ -138,7 +144,7 @@ namespace Nyangrak
         {
             if (Instance == this) Instance = null;
 
-            // 절차 합성으로 만든 22개 클립을 모두 정리해 씬 재로드 시 누수를 막는다.
+            // 절차 합성으로 만든 26개 클립을 모두 정리해 씬 재로드 시 누수를 막는다.
             for (int i = 0; i < _ownedClips.Count; i++)
             {
                 AudioClip clip = _ownedClips[i];
@@ -212,6 +218,22 @@ namespace Nyangrak
         public void PlayVictory() => Play(_victory, 0.92f);
         public void PlayGameOver() => Play(_gameOver, 0.90f);
         public void PlayShopBuy() => Play(_shopBuy, 0.80f);
+
+        // ---- 상점 / UI (SimpleShopUI) ----
+        public void PlayShopOpen() => Play(_shopOpen, 0.72f);
+        public void PlayShopClose() => Play(_shopClose, 0.62f);
+
+        public void PlayUiHover()
+        {
+            if (!TryThrottle(ref _lastUiHoverTime)) return;
+            PlayWithPitch(_uiHover, 0.42f, Random.Range(0.97f, 1.05f));
+        }
+
+        public void PlayUiDeny()
+        {
+            if (!TryThrottle(ref _lastUiDenyTime)) return;
+            Play(_uiDeny, 0.72f);
+        }
 
         // ---- 쿵푸 무술 (냥권) ----
         public void PlayKungFuKick() => PlayWithPitch(_kungFuKick, 0.86f, Random.Range(0.96f, 1.04f));
@@ -341,6 +363,10 @@ namespace Nyangrak
             _footstep = Track(BuildFootstep(scratch, rng));
             _skillCast = Track(BuildSkillCast(scratch, rng));
             _heavyImpact = Track(BuildHeavyImpact(scratch, rng));
+            _shopOpen = Track(BuildShopOpen(scratch, rng));
+            _shopClose = Track(BuildShopClose(scratch, rng));
+            _uiHover = Track(BuildUiHover(scratch, rng));
+            _uiDeny = Track(BuildUiDeny(scratch, rng));
         }
 
         private AudioClip Track(AudioClip clip)
@@ -773,6 +799,146 @@ namespace Nyangrak
             }
 
             return MakeClip("SFX_ShopBuy", buffer, 0.88f);
+        }
+
+        // ------------------------------------------------------------------
+        // Shop / UI — alley bell, door latch, hover tick, "can't buy" bonk
+        // ------------------------------------------------------------------
+
+        private AudioClip BuildShopOpen(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.26f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+
+            // 가게 종의 두 음 상승 차임(E5 -> B5). 옥타브 배음으로 밝은 네온 울림을 만든다.
+            AddTone(buffer, 0.000f, 0.090f, 659.25f, 0.42f, WaveKind.Sine, 0.002f, 16f);
+            AddTone(buffer, 0.000f, 0.090f, 1318.51f, 0.12f, WaveKind.Sine, 0.002f, 20f);
+            AddTone(buffer, 0.055f, 0.200f, 987.77f, 0.46f, WaveKind.Sine, 0.002f, 9f);
+            AddTone(buffer, 0.055f, 0.200f, 1975.53f, 0.14f, WaveKind.Sine, 0.002f, 12f);
+            AddTone(buffer, 0.055f, 0.200f, 2959.30f, 0.05f, WaveKind.Sine, 0.002f, 16f);
+
+            // 종의 잔광: 짧게 흩어지는 고역 셔머.
+            float shimmerState = 0f;
+            float shimmerStateAlpha = LowPassAlpha(5200f);
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                buffer[i] += LowPassFast(ref shimmerState, Noise(rng), shimmerStateAlpha) *
+                             Mathf.Exp(-t * 24f) * 0.08f;
+            }
+
+            // t=0의 기계식 걸쇠 '찰칵': 문이 실제로 열리는 질감.
+            int clickLength = Mathf.RoundToInt(0.016f * SampleRate);
+            float clickState = 0f;
+            float clickStateAlpha = LowPassAlpha(7000f);
+            for (int i = 0; i < clickLength && i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float band = Noise(rng);
+                float low = LowPassFast(ref clickState, band, clickStateAlpha);
+                float crack = (band - low) * Mathf.Exp(-t * 380f) * 0.42f;
+                float snap = Mathf.Sin(t * TwoPi * 2350f) * Mathf.Exp(-t * 300f) * 0.16f;
+                buffer[i] += crack + snap;
+            }
+
+            return MakeClip("SFX_ShopOpen", buffer, 0.9f);
+        }
+
+        private AudioClip BuildShopClose(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.16f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float whooshState = 0f;
+            float thumpPhase = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 3200Hz -> 700Hz로 내려앉는 노이즈 스윕: 부드럽게 닫히는 공기 흐름.
+                float sweep = Mathf.Lerp(3200f, 700f, Mathf.Clamp01(progress * 1.15f));
+                float whoosh = LowPass(ref whooshState, Noise(rng), sweep) *
+                               Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress)) * 0.55f;
+
+                // 낮게 가라앉는 '톡' — 걸쇠가 가볍게 물린다.
+                float thumpFreq = Mathf.Lerp(320f, 120f, Mathf.Clamp01(t * 26f));
+                thumpPhase += thumpFreq / SampleRate;
+                float thump = Mathf.Sin(thumpPhase * TwoPi) * Mathf.Exp(-t * 34f) * 0.45f;
+
+                buffer[i] = whoosh + thump;
+            }
+
+            // 걸쇠 탭은 2.6kHz로 눌러 담아 날카롭지 않게 만든다.
+            int tapStart = Mathf.RoundToInt(0.028f * SampleRate);
+            int tapLength = Mathf.RoundToInt(0.055f * SampleRate);
+            float tapState = 0f;
+            float tapStateAlpha = LowPassAlpha(2600f);
+
+            for (int i = 0; i < tapLength; i++)
+            {
+                int index = tapStart + i;
+                if (index >= buffer.Length) break;
+
+                float t = i / (float)SampleRate;
+                float tap = LowPassFast(ref tapState, Noise(rng), tapStateAlpha) * Mathf.Exp(-t * 85f) * 0.40f;
+                float body = Mathf.Sin(t * TwoPi * 430f) * Mathf.Exp(-t * 60f) * 0.22f;
+                buffer[index] += tap + body;
+            }
+
+            return MakeClip("SFX_ShopClose", buffer, 0.85f);
+        }
+
+        private AudioClip BuildUiHover(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.045f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+            float phase = 0f;
+
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                float t = i / (float)SampleRate;
+                float progress = t / duration;
+
+                // 920Hz -> 1280Hz로 살짝 튀어 오르는 나무 블록 피치 팝.
+                float freq = Mathf.Lerp(920f, 1280f, Mathf.Clamp01(progress * 1.6f));
+                phase += freq / SampleRate;
+
+                float env = Mathf.Clamp01(t / 0.0015f) * Mathf.Exp(-t * 95f);
+                float body = Mathf.Sin(phase * TwoPi) * 0.70f +
+                             Mathf.Sin(phase * TwoPi * 2f) * 0.18f;
+
+                // 첫 순간의 나무 타격감을 주는 아주 짧은 노이즈 틱.
+                float tick = i < 20 ? Noise(rng) * (1f - i / 20f) * 0.30f : 0f;
+
+                buffer[i] = (body + tick) * env;
+            }
+
+            return MakeClip("SFX_UiHover", buffer, 0.55f);
+        }
+
+        private AudioClip BuildUiDeny(float[] scratch, System.Random rng)
+        {
+            const float duration = 0.20f;
+            SampleBuffer buffer = RentBuffer(scratch, duration);
+
+            // 첫 음(240Hz)은 살짝 떨리는 트라이앵글로 '삐-' 하는 버즈를 준다.
+            AddTone(buffer, 0.000f, 0.085f, 240f, 0.46f, WaveKind.Triangle, 0.004f, 15f, 18f, 0.030f);
+            AddTone(buffer, 0.000f, 0.085f, 120f, 0.20f, WaveKind.Sine, 0.004f, 13f);
+
+            // 두 번째 음(165Hz)은 더 낮게 가라앉는 '뽁'.
+            AddTone(buffer, 0.072f, 0.120f, 165f, 0.50f, WaveKind.Triangle, 0.004f, 14f, 14f, 0.035f);
+            AddTone(buffer, 0.072f, 0.120f, 82.5f, 0.22f, WaveKind.Sine, 0.004f, 12f);
+
+            // 부드러운 저역 통과로 고역을 덜어 귀를 찌르지 않게 다듬는다.
+            float smoothState = 0f;
+            float smoothStateAlpha = LowPassAlpha(1600f);
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                buffer[i] = LowPassFast(ref smoothState, buffer[i], smoothStateAlpha);
+            }
+
+            return MakeClip("SFX_UiDeny", buffer, 0.88f);
         }
 
         // ------------------------------------------------------------------

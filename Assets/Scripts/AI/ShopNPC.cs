@@ -11,6 +11,11 @@ namespace Nyangrak
     {
         private const float MissingPlayerSearchInterval = 0.5f;
 
+        // SimpleShopUI의 기본 가격과 맞춘 값 (폴록 무기 10 / 부하 고양이 15 / 참치캔 5).
+        private const int PollockPrice = 10;
+        private const int AllyPrice = 15;
+        private const int TunaPrice = 5;
+
         public float interactRange = 3.6f;
         public string interactMessage = "[G] 양말이 간이 암시장 열기";
         public float turnSpeed = 6f;
@@ -23,6 +28,13 @@ namespace Nyangrak
         private PlayerController _playerController;
         private bool _promptVisible;
         private float _nextPlayerSearchTime;
+
+        private string _lastPromptText = string.Empty;
+
+        // 프롬프트 문자열은 병뚜껑/최저가가 바뀔 때만 다시 만든다.
+        private string _cachedPromptText;
+        private int _cachedCaps = int.MinValue;
+        private int _cachedMinPrice = int.MinValue;
 
         private void Awake()
         {
@@ -41,6 +53,7 @@ namespace Nyangrak
             if (state == GameState.Shop)
             {
                 _promptVisible = false;
+                _lastPromptText = string.Empty;
                 return;
             }
 
@@ -50,13 +63,13 @@ namespace Nyangrak
             bool playerNear = dist <= interactRange;
             bool playerBusy = _playerController != null && !CanInteract(_playerController);
 
-            if (state == GameState.Playing)
+            if (state == GameState.Playing && playerNear && !playerBusy)
             {
-                SetPrompt(playerNear && !playerBusy);
+                SetPrompt(true, BuildPromptText(gm));
             }
             else
             {
-                SetPrompt(false);
+                SetPrompt(false, string.Empty);
             }
 
             if (state != GameState.Playing) return;
@@ -102,14 +115,61 @@ namespace Nyangrak
 
         private void OnDisable()
         {
-            SetPrompt(false);
+            SetPrompt(false, string.Empty);
+            _lastPromptText = string.Empty;
         }
 
-        private void SetPrompt(bool visible)
+        private void SetPrompt(bool visible, string text)
         {
-            if (_promptVisible == visible) return;
-            _promptVisible = visible;
-            GameManager.Instance?.SetInteractPrompt(visible, visible ? interactMessage : string.Empty);
+            if (!visible)
+            {
+                _lastPromptText = string.Empty;
+                if (!_promptVisible) return;
+
+                _promptVisible = false;
+                GameManager.Instance?.SetInteractPrompt(false, string.Empty);
+                return;
+            }
+
+            // 표시 상태와 문구가 그대로면 이벤트를 다시 쏘지 않는다(매 프레임 스팸 방지).
+            if (_promptVisible && _lastPromptText == text) return;
+
+            _promptVisible = true;
+            _lastPromptText = text;
+            GameManager.Instance?.SetInteractPrompt(true, text);
+        }
+
+        /// <summary>
+        /// 현재 병뚜껑/보유 상태를 반영한 상호작용 문구. 값이 그대로면 캐시를 돌려주어
+        /// 근접 중 매 프레임 문자열을 새로 만들지 않는다.
+        /// </summary>
+        private string BuildPromptText(GameManager gm)
+        {
+            if (gm == null) return interactMessage;
+
+            int caps = gm.BottleCaps;
+            int minPrice = MinAvailablePrice(gm);
+
+            if (_cachedPromptText != null && _cachedCaps == caps && _cachedMinPrice == minPrice)
+            {
+                return _cachedPromptText;
+            }
+
+            _cachedCaps = caps;
+            _cachedMinPrice = minPrice;
+            _cachedPromptText = caps >= minPrice
+                ? $"[G] 양말이 암시장 열기 · 병뚜껑 {caps}개 (거래 가능!)"
+                : $"[G] 양말이 암시장 열기 · 병뚜껑 {caps}개";
+            return _cachedPromptText;
+        }
+
+        /// <summary>지금 재고가 있는 아이템 중 가장 싼 가격.</summary>
+        private static int MinAvailablePrice(GameManager gm)
+        {
+            int min = TunaPrice;
+            if (!gm.HasPollockWeapon && PollockPrice < min) min = PollockPrice;
+            if (gm.AllyCount < GameManager.MaxAllyCount && AllyPrice < min) min = AllyPrice;
+            return min;
         }
 
         private void EnsurePlayer()
