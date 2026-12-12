@@ -1,0 +1,333 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 82eefd6fbe174524baceded9c6ece01c, type: 3}
+  m_Name: CampaignBalance
+  m_EditorClassIdentifier: Assembly-CSharp::Nyangrak.CampaignBalanceAsset
+  totalZones: 5
+  bonusCapValueSmall: 10
+  bonusCapValueLarge: 15
+  defaultCapTemplateValue: 10
+  zone1:
+    zoneNumber: 1
+    zoneTitle: "1\uAD6C\uAC04: \uACE8\uBAA9 \uC785\uAD6C"
+    objectivePrefix: "1\uAD6C\uAC04 \uC801 \uACA9\uD30C"
+    clearBannerMessage: "1\uAD6C\uAC04 \uB3CC\uD30C!! \uBC14\uB9AC\uCF00\uC774\uB4DC\uAC00 \uC5F4\uB838\uB2E4! 2\uAD6C\uAC04 \uC591\uB9D0\uC774 \uC554\uC2DC\uC7A5\uC73C\uB85C \uC804\uC9C4\uD558\uB77C!"
+    nextZoneNumber: 2
+    nextObjectiveTitle: "2\uAD6C\uAC04: \uC591\uB9D0\uC774 \uC554\uC2DC\uC7A5"
+    nextObjectiveDetail: "\uC591\uB9D0\uC774\uC5D0\uAC8C \uC815\uBE44 \uD6C4 \uB3D9\uCABD 3\uAD6C\uAC04\uC73C\uB85C \uC804\uC9C4"
+    clearHealAmount: 15
+    nextWaveDelay: 1.6
+    startOnGameStart: 1
+    lockEntranceOnStart: 0
+    waves:
+    - waveBanner: "1\uAD6C\uAC04: \uACE8\uBAA9 \uC785\uAD6C \u2014 \uC801\uB300 \uACE0\uC591\uC774 \uC120\uBC1C\uB300\uB97C \uACA9\uD30C\uD558\uB77C!"
+      enemies:
+      - unitName: Z1_W1_Calico
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: -2.1, y: 0.02, z: 9.8}
+        yaw: 180
+        scale: 1.02
+        maxHp: 85
+        damage: 10
+        speed: 3.8
+        bottleCapDrop: 7
+      - unitName: Z1_W1_Black
+        enemyTitle: 
+        isElite: 0
+        furStyle: black_scar
+        spawnPosition: {x: 2.2, y: 0.02, z: 14.8}
+        yaw: 180
+        scale: 1.02
+        maxHp: 85
+        damage: 10
+        speed: 3.9
+        bottleCapDrop: 7
+      - unitName: Z1_W1_Tuxedo
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: -0.2, y: 0.02, z: 19.4}
+        yaw: 180
+        scale: 1.04
+        maxHp: 90
+        damage: 11
+        speed: 3.9
+        bottleCapDrop: 7
+    - waveBanner: "\uACBD\uBCF4!! \uACE8\uBAA9 \uC99D\uC6D0\uB300 3\uB9C8\uB9AC\uAC00 \uBAB0\uB824\uC628\uB2E4!"
+      enemies:
+      - unitName: Z1_W2_Scout
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: -2.6, y: 0.02, z: 21.8}
+        yaw: 180
+        scale: 0.98
+        maxHp: 85
+        damage: 10
+        speed: 4.8
+        bottleCapDrop: 7
+      - unitName: Z1_W2_Bruiser
+        enemyTitle: 
+        isElite: 0
+        furStyle: black_scar
+        spawnPosition: {x: 0, y: 0.02, z: 22.4}
+        yaw: 180
+        scale: 1.16
+        maxHp: 125
+        damage: 13
+        speed: 3.6
+        bottleCapDrop: 8
+      - unitName: Z1_W2_Flanker
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: 2.6, y: 0.02, z: 21.6}
+        yaw: 180
+        scale: 1.02
+        maxHp: 95
+        damage: 11
+        speed: 4.5
+        bottleCapDrop: 7
+  zone3:
+    zoneNumber: 3
+    zoneTitle: "3\uAD6C\uAC04: \uD3EC\uC7A5\uB9C8\uCC28 \uB09C\uD22C \uAD11\uC7A5"
+    objectivePrefix: "3\uAD6C\uAC04 \uC801 \uACA9\uD30C"
+    clearBannerMessage: "3\uAD6C\uAC04 \uC815\uC608 \uBD80\uB300 \uACA9\uD30C!! \uB0A8\uCABD \uB124\uC628 \uC57C\uC2DC\uC7A5\uC73C\uB85C \uC804\uC9C4\uD558\uB77C!"
+    nextZoneNumber: 4
+    nextObjectiveTitle: "4\uAD6C\uAC04: \uB124\uC628 \uC57C\uC2DC\uC7A5 \uACE8\uBAA9"
+    nextObjectiveDetail: "\uB0A8\uCABD \uB124\uC628 \uACE8\uBAA9\uC73C\uB85C \uC9C4\uC785\uD574 \uD589\uB3D9\uB300\uC7A5\uC744 \uACA9\uD30C\uD558\uB77C!"
+    clearHealAmount: 20
+    nextWaveDelay: 1.8
+    startOnGameStart: 0
+    lockEntranceOnStart: 0
+    waves:
+    - waveBanner: "3\uAD6C\uAC04: \uD3EC\uC7A5\uB9C8\uCC28 \uAD11\uC7A5 \u2014 \uB9E4\uBCF5\uD55C \uAC31\uB2E8\uC744 \uC4F8\uC5B4\uBC84\uB824\uB77C!"
+      enemies:
+      - unitName: Z3_W1_Fast1
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: 29.5, y: 0.02, z: 37.5}
+        yaw: -90
+        scale: 1
+        maxHp: 95
+        damage: 12
+        speed: 4.9
+        bottleCapDrop: 7
+      - unitName: Z3_W1_Fast2
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: 30.5, y: 0.02, z: 29.5}
+        yaw: -90
+        scale: 1
+        maxHp: 95
+        damage: 12
+        speed: 4.9
+        bottleCapDrop: 7
+      - unitName: Z3_W1_Bruiser1
+        enemyTitle: 
+        isElite: 0
+        furStyle: black_scar
+        spawnPosition: {x: 39.5, y: 0.02, z: 36.5}
+        yaw: -90
+        scale: 1.15
+        maxHp: 135
+        damage: 14
+        speed: 3.7
+        bottleCapDrop: 8
+      - unitName: Z3_W1_Bruiser2
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: 40.5, y: 0.02, z: 30}
+        yaw: -90
+        scale: 1.15
+        maxHp: 135
+        damage: 14
+        speed: 3.7
+        bottleCapDrop: 8
+    - waveBanner: "\uC5D8\uB9AC\uD2B8 '\uCCA0\uAD8C \uD131\uC2DC\uB3C4'\uC640 \uC815\uC608 \uBD80\uB300\uAC00 \uB098\uD0C0\uB0AC\uB2E4!!"
+      enemies:
+      - unitName: Z3_W2_Guard1
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: 45, y: 0.02, z: 37.5}
+        yaw: -90
+        scale: 1.04
+        maxHp: 105
+        damage: 13
+        speed: 4.2
+        bottleCapDrop: 7
+      - unitName: Z3_W2_Guard2
+        enemyTitle: 
+        isElite: 0
+        furStyle: black_scar
+        spawnPosition: {x: 45, y: 0.02, z: 29}
+        yaw: -90
+        scale: 1.04
+        maxHp: 110
+        damage: 13
+        speed: 4.2
+        bottleCapDrop: 7
+      - unitName: Z3_W2_Guard3
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: 36, y: 0.02, z: 27.8}
+        yaw: -90
+        scale: 1.06
+        maxHp: 115
+        damage: 13
+        speed: 4.3
+        bottleCapDrop: 7
+      - unitName: Z3_W2_EliteCaptain
+        enemyTitle: "\uCCA0\uAD8C \uD131\uC2DC\uB3C4"
+        isElite: 1
+        furStyle: tuxedo
+        spawnPosition: {x: 44.5, y: 0.02, z: 33.5}
+        yaw: -90
+        scale: 1.34
+        maxHp: 250
+        damage: 17
+        speed: 4.3
+        bottleCapDrop: 18
+  zone4:
+    zoneNumber: 4
+    zoneTitle: "4\uAD6C\uAC04: \uB124\uC628 \uC57C\uC2DC\uC7A5 \uACE8\uBAA9"
+    objectivePrefix: "4\uAD6C\uAC04 \uC801 \uACA9\uD30C"
+    clearBannerMessage: "\uD589\uB3D9\uB300\uC7A5 \uAE4C\uBBF8 \uACA9\uD30C!! \uC591\uB9D0\uC774 \uCD9C\uC7A5\uC810\uC73C\uB85C \uC804\uC9C4\uD558\uB77C!"
+    nextZoneNumber: 5
+    nextObjectiveTitle: "5\uAD6C\uAC04 \uC9C4\uC785 \uC804: \uC591\uB9D0\uC774 \uCD9C\uC7A5\uC810"
+    nextObjectiveDetail: "\uCD5C\uC885 \uC815\uBE44 \uD6C4 \uB3D9\uCABD \uB6B1\uD638\uC758 \uB300\uAD11\uC7A5\uC73C\uB85C \uC9C4\uC785\uD558\uB77C!"
+    clearHealAmount: 30
+    nextWaveDelay: 2
+    startOnGameStart: 0
+    lockEntranceOnStart: 0
+    waves:
+    - waveBanner: "4\uAD6C\uAC04: \uB124\uC628 \uC57C\uC2DC\uC7A5 \u2014 \uC815\uC608 \uC21C\uCC30\uB300\uB97C \uB3CC\uD30C\uD558\uB77C!"
+      enemies:
+      - unitName: Z4_W1_Patrol1
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: 39.5, y: 0.02, z: 15.5}
+        yaw: 0
+        scale: 1.06
+        maxHp: 115
+        damage: 14
+        speed: 4.6
+        bottleCapDrop: 8
+      - unitName: Z4_W1_Patrol2
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: 46.5, y: 0.02, z: 13}
+        yaw: 0
+        scale: 1.06
+        maxHp: 115
+        damage: 14
+        speed: 4.6
+        bottleCapDrop: 8
+      - unitName: Z4_W1_Heavy
+        enemyTitle: 
+        isElite: 0
+        furStyle: black_scar
+        spawnPosition: {x: 43, y: 0.02, z: 9}
+        yaw: 0
+        scale: 1.2
+        maxHp: 150
+        damage: 15
+        speed: 3.9
+        bottleCapDrop: 10
+    - waveBanner: 
+      enemies:
+      - unitName: Z4_W2_Escort1
+        enemyTitle: 
+        isElite: 0
+        furStyle: calico
+        spawnPosition: {x: 38.5, y: 0.02, z: 4}
+        yaw: 0
+        scale: 1.04
+        maxHp: 105
+        damage: 13
+        speed: 4.3
+        bottleCapDrop: 8
+      - unitName: Z4_W2_Escort2
+        enemyTitle: 
+        isElite: 0
+        furStyle: tuxedo
+        spawnPosition: {x: 47.5, y: 0.02, z: 4}
+        yaw: 0
+        scale: 1.04
+        maxHp: 105
+        damage: 13
+        speed: 4.3
+        bottleCapDrop: 8
+  miniBossKami:
+    objectName: MiniBoss_Kami
+    bossName: "\uD589\uB3D9\uB300\uC7A5 \uAE4C\uBBF8"
+    isFinalBoss: 0
+    furStyle: black_scar
+    portraitResourceName: 
+    spawnPosition: {x: 43, y: 0.02, z: 1.5}
+    scale: {x: 1.58, y: 1.5, z: 1.56}
+    maxHp: 420
+    moveSpeed: 5
+    chargeSpeed: 14.5
+    punchDamage: 18
+    punchDamagePhase2: 24
+    bottleCapDrop: 30
+    introBanner: "\uC911\uAC04 \uBCF4\uC2A4 '\uD589\uB3D9\uB300\uC7A5 \uAE4C\uBBF8' \uCD9C\uD604!! \uB124\uC628 \uACE8\uBAA9\uC758 \uC218\uBB38\uC7A5!"
+    phase2Banner: "\uD589\uB3D9\uB300\uC7A5 \uAE4C\uBBF8\uAC00 \uD3ED\uC8FC\uD588\uB2E4!! \uB0A0\uCE74\uB85C\uC6B4 \uBC1C\uD1B1 \uB3CC\uC9C4\uC744 \uD53C\uD558\uB77C!"
+  finalBossDtungho:
+    objectName: Boss_Dtungho
+    bossName: "\uACE8\uBAA9\uB300\uC7A5 \uB6B1\uD638"
+    isFinalBoss: 1
+    furStyle: boss_tiger
+    portraitResourceName: portrait_boss_dtungho
+    spawnPosition: {x: 79, y: 0.02, z: 3}
+    scale: {x: 2.05, y: 1.85, z: 1.98}
+    maxHp: 850
+    moveSpeed: 4.2
+    chargeSpeed: 13.5
+    punchDamage: 24
+    punchDamagePhase2: 30
+    bottleCapDrop: 100
+    introBanner: "\uCD5C\uC885 \uBCF4\uC2A4 '\uACE8\uBAA9\uB300\uC7A5 \uB6B1\uD638' \uB4F1\uC7A5!! 5\uAD6C\uAC04 \uCD5C\uD6C4\uC758 \uACB0\uC804!"
+    phase2Banner: "\uB6B1\uD638\uAC00 \uB3C4\uD551 \uCE04\uB974\uB97C \uBE68\uC558\uB2E4!! \uD638\uC704\uB300 \uC18C\uD658 & \uAD11\uD3ED\uD654!!"
+  finalBossPhase2Summons:
+  - unitName: Z5_Boss_Summon1
+    enemyTitle: 
+    isElite: 0
+    furStyle: tuxedo
+    spawnPosition: {x: 76, y: 0.02, z: 10.5}
+    yaw: -90
+    scale: 1.06
+    maxHp: 110
+    damage: 13
+    speed: 4.7
+    bottleCapDrop: 10
+  - unitName: Z5_Boss_Summon2
+    enemyTitle: 
+    isElite: 0
+    furStyle: black_scar
+    spawnPosition: {x: 76, y: 0.02, z: -4.5}
+    yaw: -90
+    scale: 1.06
+    maxHp: 110
+    damage: 13
+    speed: 4.7
+    bottleCapDrop: 10

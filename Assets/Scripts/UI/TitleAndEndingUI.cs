@@ -425,6 +425,17 @@ namespace Nyangrak
 
         private void BuildKeycapGrid(RectTransform grid)
         {
+            // 조작 안내 키 라벨은 InputActionAsset의 현재 바인딩 표시 문자열을 따라가고,
+            // 에셋 조회 실패 시 NyangrakGameplayRules.KeyLabel* 상수로 폴백한다.
+            string jumpLabel = NyangrakInput.GetDisplayLabel("Jump", NyangrakGameplayRules.KeyLabelJump);
+            string dodgeLabel = NyangrakInput.GetDisplayLabel("Dodge", NyangrakGameplayRules.KeyLabelDodge);
+            string flurryLabel = NyangrakInput.GetDisplayLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry);
+            string laserLabel = NyangrakInput.GetDisplayLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser);
+            string slamLabel = NyangrakInput.GetDisplayLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam);
+            string parryLabel = NyangrakInput.GetDisplayLabel("SkillParry", NyangrakGameplayRules.KeyLabelParry);
+            string hurricaneLabel = NyangrakInput.GetDisplayLabel("SkillHurricane", NyangrakGameplayRules.KeyLabelHurricane);
+            string ultimateLabel = NyangrakInput.GetDisplayLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
+
             string[] icons =
             {
                 "key_lmb", "key_rmb", "key_space",
@@ -434,10 +445,10 @@ namespace Nyangrak
             {
                 "좌클릭 : 냥권 4연타 (선풍각→촌경)",
                 "우클릭 : 학권 비각 / 연계 쓸기",
-                $"{NyangrakGameplayRules.KeyLabelJump} : 2단 점프 · 벽 달리기 · 벽 점프",
-                $"{NyangrakGameplayRules.KeyLabelDodge} : 저스트 회피 (슬로우 반격)",
-                $"{NyangrakGameplayRules.KeyLabelFlurry}·{NyangrakGameplayRules.KeyLabelLaser}·{NyangrakGameplayRules.KeyLabelSlam} : 난무 · 레이저 · 배치기",
-                $"{NyangrakGameplayRules.KeyLabelParry}·{NyangrakGameplayRules.KeyLabelHurricane}·{NyangrakGameplayRules.KeyLabelUltimate} : 태극반격 · 용권각 · 냥떼습격"
+                $"{jumpLabel} : 2단 점프 · 벽 달리기 · 벽 점프",
+                $"{dodgeLabel} : 저스트 회피 (슬로우 반격)",
+                $"{flurryLabel}·{laserLabel}·{slamLabel} : 난무 · 레이저 · 배치기",
+                $"{parryLabel}·{hurricaneLabel}·{ultimateLabel} : 태극반격 · 용권각 · 냥떼습격"
             };
 
             for (int i = 0; i < labels.Length; i++)

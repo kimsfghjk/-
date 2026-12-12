@@ -25,6 +25,29 @@ namespace Nyangrak.EditorTools
         private const string KittyControllerPath = "Assets/Art/StrayCat/Animations/Kitty.controller";
         private const string CatCollarMeshPath = "Assets/Art/StrayCat/CatCollar.asset";
 
+        /// <summary>캠페인 밸런스 데이터 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
+        private static string CampaignBalanceAssetPath =>
+            "Assets/Resources/" + NyangrakResourcePaths.CampaignBalanceAssetPath + ".asset";
+
+        /// <summary>상점 카탈로그 데이터 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
+        private static string ShopCatalogAssetPath =>
+            "Assets/Resources/" + NyangrakResourcePaths.ShopCatalogAssetPath + ".asset";
+
+        private static void WarnIfLayerMissing(string layerName, int layer)
+        {
+            if (layer < 0)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] TagManager에 '" + layerName +
+                                 "' 레이어가 정의되어 있지 않아 레이어 할당이 생략됩니다.");
+            }
+        }
+
+        /// <summary>UI 표시용 단축키 라벨: 현재 바인딩 표시 문자열 → GameplayRules 상수 폴백.</summary>
+        private static string KeyLabel(string actionName, string fallback)
+        {
+            return NyangrakInput.GetDisplayLabel(actionName, fallback);
+        }
+
         private static readonly Dictionary<string, Material> MatCache = new Dictionary<string, Material>();
         private static Sprite _whiteSprite;
         private static Mesh _kittyHeadMesh;
@@ -43,6 +66,12 @@ namespace Nyangrak.EditorTools
             EnsureDirectories();
             _whiteSprite = EnsureWhiteSprite();
 
+            // 0. 데이터 에셋(ShopCatalog / CampaignBalance / AudioLibrary / VfxTextureCatalog)을 먼저 보증한다.
+            NyangrakDataAssetGenerator.EnsureAllDataAssets(false);
+            WarnIfLayerMissing(NyangrakLayers.PlayerLayerName, NyangrakLayers.PlayerLayer);
+            WarnIfLayerMissing(NyangrakLayers.EnemyLayerName, NyangrakLayers.EnemyLayer);
+            WarnIfLayerMissing(NyangrakLayers.InteractableLayerName, NyangrakLayers.InteractableLayer);
+
             // Generate all procedural PBR textures & sculpted 3D meshes (cached if already built)
             NyangrakTextureFactory.EnsureAllTextures(false);
             NyangrakMeshFactory.EnsureAllMeshes(false);
@@ -57,6 +86,16 @@ namespace Nyangrak.EditorTools
                 _bipedalTailMeshes[ti] = NyangrakBipedalCatMeshFactory.GetBipedalTailSegMesh(ti);
 
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+            // NewScene()이 미참조 에셋을 언로드하므로, 씬 생성 직후에 CampaignBalance.asset을 로드한다.
+            CampaignBalanceAsset campaignBalance =
+                AssetDatabase.LoadAssetAtPath<CampaignBalanceAsset>(CampaignBalanceAssetPath);
+            if (campaignBalance == null)
+            {
+                Debug.LogError("[NyangrakSceneBuilder] CampaignBalance.asset 로드 실패 — 메모리 기본값으로 폴백합니다. " +
+                               CampaignBalanceAssetPath + " 생성을 확인하십시오.");
+                campaignBalance = ScriptableObject.CreateInstance<CampaignBalanceAsset>();
+            }
 
             // 1. Sunset Skybox, Lighting & URP Bloom/Tonemapping Volume
             SetupLightingAndAtmosphere();
@@ -96,19 +135,22 @@ namespace Nyangrak.EditorTools
             allyTemplate.SetActive(false);
             gm.allyCatTemplate = allyTemplate;
 
-            GameObject capTemplate = BuildBottleCapTemplate(templatesRoot.transform);
+            GameObject capTemplate = BuildBottleCapTemplate(templatesRoot.transform, campaignBalance.defaultCapTemplateValue);
             capTemplate.SetActive(false);
             gm.bottleCapTemplate = capTemplate;
 
             // 4.5 Bonus Golden Bottle Caps atop Parkour Catwalks & Platforms
+            // 보너스 병뚜껑 가치는 CampaignBalanceAsset.bonusCapValueSmall/Large에서 읽는다.
+            int capSmall = campaignBalance.bonusCapValueSmall;
+            int capLarge = campaignBalance.bonusCapValueLarge;
             Transform bonusCapsRoot = new GameObject("BonusParkourCaps").transform;
             bonusCapsRoot.SetParent(envRoot.transform, false);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk2", new Vector3(33.5f, 3.95f, 41.9f), 10);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk3", new Vector3(41.5f, 4.65f, 41.9f), 15);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_CenterPocha", new Vector3(35.5f, 2.75f, 33.8f), 10);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunW1", new Vector3(36.1f, 2.95f, 19.2f), 10);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunE1", new Vector3(49.9f, 4.05f, 13.8f), 10);
-            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z5_CornerDeckNW", new Vector3(64.0f, 2.75f, 14.5f), 10);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk2", new Vector3(33.5f, 3.95f, 41.9f), capSmall);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_Catwalk3", new Vector3(41.5f, 4.65f, 41.9f), capLarge);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z3_CenterPocha", new Vector3(35.5f, 2.75f, 33.8f), capSmall);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunW1", new Vector3(36.1f, 2.95f, 19.2f), capSmall);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z4_WallRunE1", new Vector3(49.9f, 4.05f, 13.8f), capSmall);
+            PlaceBonusBottleCap(bonusCapsRoot, capTemplate, "BonusCap_Z5_CornerDeckNW", new Vector3(64.0f, 2.75f, 14.5f), capSmall);
 
             // 5. Zone Barricades (Zone 1->2, Zone 3->4, Zone 4->Outpost)
             ZoneBarricade barricade1 = BuildBarricade(envRoot.transform, "ZoneBarricade_Z1", new Vector3(0f, 0f, 24.5f), Quaternion.identity, 11f);
@@ -123,9 +165,10 @@ namespace Nyangrak.EditorTools
             gm.playerCombat = playerObj.GetComponent<PlayerCombat>();
             tpc.target = playerObj.transform;
 
-            // 7. Zone 1, 3, 4 Enemies, Elite Captain, Mid-Boss & ZoneEncounters
+            // 7. Zone 1, 3, 4 Enemies, Elite Captain, Mid-Boss & ZoneEncounters (CampaignBalance.asset 구동)
             GameObject encountersRoot = new GameObject("--- ENCOUNTERS ---");
-            BuildCampaignEncounters(encountersRoot.transform, charsRoot.transform, barricade1, barricade3, barricade4);
+            BuildCampaignEncounters(encountersRoot.transform, charsRoot.transform, campaignBalance,
+                barricade1, barricade3, barricade4);
 
             // 8. Shop 1 (Zone 2) & Shop 2 (Zone 4 Outpost before Final Boss)
             BuildShopStallAndNpc(envRoot.transform, charsRoot.transform,
@@ -136,36 +179,73 @@ namespace Nyangrak.EditorTools
                 new Vector3(56.0f, 0f, 8.6f), Quaternion.identity, "양말이 출장점 [G]");
 
             // 9. Zone 5 Final Boss ('골목대장 뚱호') + Phase-2 Escort Summons + Arena Trigger
+            //    보스 스탯·위치·스케일·배너·초상화 키는 CampaignBalanceAsset.finalBossDtungho에서 읽는다.
+            BossUnitSpec finalBossSpec = campaignBalance.finalBossDtungho;
+            if (finalBossSpec == null)
+            {
+                Debug.LogError("[NyangrakSceneBuilder] finalBossDtungho 스펙이 비어 있습니다.");
+                finalBossSpec = new BossUnitSpec();
+            }
+            ResolveCatVisuals(finalBossSpec.furStyle, false, true,
+                out _, out Color bossBelly, out Color bossEye, out CatAccessoryStyle bossAccessory);
             BossAI finalBoss = BuildBossCat(
                 charsRoot.transform,
-                "Boss_Dtungho",
-                new Vector3(79f, 0.02f, 3f),
+                finalBossSpec.objectName,
+                finalBossSpec.spawnPosition,
                 Quaternion.Euler(0f, -90f, 0f),
-                new Vector3(2.05f, 1.85f, 1.98f),
-                NyangrakRigNames.FurStyleBossTiger,
-                new Color(0.98f, 0.89f, 0.70f),
-                new Color(1f, 0.72f, 0.12f),
-                CatAccessoryStyle.BossDtungho,
-                bossName: "골목대장 뚱호",
-                isFinalBoss: true,
-                maxHP: 850f,
-                moveSpeed: 4.2f,
-                chargeSpeed: 13.5f,
-                punchDamage: 24f,
-                punchDamagePhase2: 30f,
-                bottleCapDrop: 100,
-                introBanner: "최종 보스 '골목대장 뚱호' 등장!! 5구간 최후의 결전!",
-                phase2Banner: "뚱호가 도핑 츄르를 빨았다!! 호위대 소환 & 광폭화!!");
+                finalBossSpec.scale,
+                finalBossSpec.furStyle,
+                bossBelly,
+                bossEye,
+                bossAccessory,
+                bossName: finalBossSpec.bossName,
+                isFinalBoss: finalBossSpec.isFinalBoss,
+                maxHP: finalBossSpec.maxHp,
+                moveSpeed: finalBossSpec.moveSpeed,
+                chargeSpeed: finalBossSpec.chargeSpeed,
+                punchDamage: finalBossSpec.punchDamage,
+                punchDamagePhase2: finalBossSpec.punchDamagePhase2,
+                bottleCapDrop: finalBossSpec.bottleCapDrop,
+                introBanner: finalBossSpec.introBanner,
+                phase2Banner: finalBossSpec.phase2Banner);
+            finalBoss.portraitResourceName = finalBossSpec.portraitResourceName;
 
-            EnemyAI bossSummon1 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon1", new Vector3(76f, 0.02f, 10.5f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, new Color(0.98f, 0.98f, 1f), new Color(0.3f, 0.85f, 1f), CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI bossSummon2 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon2", new Vector3(76f, 0.02f, -4.5f),
-                NyangrakRigNames.FurStyleBlackScar, new Color(0.85f, 0.86f, 0.92f), new Color(0.32f, 0.32f, 0.36f), new Color(1f, 0.25f, 0.15f), CatAccessoryStyle.ScarredThug,
-                scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
-            bossSummon1.gameObject.SetActive(false);
-            bossSummon2.gameObject.SetActive(false);
-            finalBoss.phase2Summons = new EnemyAI[] { bossSummon1, bossSummon2 };
+            // 2페이즈 호위대 2마리도 데이터 에셋 스펙으로 생성한다.
+            EnemyUnitSpec[] summonSpecs = campaignBalance.finalBossPhase2Summons;
+            if (summonSpecs == null || summonSpecs.Length == 0)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] finalBossPhase2Summons가 비어 있어 2페이즈 호위대 없이 진행합니다.");
+            }
+            List<EnemyAI> phase2Summons = new List<EnemyAI>();
+            for (int si = 0; si < summonSpecs.Length; si++)
+            {
+                EnemyUnitSpec summonSpec = summonSpecs[si];
+                if (summonSpec == null) continue;
+
+                ResolveCatVisuals(summonSpec.furStyle, summonSpec.isElite, false,
+                    out Color summonFur, out Color summonBelly, out Color summonEye, out CatAccessoryStyle summonAccessory);
+                GameObject summonObj = BuildEnemyCat(
+                    charsRoot.transform,
+                    summonSpec.unitName,
+                    summonSpec.spawnPosition,
+                    summonSpec.furStyle,
+                    summonFur,
+                    summonBelly,
+                    summonEye,
+                    summonAccessory,
+                    scale: summonSpec.scale,
+                    maxHp: summonSpec.maxHp,
+                    damage: summonSpec.damage,
+                    speed: summonSpec.speed,
+                    caps: summonSpec.bottleCapDrop,
+                    isElite: summonSpec.isElite,
+                    title: summonSpec.enemyTitle,
+                    isZone1Enemy: false,
+                    yaw: summonSpec.yaw);
+                summonObj.SetActive(false);
+                phase2Summons.Add(summonObj.GetComponent<EnemyAI>());
+            }
+            finalBoss.phase2Summons = phase2Summons.ToArray();
 
             gm.boss = finalBoss;
             BuildBossArenaTrigger(envRoot.transform, finalBoss);
@@ -1372,221 +1452,211 @@ namespace Nyangrak.EditorTools
 
             ShopNPC shopNpc = npc.AddComponent<ShopNPC>();
             shopNpc.interactRange = 4.4f;
+
+            // 상점 NPC는 상호작용 가능 오브젝트이므로 Interactable 레이어에 배치한다.
+            NyangrakLayers.SetLayerRecursively(npc, NyangrakLayers.InteractableLayer);
         }
 
         private static void BuildCampaignEncounters(
             Transform encountersRoot, Transform charsRoot,
+            CampaignBalanceAsset balance,
             ZoneBarricade barricade1, ZoneBarricade barricade3, ZoneBarricade barricade4)
         {
-            Color calicoFur = new Color(1f, 0.96f, 0.9f);
-            Color calicoBelly = new Color(1f, 0.88f, 0.72f);
-            Color calicoEye = new Color(0.95f, 0.55f, 0.1f);
+            // 모든 구간 메타/웨이브/적 스펙은 CampaignBalance.asset (단일 진실원)에서 읽는다.
+            BuildZoneEncounter(encountersRoot, charsRoot, balance, balance.zone1, barricade1,
+                addTrigger: false, Vector3.zero, Vector3.zero);
+            BuildZoneEncounter(encountersRoot, charsRoot, balance, balance.zone3, barricade3,
+                addTrigger: true, new Vector3(23.5f, 2f, 33f), new Vector3(3f, 5f, 15f));
+            BuildZoneEncounter(encountersRoot, charsRoot, balance, balance.zone4, barricade4,
+                addTrigger: true, new Vector3(43f, 2f, 21.5f), new Vector3(15f, 5f, 3f));
+        }
 
-            Color blackFur = new Color(0.85f, 0.86f, 0.92f);
-            Color blackBelly = new Color(0.32f, 0.32f, 0.36f);
-            Color blackEye = new Color(1f, 0.25f, 0.15f);
-
-            Color tuxBelly = new Color(0.98f, 0.98f, 1f);
-            Color tuxEye = new Color(0.3f, 0.85f, 1f);
-
-            // ==================== ZONE 1: 골목 입구 (2 Waves) ====================
-            GameObject z1Obj = new GameObject("ZoneEncounter_1");
-            z1Obj.transform.SetParent(encountersRoot, false);
-            ZoneEncounter z1 = z1Obj.AddComponent<ZoneEncounter>();
-            z1.zoneNumber = 1;
-            z1.zoneTitle = "1구간: 골목 입구";
-            z1.objectivePrefix = "1구간 적 격파";
-            z1.startOnGameStart = true;
-            z1.barricadeToOpen = barricade1;
-            z1.clearBannerMessage = "1구간 돌파!! 바리케이드가 열렸다! 2구간 양말이 암시장으로 전진하라!";
-            z1.nextZoneNumber = 2;
-            z1.nextObjectiveTitle = "2구간: 양말이 암시장";
-            z1.nextObjectiveDetail = "양말이에게 정비 후 동쪽 3구간으로 전진";
-            z1.clearHealAmount = 15f;
-            z1.lockEntranceOnStart = false;
-            z1.nextWaveDelay = 1.6f;
-
-            EnemyAI z1w1_1 = BuildEnemyCat(charsRoot, "Z1_W1_Calico", new Vector3(-2.1f, 0.02f, 9.8f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
-            EnemyAI z1w1_2 = BuildEnemyCat(charsRoot, "Z1_W1_Black", new Vector3(2.2f, 0.02f, 14.8f),
-                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
-            EnemyAI z1w1_3 = BuildEnemyCat(charsRoot, "Z1_W1_Tuxedo", new Vector3(-0.2f, 0.02f, 19.4f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.04f, maxHp: 90f, damage: 11f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
-
-            EnemyAI z1w2_1 = BuildEnemyCat(charsRoot, "Z1_W2_Scout", new Vector3(-2.6f, 0.02f, 21.8f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 0.98f, maxHp: 85f, damage: 10f, speed: 4.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
-            EnemyAI z1w2_2 = BuildEnemyCat(charsRoot, "Z1_W2_Bruiser", new Vector3(0.0f, 0.02f, 22.4f),
-                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.16f, maxHp: 125f, damage: 13f, speed: 3.6f, caps: 8, yaw: 180f).GetComponent<EnemyAI>();
-            EnemyAI z1w2_3 = BuildEnemyCat(charsRoot, "Z1_W2_Flanker", new Vector3(2.6f, 0.02f, 21.6f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.02f, maxHp: 95f, damage: 11f, speed: 4.5f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
-            z1w2_1.gameObject.SetActive(false);
-            z1w2_2.gameObject.SetActive(false);
-            z1w2_3.gameObject.SetActive(false);
-
-            z1.waves = new ZoneEncounter.WaveData[]
+        private static void BuildZoneEncounter(
+            Transform encountersRoot, Transform charsRoot,
+            CampaignBalanceAsset balance, ZoneEncounterSpec spec, ZoneBarricade barricade,
+            bool addTrigger, Vector3 triggerPos, Vector3 triggerSize)
+        {
+            if (spec == null)
             {
-                new ZoneEncounter.WaveData
-                {
-                    waveBanner = "1구간: 골목 입구 — 적대 고양이 선발대를 격파하라!",
-                    enemies = new EnemyAI[] { z1w1_1, z1w1_2, z1w1_3 }
-                },
-                new ZoneEncounter.WaveData
-                {
-                    waveBanner = "경보!! 골목 증원대 3마리가 몰려온다!",
-                    enemies = new EnemyAI[] { z1w2_1, z1w2_2, z1w2_3 }
-                }
-            };
+                Debug.LogError("[NyangrakSceneBuilder] ZoneEncounterSpec이 비어 있어 구간 전투를 구성하지 못했습니다.");
+                return;
+            }
 
-            // ==================== ZONE 3: 포장마차 난투 광장 (2 Waves + Elite Captain) ====================
-            GameObject z3Obj = new GameObject("ZoneEncounter_3");
-            z3Obj.transform.SetParent(encountersRoot, false);
-            z3Obj.transform.position = new Vector3(23.5f, 2f, 33f);
-            BoxCollider z3Col = z3Obj.AddComponent<BoxCollider>();
-            z3Col.isTrigger = true;
-            z3Col.size = new Vector3(3f, 5f, 15f);
-
-            ZoneEncounter z3 = z3Obj.AddComponent<ZoneEncounter>();
-            z3.zoneNumber = 3;
-            z3.zoneTitle = "3구간: 포장마차 난투 광장";
-            z3.objectivePrefix = "3구간 적 격파";
-            z3.startOnGameStart = false;
-            z3.barricadeToOpen = barricade3;
-            z3.clearBannerMessage = "3구간 정예 부대 격파!! 남쪽 네온 야시장으로 전진하라!";
-            z3.nextZoneNumber = 4;
-            z3.nextObjectiveTitle = "4구간: 네온 야시장 골목";
-            z3.nextObjectiveDetail = "남쪽 네온 골목으로 진입해 행동대장을 격파하라!";
-            z3.clearHealAmount = 20f;
-            z3.lockEntranceOnStart = false;
-            z3.nextWaveDelay = 1.8f;
-
-            EnemyAI z3w1_1 = BuildEnemyCat(charsRoot, "Z3_W1_Fast1", new Vector3(29.5f, 0.02f, 37.5f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w1_2 = BuildEnemyCat(charsRoot, "Z3_W1_Fast2", new Vector3(30.5f, 0.02f, 29.5f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w1_3 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser1", new Vector3(39.5f, 0.02f, 36.5f),
-                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w1_4 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser2", new Vector3(40.5f, 0.02f, 30.0f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
-
-            EnemyAI z3w2_1 = BuildEnemyCat(charsRoot, "Z3_W2_Guard1", new Vector3(45.0f, 0.02f, 37.5f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w2_2 = BuildEnemyCat(charsRoot, "Z3_W2_Guard2", new Vector3(45.0f, 0.02f, 29.0f),
-                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.04f, maxHp: 110f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w2_3 = BuildEnemyCat(charsRoot, "Z3_W2_Guard3", new Vector3(36.0f, 0.02f, 27.8f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.06f, maxHp: 115f, damage: 13f, speed: 4.3f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
-            EnemyAI z3w2_elite = BuildEnemyCat(charsRoot, "Z3_W2_EliteCaptain", new Vector3(44.5f, 0.02f, 33.5f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, new Color(1f, 0.78f, 0.15f), CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.34f, maxHp: 250f, damage: 17f, speed: 4.3f, caps: 18, isElite: true, title: "철권 턱시도", yaw: -90f).GetComponent<EnemyAI>();
-
-            foreach (EnemyAI e in new[] { z3w1_1, z3w1_2, z3w1_3, z3w1_4, z3w2_1, z3w2_2, z3w2_3, z3w2_elite })
-                e.gameObject.SetActive(false);
-
-            z3.waves = new ZoneEncounter.WaveData[]
+            GameObject zoneObj = new GameObject($"ZoneEncounter_{spec.zoneNumber}");
+            zoneObj.transform.SetParent(encountersRoot, false);
+            if (addTrigger)
             {
-                new ZoneEncounter.WaveData
+                zoneObj.transform.position = triggerPos;
+                BoxCollider triggerCol = zoneObj.AddComponent<BoxCollider>();
+                triggerCol.isTrigger = true;
+                triggerCol.size = triggerSize;
+            }
+
+            ZoneEncounter encounter = zoneObj.AddComponent<ZoneEncounter>();
+            encounter.zoneNumber = spec.zoneNumber;
+            encounter.zoneTitle = spec.zoneTitle;
+            encounter.objectivePrefix = spec.objectivePrefix;
+            encounter.startOnGameStart = spec.startOnGameStart;
+            encounter.barricadeToOpen = barricade;
+            encounter.clearBannerMessage = spec.clearBannerMessage;
+            encounter.nextZoneNumber = spec.nextZoneNumber;
+            encounter.nextObjectiveTitle = spec.nextObjectiveTitle;
+            encounter.nextObjectiveDetail = spec.nextObjectiveDetail;
+            encounter.clearHealAmount = spec.clearHealAmount;
+            encounter.lockEntranceOnStart = spec.lockEntranceOnStart;
+            encounter.nextWaveDelay = spec.nextWaveDelay;
+
+            int waveCount = spec.waves != null ? spec.waves.Length : 0;
+            ZoneEncounter.WaveData[] waveData = new ZoneEncounter.WaveData[waveCount];
+            for (int wi = 0; wi < waveCount; wi++)
+            {
+                ZoneWaveSpec waveSpec = spec.waves[wi];
+                if (waveSpec == null) continue;
+
+                // 첫 번째 웨이브는 게임 시작 즉시 열리는 구간(Zone 1)에서만 씬에 활성 상태로 둔다.
+                bool keepActive = spec.startOnGameStart && wi == 0;
+                ZoneEncounter.WaveData wave = new ZoneEncounter.WaveData
                 {
-                    waveBanner = "3구간: 포장마차 광장 — 매복한 갱단을 쓸어버려라!",
-                    enemies = new EnemyAI[] { z3w1_1, z3w1_2, z3w1_3, z3w1_4 }
-                },
-                new ZoneEncounter.WaveData
+                    waveBanner = waveSpec.waveBanner,
+                    enemies = BuildWaveEnemies(charsRoot, waveSpec, keepActive)
+                };
+
+                // 4구간 두 번째 웨이브: 데이터 에셋의 miniBossKami(행동대장 까미)를 웨이브에 연결한다.
+                if (spec.zoneNumber == 4 && wi == 1)
                 {
-                    waveBanner = "엘리트 '철권 턱시도'와 정예 부대가 나타났다!!",
-                    enemies = new EnemyAI[] { z3w2_1, z3w2_2, z3w2_3, z3w2_elite }
+                    wave.miniBoss = BuildMiniBossFromSpec(charsRoot, balance != null ? balance.miniBossKami : null);
                 }
-            };
 
-            // ==================== ZONE 4: 네온 야시장 골목 (Wave 1 Patrol + Wave 2 Mid-Boss 까미) ====================
-            GameObject z4Obj = new GameObject("ZoneEncounter_4");
-            z4Obj.transform.SetParent(encountersRoot, false);
-            z4Obj.transform.position = new Vector3(43f, 2f, 21.5f);
-            BoxCollider z4Col = z4Obj.AddComponent<BoxCollider>();
-            z4Col.isTrigger = true;
-            z4Col.size = new Vector3(15f, 5f, 3f);
+                waveData[wi] = wave;
+            }
 
-            ZoneEncounter z4 = z4Obj.AddComponent<ZoneEncounter>();
-            z4.zoneNumber = 4;
-            z4.zoneTitle = "4구간: 네온 야시장 골목";
-            z4.objectivePrefix = "4구간 적 격파";
-            z4.startOnGameStart = false;
-            z4.barricadeToOpen = barricade4;
-            z4.clearBannerMessage = "행동대장 까미 격파!! 양말이 출장점으로 전진하라!";
-            z4.nextZoneNumber = 5;
-            z4.nextObjectiveTitle = "5구간 진입 전: 양말이 출장점";
-            z4.nextObjectiveDetail = "최종 정비 후 동쪽 뚱호의 대광장으로 진입하라!";
-            z4.clearHealAmount = 30f;
-            z4.lockEntranceOnStart = false;
-            z4.nextWaveDelay = 2.0f;
+            encounter.waves = waveData;
+        }
 
-            EnemyAI z4w1_1 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol1", new Vector3(39.5f, 0.02f, 15.5f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
-            EnemyAI z4w1_2 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol2", new Vector3(46.5f, 0.02f, 13.0f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
-            EnemyAI z4w1_3 = BuildEnemyCat(charsRoot, "Z4_W1_Heavy", new Vector3(43.0f, 0.02f, 9.0f),
-                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
-                scale: 1.20f, maxHp: 150f, damage: 15f, speed: 3.9f, caps: 10, yaw: 0f).GetComponent<EnemyAI>();
+        private static EnemyAI[] BuildWaveEnemies(Transform charsRoot, ZoneWaveSpec waveSpec, bool keepActive)
+        {
+            int enemyCount = waveSpec.enemies != null ? waveSpec.enemies.Length : 0;
+            EnemyAI[] enemies = new EnemyAI[enemyCount];
+            for (int i = 0; i < enemyCount; i++)
+            {
+                EnemyUnitSpec unitSpec = waveSpec.enemies[i];
+                if (unitSpec == null) continue;
 
-            BossAI miniBossKami = BuildBossCat(
+                // 털색·배·눈·액세서리 프리셋은 furStyle + isElite에서 파생한다.
+                ResolveCatVisuals(unitSpec.furStyle, unitSpec.isElite, false,
+                    out Color furTint, out Color bellyColor, out Color eyeColor, out CatAccessoryStyle accessory);
+
+                GameObject enemyObj = BuildEnemyCat(
+                    charsRoot,
+                    unitSpec.unitName,
+                    unitSpec.spawnPosition,
+                    unitSpec.furStyle,
+                    furTint,
+                    bellyColor,
+                    eyeColor,
+                    accessory,
+                    scale: unitSpec.scale,
+                    maxHp: unitSpec.maxHp,
+                    damage: unitSpec.damage,
+                    speed: unitSpec.speed,
+                    caps: unitSpec.bottleCapDrop,
+                    isElite: unitSpec.isElite,
+                    title: unitSpec.enemyTitle,
+                    isZone1Enemy: false,
+                    yaw: unitSpec.yaw);
+
+                if (!keepActive) enemyObj.SetActive(false);
+                enemies[i] = enemyObj.GetComponent<EnemyAI>();
+            }
+            return enemies;
+        }
+
+        private static BossAI BuildMiniBossFromSpec(Transform charsRoot, BossUnitSpec spec)
+        {
+            if (spec == null)
+            {
+                Debug.LogError("[NyangrakSceneBuilder] miniBossKami 스펙이 비어 있어 중간 보스를 구성하지 못했습니다.");
+                return null;
+            }
+
+            ResolveCatVisuals(spec.furStyle, false, true,
+                out _, out Color bellyColor, out Color eyeColor, out CatAccessoryStyle accessory);
+            BossAI miniBoss = BuildBossCat(
                 charsRoot,
-                "MiniBoss_Kami",
-                new Vector3(43.0f, 0.02f, 1.5f),
+                spec.objectName,
+                spec.spawnPosition,
                 Quaternion.identity,
-                new Vector3(1.58f, 1.50f, 1.56f),
-                NyangrakRigNames.FurStyleBlackScar,
-                blackBelly,
-                new Color(1f, 0.22f, 0.16f),
-                CatAccessoryStyle.ScarredThug,
-                bossName: "행동대장 까미",
-                isFinalBoss: false,
-                maxHP: 420f,
-                moveSpeed: 5.0f,
-                chargeSpeed: 14.5f,
-                punchDamage: 18f,
-                punchDamagePhase2: 24f,
-                bottleCapDrop: 30,
-                introBanner: "중간 보스 '행동대장 까미' 출현!! 네온 골목의 수문장!",
-                phase2Banner: "행동대장 까미가 폭주했다!! 날카로운 발톱 돌진을 피하라!");
-            miniBossKami.portraitResourceName = string.Empty;
+                spec.scale,
+                spec.furStyle,
+                bellyColor,
+                eyeColor,
+                accessory,
+                bossName: spec.bossName,
+                isFinalBoss: spec.isFinalBoss,
+                maxHP: spec.maxHp,
+                moveSpeed: spec.moveSpeed,
+                chargeSpeed: spec.chargeSpeed,
+                punchDamage: spec.punchDamage,
+                punchDamagePhase2: spec.punchDamagePhase2,
+                bottleCapDrop: spec.bottleCapDrop,
+                introBanner: spec.introBanner,
+                phase2Banner: spec.phase2Banner);
+            miniBoss.portraitResourceName = spec.portraitResourceName;
+            miniBoss.gameObject.SetActive(false);
+            return miniBoss;
+        }
 
-            EnemyAI z4w2_1 = BuildEnemyCat(charsRoot, "Z4_W2_Escort1", new Vector3(38.5f, 0.02f, 4.0f),
-                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
-                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
-            EnemyAI z4w2_2 = BuildEnemyCat(charsRoot, "Z4_W2_Escort2", new Vector3(47.5f, 0.02f, 4.0f),
-                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
-                scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
-
-            foreach (EnemyAI e in new[] { z4w1_1, z4w1_2, z4w1_3, z4w2_1, z4w2_2 })
-                e.gameObject.SetActive(false);
-            miniBossKami.gameObject.SetActive(false);
-
-            z4.waves = new ZoneEncounter.WaveData[]
+        /// <summary>
+        /// furStyle (+ isElite/isBoss)에서 털 틴트·배·눈·액세서리 프리셋을 파생하는 단일 헬퍼.
+        /// 씬 빌더 전체에서 색상 하드코딩을 이곳으로 모은다.
+        /// </summary>
+        private static void ResolveCatVisuals(
+            string furStyle, bool isElite, bool isBoss,
+            out Color furTint, out Color bellyColor, out Color eyeColor, out CatAccessoryStyle accessory)
+        {
+            switch (furStyle)
             {
-                new ZoneEncounter.WaveData
-                {
-                    waveBanner = "4구간: 네온 야시장 — 정예 순찰대를 돌파하라!",
-                    enemies = new EnemyAI[] { z4w1_1, z4w1_2, z4w1_3 }
-                },
-                new ZoneEncounter.WaveData
-                {
-                    waveBanner = "",
-                    miniBoss = miniBossKami,
-                    enemies = new EnemyAI[] { z4w2_1, z4w2_2 }
-                }
-            };
+                case NyangrakRigNames.FurStyleCalico:
+                    furTint = new Color(1f, 0.96f, 0.9f);
+                    bellyColor = new Color(1f, 0.88f, 0.72f);
+                    eyeColor = new Color(0.95f, 0.55f, 0.1f);
+                    accessory = CatAccessoryStyle.PunkCollar;
+                    break;
+
+                case NyangrakRigNames.FurStyleBlackScar:
+                    furTint = new Color(0.85f, 0.86f, 0.92f);
+                    bellyColor = new Color(0.32f, 0.32f, 0.36f);
+                    eyeColor = isBoss ? new Color(1f, 0.22f, 0.16f) : new Color(1f, 0.25f, 0.15f);
+                    accessory = CatAccessoryStyle.ScarredThug;
+                    break;
+
+                case NyangrakRigNames.FurStyleTuxedo:
+                    furTint = Color.white;
+                    bellyColor = new Color(0.98f, 0.98f, 1f);
+                    eyeColor = new Color(0.3f, 0.85f, 1f);
+                    accessory = CatAccessoryStyle.TuxedoBowTie;
+                    break;
+
+                case NyangrakRigNames.FurStyleBossTiger:
+                    furTint = Color.white;
+                    bellyColor = new Color(0.98f, 0.89f, 0.70f);
+                    eyeColor = new Color(1f, 0.72f, 0.12f);
+                    accessory = CatAccessoryStyle.BossDtungho;
+                    break;
+
+                default: // grey_tabby 등 기타 스타일 (상인/서브 캐릭터용 기본 프리셋)
+                    furTint = Color.white;
+                    bellyColor = new Color(0.95f, 0.95f, 0.97f);
+                    eyeColor = new Color(0.95f, 0.82f, 0.2f);
+                    accessory = CatAccessoryStyle.MerchantYangmal;
+                    break;
+            }
+
+            // 정예(엘리트)는 금색 눈으로 승격해 위협감을 준다.
+            if (isElite)
+            {
+                eyeColor = new Color(1f, 0.78f, 0.15f);
+            }
         }
 
         private static GameObject BuildPlayerNabi(Transform parent, Vector3 pos)
@@ -1614,6 +1684,9 @@ namespace Nyangrak.EditorTools
 
             player.AddComponent<PlayerController>();
             player.AddComponent<PlayerCombat>();
+
+            // 플레이어 전체를 표준 Player 레이어에 배치한다. (카메라/전투 판정 마스크 단일화)
+            NyangrakLayers.SetLayerRecursively(player, NyangrakLayers.PlayerLayer);
             return player;
         }
 
@@ -1666,6 +1739,9 @@ namespace Nyangrak.EditorTools
             ai.isZone1Enemy = isZone1Enemy;
             ai.isElite = isElite;
             ai.enemyTitle = title;
+
+            // 적(일반/엘리트)은 표준 Enemy 레이어에 배치한다.
+            NyangrakLayers.SetLayerRecursively(enemy, NyangrakLayers.EnemyLayer);
 
             return enemy;
         }
@@ -1729,6 +1805,10 @@ namespace Nyangrak.EditorTools
             bossAi.bottleCapDrop = bottleCapDrop;
             bossAi.introBanner = introBanner;
             bossAi.phase2Banner = phase2Banner;
+
+            // 보스(중간 보스/최종 보스)도 표준 Enemy 레이어에 배치한다.
+            NyangrakLayers.SetLayerRecursively(bossObj, NyangrakLayers.EnemyLayer);
+
             return bossAi;
         }
 
@@ -1780,10 +1860,13 @@ namespace Nyangrak.EditorTools
             agent.height = 1.1f;
 
             ally.AddComponent<AllyCatAI>();
+
+            // 아군 템플릿(소환 프리팹)도 Interactable 레이어에 배치한다.
+            NyangrakLayers.SetLayerRecursively(ally, NyangrakLayers.InteractableLayer);
             return ally;
         }
 
-        private static GameObject BuildBottleCapTemplate(Transform parent)
+        private static GameObject BuildBottleCapTemplate(Transform parent, int capValue)
         {
             Material goldMat = GetMat("BottleCapGold_PBR", new Color(1f, 0.84f, 0.16f), 0.88f, 0.78f, new Color(0.55f, 0.38f, 0.02f));
             GameObject cap = CreateMeshPart(
@@ -1800,7 +1883,11 @@ namespace Nyangrak.EditorTools
             sc.isTrigger = true;
             sc.radius = 0.35f;
             BottleCapPickup pickup = cap.AddComponent<BottleCapPickup>();
-            pickup.capAmount = 10;
+            // 기본 획득 가치는 CampaignBalanceAsset.defaultCapTemplateValue에서 전달받는다.
+            pickup.capAmount = capValue;
+
+            // 병뚜껑 픽업(및 이 템플릿으로 찍어내는 보너스 픽업)도 Interactable 레이어에 배치한다.
+            NyangrakLayers.SetLayerRecursively(cap, NyangrakLayers.InteractableLayer);
             return cap;
         }
 
@@ -2375,9 +2462,9 @@ namespace Nyangrak.EditorTools
 
             GameObject skillBar = CreatePanel(hudRoot.transform, "SkillBar", new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-28f, 24f), new Vector2(610f, 128f), new Color(0.08f, 0.08f, 0.12f, 0.78f));
 
-            CreateSkillSlot(skillBar.transform, "Skill_Q", NyangrakGameplayRules.KeyLabelFlurry, "냥냥난무", new Color(0.95f, 0.55f, 0.15f), new Vector2(18f, 16f), krFont, out hud.qCooldownOverlay, out hud.qCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_E", NyangrakGameplayRules.KeyLabelLaser, "레이저", new Color(0.92f, 0.2f, 0.25f), new Vector2(130f, 16f), krFont, out hud.eCooldownOverlay, out hud.eCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_R", NyangrakGameplayRules.KeyLabelSlam, "배치기", new Color(0.2f, 0.65f, 0.95f), new Vector2(242f, 16f), krFont, out hud.rCooldownOverlay, out hud.rCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_Q", KeyLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry), "냥냥난무", new Color(0.95f, 0.55f, 0.15f), new Vector2(18f, 16f), krFont, out hud.qCooldownOverlay, out hud.qCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_E", KeyLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser), "레이저", new Color(0.92f, 0.2f, 0.25f), new Vector2(130f, 16f), krFont, out hud.eCooldownOverlay, out hud.eCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_R", KeyLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam), "배치기", new Color(0.2f, 0.65f, 0.95f), new Vector2(242f, 16f), krFont, out hud.rCooldownOverlay, out hud.rCooldownText);
 
             GameObject fSlot = CreatePanel(skillBar.transform, "Skill_F", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(354f, 16f), new Vector2(124f, 96f), new Color(0.18f, 0.12f, 0.24f, 0.95f));
             GameObject fGlowObj = CreateUIObject("FReadyGlow", fSlot.transform);
@@ -2397,10 +2484,10 @@ namespace Nyangrak.EditorTools
             hud.fGaugeFill.fillAmount = 0f;
             hud.fGaugeFill.color = new Color(1f, 0.55f, 0.1f, 0.85f);
 
-            hud.fGaugeText = CreateCenteredText(fSlot.transform, "FGaugeText", $"[{NyangrakGameplayRules.KeyLabelUltimate}] 냥떼습격\n0%", krFont, 18, FontStyle.Bold, Color.white);
+            hud.fGaugeText = CreateCenteredText(fSlot.transform, "FGaugeText", $"[{KeyLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate)}] 냥떼습격\n0%", krFont, 18, FontStyle.Bold, Color.white);
 
             GameObject tunaSlot = CreatePanel(skillBar.transform, "Item_Tuna", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(490f, 16f), new Vector2(104f, 96f), new Color(0.12f, 0.32f, 0.45f, 0.92f));
-            hud.tunaCanText = CreateCenteredText(tunaSlot.transform, "TunaText", $"[{NyangrakGameplayRules.KeyLabelTuna}] 참치캔\nx1", krFont, 18, FontStyle.Bold, new Color(0.75f, 1f, 0.85f));
+            hud.tunaCanText = CreateCenteredText(tunaSlot.transform, "TunaText", $"[{KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna)}] 참치캔\nx1", krFont, 18, FontStyle.Bold, new Color(0.75f, 1f, 0.85f));
 
             GameObject bossRoot = CreatePanel(hudRoot.transform, "BossHPBar", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(760f, 92f), new Color(0.14f, 0.05f, 0.08f, 0.88f));
             hud.bossBarRoot = bossRoot;
@@ -2417,12 +2504,33 @@ namespace Nyangrak.EditorTools
 
             GameObject interactRoot = CreatePanel(hudRoot.transform, "InteractPrompt", new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 165f), new Vector2(460f, 54f), new Color(0.08f, 0.12f, 0.18f, 0.88f));
             hud.interactPromptRoot = interactRoot;
-            hud.interactPromptText = CreateCenteredText(interactRoot.transform, "InteractText", $"[{NyangrakGameplayRules.KeyLabelShop}] 양말이 간이 암시장 열기", krFont, 22, FontStyle.Bold, new Color(0.45f, 1f, 0.85f));
+            hud.interactPromptText = CreateCenteredText(interactRoot.transform, "InteractText", $"[{KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop)}] 양말이 간이 암시장 열기", krFont, 22, FontStyle.Bold, new Color(0.45f, 1f, 0.85f));
             interactRoot.SetActive(false);
+
+            // 레거시 평면 패널들은 이름 문자열 탐색 대신 직접 참조로 숨긴다.
+            hud.SetLegacyPanelRoots(new[] { statusBox, skillBar, bossRoot, bannerRoot, interactRoot });
 
             // 2. SIMPLE SHOP POPUP UI
             GameObject shopPanel = CreatePanel(canvasObj.transform, "ShopPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(680f, 540f), new Color(0.10f, 0.09f, 0.14f, 0.95f));
             shopUI.shopPanel = shopPanel;
+
+            // 상점 UI에 ShopCatalog.asset을 직렬화 참조로 주입한다. (런타임 자동 로드의 보조 안전장치)
+            ShopCatalogAsset shopCatalog = AssetDatabase.LoadAssetAtPath<ShopCatalogAsset>(ShopCatalogAssetPath);
+            if (shopCatalog != null)
+            {
+                SerializedObject shopSerialized = new SerializedObject(shopUI);
+                SerializedProperty catalogProp = shopSerialized.FindProperty("catalogAsset");
+                if (catalogProp != null)
+                {
+                    catalogProp.objectReferenceValue = shopCatalog;
+                    shopSerialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
+            else
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] ShopCatalog.asset을 찾지 못했습니다. 상점 UI는 런타임 기본값으로 동작합니다.");
+            }
+
             CreateLabel(shopPanel.transform, "ShopTitle", "양말이의 간이 암시장", krFont, 34, FontStyle.Bold, new Color(1f, 0.78f, 0.25f), TextAnchor.MiddleCenter, new Vector2(20f, -24f), new Vector2(640f, 48f));
             shopUI.bottleCapBalanceText = CreateLabel(shopPanel.transform, "ShopCaps", "보유 병뚜껑: 0개", krFont, 24, FontStyle.Bold, new Color(1f, 0.9f, 0.4f), TextAnchor.MiddleCenter, new Vector2(20f, -80f), new Vector2(640f, 36f));
 
@@ -2431,9 +2539,9 @@ namespace Nyangrak.EditorTools
             shopUI.allyButton = CreateButton(shopPanel.transform, "Btn_Ally", new Vector2(0f, -12f), new Vector2(580f, 88f), new Color(0.25f, 0.52f, 0.78f), krFont,
                 $"부하 고양이 영입 (병뚜껑 {NyangrakGameplayRules.DefaultAllyPrice}개)\n냥떼 습격 소환 수 +1 (현재 2/{GameManager.MaxAllyCount})", 21, out shopUI.allyButtonText);
             shopUI.tunaButton = CreateButton(shopPanel.transform, "Btn_Tuna", new Vector2(0f, -116f), new Vector2(580f, 88f), new Color(0.20f, 0.65f, 0.42f), krFont,
-                $"참치캔 구매 (병뚜껑 {NyangrakGameplayRules.DefaultTunaPrice}개)\n[{NyangrakGameplayRules.KeyLabelTuna}]키 사용 시 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복", 21, out shopUI.tunaButtonText);
+                $"참치캔 구매 (병뚜껑 {NyangrakGameplayRules.DefaultTunaPrice}개)\n[{KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna)}]키 사용 시 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복", 21, out shopUI.tunaButtonText);
             shopUI.closeButton = CreateButton(shopPanel.transform, "Btn_CloseShop", new Vector2(0f, -212f), new Vector2(260f, 54f), new Color(0.42f, 0.22f, 0.26f), krFont,
-                $"닫기 [{NyangrakGameplayRules.KeyLabelShop} / ESC]", 20, out _);
+                $"닫기 [{KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop)} / ESC]", 20, out _);
             shopPanel.SetActive(false);
 
             // 3. TITLE SCREEN PANEL
@@ -2445,12 +2553,21 @@ namespace Nyangrak.EditorTools
             CreateLabel(titleCard.transform, "GameTitle", "냥락 (Nyangrak)", krFont, 64, FontStyle.Bold, new Color(1f, 0.72f, 0.2f), TextAnchor.MiddleCenter, new Vector2(30f, -45f), new Vector2(800f, 82f));
             CreateLabel(titleCard.transform, "SubTitle", "실외기 뒷골목 — 골목대장 쟁탈전", krFont, 28, FontStyle.Bold, new Color(1f, 0.92f, 0.8f), TextAnchor.MiddleCenter, new Vector2(30f, -130f), new Vector2(800f, 44f));
 
+            string jumpLabel = KeyLabel("Jump", NyangrakGameplayRules.KeyLabelJump);
+            string dodgeLabel = KeyLabel("Dodge", NyangrakGameplayRules.KeyLabelDodge);
+            string flurryLabel = KeyLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry);
+            string laserLabel = KeyLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser);
+            string slamLabel = KeyLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam);
+            string ultimateLabel = KeyLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
+            string shopLabel = KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
+            string tunaLabel = KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna);
+
             string controlsGuide =
                 "조작 안내\n" +
-                "WASD : 이동  |  마우스 : 시점 회전  |  " + NyangrakGameplayRules.KeyLabelJump + " : 점프  |  " + NyangrakGameplayRules.KeyLabelDodge + " : 회피\n" +
-                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  " + NyangrakGameplayRules.KeyLabelShop + " : 양말이 암시장  |  " + NyangrakGameplayRules.KeyLabelTuna + " : 참치캔 회복\n" +
-                NyangrakGameplayRules.KeyLabelFlurry + " : 냥냥난무 (5연타)  |  " + NyangrakGameplayRules.KeyLabelLaser + " : 레이저 하악질  |  " + NyangrakGameplayRules.KeyLabelSlam + " : 배치기 (넉백+기절)\n" +
-                NyangrakGameplayRules.KeyLabelUltimate + " : 필살기 '냥떼 습격' (타격으로 " + NyangrakGameplayRules.MaxFGauge + "% 충전 시 부하 고양이 돌격!)";
+                "WASD : 이동  |  마우스 : 시점 회전  |  " + jumpLabel + " : 점프  |  " + dodgeLabel + " : 회피\n" +
+                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  " + shopLabel + " : 양말이 암시장  |  " + tunaLabel + " : 참치캔 회복\n" +
+                flurryLabel + " : 냥냥난무 (5연타)  |  " + laserLabel + " : 레이저 하악질  |  " + slamLabel + " : 배치기 (넉백+기절)\n" +
+                ultimateLabel + " : 필살기 '냥떼 습격' (타격으로 " + NyangrakGameplayRules.MaxFGauge + "% 충전 시 부하 고양이 돌격!)";
             CreateLabel(titleCard.transform, "ControlsInfo", controlsGuide, krFont, 21, FontStyle.Normal, new Color(0.86f, 0.90f, 0.96f), TextAnchor.MiddleCenter, new Vector2(40f, -210f), new Vector2(780f, 200f));
 
             titleEndingUI.startButton = CreateButton(titleCard.transform, "Btn_StartGame", new Vector2(0f, -195f), new Vector2(360f, 84f), new Color(0.95f, 0.48f, 0.12f), krFont, "게임 시작!", 32, out _);

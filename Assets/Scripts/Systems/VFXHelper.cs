@@ -5,8 +5,10 @@ using UnityEngine.Rendering;
 namespace Nyangrak
 {
     /// <summary>
-    /// Runtime visual effects helper. Procedural fallbacks plus the CC0 Kenney
-    /// particle texture set imported under Resources/VFX/Kenney.
+    /// Runtime visual effects helper. Resolves URP shaders and Kenney particle textures
+    /// from the VfxTextureCatalogAsset catalog first (direct asset references, so nothing
+    /// is stripped from builds), with procedural fallbacks plus the CC0 Kenney particle
+    /// texture set imported under Resources/VFX/Kenney as safe fallbacks.
     /// </summary>
     public static class VFXHelper
     {
@@ -24,6 +26,11 @@ namespace Nyangrak
         private static Shader _litShader;
         private static Shader _unlitShader;
         private static Shader _particlesUnlitShader;
+
+        // VFX 카탈로그: URP 핵심 셰이더와 Kenney 텍스처를 직접 참조로 보관하는 ScriptableObject.
+        // 세션당 한 번만 로드하며, 실패 여부와 무관하게 시도 플래그를 기록해 경고가 반복되지 않게 한다.
+        private static VfxTextureCatalogAsset _vfxCatalog;
+        private static bool _vfxCatalogLoaded;
 
         // Kenney web VFX textures are loaded once and shared for the whole session.
         private static readonly Dictionary<string, Texture2D> _kenneyTextures =
@@ -65,6 +72,8 @@ namespace Nyangrak
             _litShader = null;
             _unlitShader = null;
             _particlesUnlitShader = null;
+            _vfxCatalog = null;
+            _vfxCatalogLoaded = false;
             _alphaFadeGradient = null;
             _arcWidthCurve = null;
             _shrinkCurve = null;
@@ -75,11 +84,31 @@ namespace Nyangrak
         // Cached shader lookups
         // ------------------------------------------------------------------
 
+        /// <summary>
+        /// VFX 카탈로그를 세션당 한 번만 로드한다. URP 핵심 셰이더와 Kenney 텍스처의 직접 참조를
+        /// 제공해 빌드 시 Shader.Find 스트리핑과 Resources 경로 의존을 원천 차단한다.
+        /// </summary>
+        private static VfxTextureCatalogAsset GetVfxCatalog()
+        {
+            if (_vfxCatalogLoaded) return _vfxCatalog;
+
+            _vfxCatalogLoaded = true;
+            _vfxCatalog = Resources.Load<VfxTextureCatalogAsset>(NyangrakResourcePaths.VfxTextureCatalogAssetPath);
+            if (_vfxCatalog == null)
+            {
+                Debug.LogWarning($"[VFXHelper] VFX 텍스처 카탈로그를 찾지 못했습니다 ({NyangrakResourcePaths.VfxTextureCatalogAssetPath}). Shader.Find와 Resources/VFX/Kenney 폴백으로 진행합니다.");
+            }
+            return _vfxCatalog;
+        }
+
         private static Shader GetLitShader()
         {
             if (_litShader != null) return _litShader;
 
-            _litShader = Shader.Find(NyangrakShaders.UrpLitShaderName);
+            // 카탈로그 직접 참조를 최우선 사용해 빌드에서도 셰이더가 스트리핑되지 않게 한다.
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            if (catalog != null) _litShader = catalog.urpLitShader;
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UrpLitShaderName);
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UrpSimpleLitShaderName);
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.StandardShaderName);
             if (_litShader == null) _litShader = Shader.Find("Legacy Shaders/Diffuse");
@@ -93,7 +122,9 @@ namespace Nyangrak
         {
             if (_unlitShader != null) return _unlitShader;
 
-            _unlitShader = Shader.Find(NyangrakShaders.UrpUnlitShaderName);
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            if (catalog != null) _unlitShader = catalog.urpUnlitShader;
+            if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.UrpUnlitShaderName);
             if (_unlitShader == null) _unlitShader = Shader.Find("Sprites/Default");
             if (_unlitShader == null) _unlitShader = Shader.Find("Unlit/Color");
             if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
@@ -105,7 +136,9 @@ namespace Nyangrak
         {
             if (_particlesUnlitShader != null) return _particlesUnlitShader;
 
-            _particlesUnlitShader = Shader.Find(NyangrakShaders.UrpParticlesUnlitShaderName);
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            if (catalog != null) _particlesUnlitShader = catalog.urpParticlesUnlitShader;
+            if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find(NyangrakShaders.UrpParticlesUnlitShaderName);
             if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find("Sprites/Default");
             if (_particlesUnlitShader == null)
                 _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
@@ -222,7 +255,10 @@ namespace Nyangrak
         // Kenney web VFX texture + shared material cache
         // ------------------------------------------------------------------
 
-        /// <summary>Loads (and caches) a CC0 Kenney particle texture from Resources/VFX/Kenney.</summary>
+        /// <summary>
+        /// Loads (and caches) a CC0 Kenney particle texture. The VFX catalog's direct
+        /// reference wins; Resources/VFX/Kenney stays as the fallback path.
+        /// </summary>
         private static Texture2D GetKenneyTexture(string name, Texture2D fallback = null)
         {
             if (string.IsNullOrEmpty(name)) return fallback;
@@ -232,12 +268,23 @@ namespace Nyangrak
                 return cached;
             }
 
-            Texture2D texture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxKenneyPrefix + name);
-            if (texture == null && _warnedMissingTextures.Add(name))
+            Texture2D texture = null;
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            if (catalog != null && catalog.TryGetTexture(name, out Texture2D catalogTex))
             {
-                // 폴백 텍스처로 덮이더라도 누락 사실을 남겨 오타/삭제 에셋을 즉시 드러낸다.
-                Debug.LogWarning($"[VFXHelper] Missing Kenney texture: {NyangrakResourcePaths.VfxKenneyPrefix}{name} (using procedural fallback)");
+                texture = catalogTex;
             }
+
+            if (texture == null)
+            {
+                texture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxKenneyPrefix + name);
+                if (texture == null && _warnedMissingTextures.Add(name))
+                {
+                    // 폴백 텍스처로 덮이더라도 누락 사실을 남겨 오타/삭제 에셋을 즉시 드러낸다.
+                    Debug.LogWarning($"[VFXHelper] Missing Kenney texture: {NyangrakResourcePaths.VfxKenneyPrefix}{name} (using procedural fallback)");
+                }
+            }
+
             _kenneyTextures[name] = texture;
             return texture != null ? texture : fallback;
         }

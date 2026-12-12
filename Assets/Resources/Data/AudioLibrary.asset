@@ -1,0 +1,141 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5e67e2a484757b0448fc6b9c2c81d47e, type: 3}
+  m_Name: AudioLibrary
+  m_EditorClassIdentifier: Assembly-CSharp::Nyangrak.AudioLibraryAsset
+  cues:
+  - cueId: barricade
+    clips:
+    - {fileID: 8300000, guid: 68731c022644cc140abd6ec5f9350423, type: 3}
+    - {fileID: 8300000, guid: bb91977f6a744bc41935e9bce4f51117, type: 3}
+  - cueId: boss_roar
+    clips:
+    - {fileID: 8300000, guid: 783d6489360f71143b184a417a22c0f1, type: 3}
+  - cueId: cat_meow
+    clips:
+    - {fileID: 8300000, guid: 2f27cdac4b8078346a687a8e194025f3, type: 3}
+    - {fileID: 8300000, guid: ca6d591757aad204492e4de874dc5030, type: 3}
+    - {fileID: 8300000, guid: 549b8315e9adda4418b7e040b5000d87, type: 3}
+  - cueId: dodge
+    clips:
+    - {fileID: 8300000, guid: 8b6ee56900ec3c94692b6e06bb0ab96d, type: 3}
+    - {fileID: 8300000, guid: 9223004ebc444d440858fb05d7cedc29, type: 3}
+  - cueId: double_jump
+    clips:
+    - {fileID: 8300000, guid: f6a20eb5cc8b74d4a8984f5e526739b9, type: 3}
+  - cueId: gameover
+    clips:
+    - {fileID: 8300000, guid: 4df69cfdafd8ace4abf6686b131916f5, type: 3}
+  - cueId: heal
+    clips:
+    - {fileID: 8300000, guid: 9040f1f944c3193478cad1ba955bf363, type: 3}
+  - cueId: heavy_boom
+    clips:
+    - {fileID: 8300000, guid: 4f6e0d0be65850642951f7e053aa780d, type: 3}
+    - {fileID: 8300000, guid: 1740a6dafe98acb4fa7826f612d9efb7, type: 3}
+  - cueId: heavy_crunch
+    clips:
+    - {fileID: 8300000, guid: c1542e6cbf6ddf943ae1d01cd8f9b0a5, type: 3}
+    - {fileID: 8300000, guid: df220176a49a3304ba886998eeab9883, type: 3}
+  - cueId: hit
+    clips:
+    - {fileID: 8300000, guid: 455a3c6afdc0f2744b6ebed2c19a856a, type: 3}
+    - {fileID: 8300000, guid: f653476bda0b3dc48a46340664b7a19c, type: 3}
+    - {fileID: 8300000, guid: 47c0398bcf3361843bff44d7e4a2455f, type: 3}
+  - cueId: jump
+    clips:
+    - {fileID: 8300000, guid: d8542d1ce6c145c49a9e3de9f20e7d34, type: 3}
+  - cueId: kick
+    clips:
+    - {fileID: 8300000, guid: c93f554330490504eaaa6213d1c25995, type: 3}
+    - {fileID: 8300000, guid: 4b9348665fd64d14c8f43aebabbf47e3, type: 3}
+    - {fileID: 8300000, guid: bd227761b76259644a50173d5630514b, type: 3}
+  - cueId: laser
+    clips:
+    - {fileID: 8300000, guid: a807d648c7dd343449848b81b5227e30, type: 3}
+    - {fileID: 8300000, guid: b93807ef245deea4e92065b1648b5d2f, type: 3}
+  - cueId: parry_bell
+    clips:
+    - {fileID: 8300000, guid: aa9d2bce03cc7834fba635d479d3ed0d, type: 3}
+    - {fileID: 8300000, guid: 146415881eb1b1d4f84fdcaed256157e, type: 3}
+  - cueId: parry_metal
+    clips:
+    - {fileID: 8300000, guid: ca088a2cd0f6b95479c9d25260b3ac83, type: 3}
+    - {fileID: 8300000, guid: 6e1e042bef0e0524f9a294696f3f825d, type: 3}
+  - cueId: perfect_dodge
+    clips:
+    - {fileID: 8300000, guid: 8000c6c6181e95f4a9a38c034dd023ca, type: 3}
+    - {fileID: 8300000, guid: 66f6b01377e35624b97d074020c2b8ba, type: 3}
+  - cueId: pickup
+    clips:
+    - {fileID: 8300000, guid: c684f8a55b98da24594a868aecf7ddfe, type: 3}
+    - {fileID: 8300000, guid: 3e8e7337bc3689342b6104b0b4f2ff04, type: 3}
+  - cueId: punch
+    clips:
+    - {fileID: 8300000, guid: 3a437071ffd6fc543bbbf2db730d6783, type: 3}
+    - {fileID: 8300000, guid: 5763bd610752c6c4faee24b4dfafe81d, type: 3}
+    - {fileID: 8300000, guid: 79af9d09395757a43956dac9dc5555ce, type: 3}
+    - {fileID: 8300000, guid: 49c212aa6e4f57f4c8b09928adf24190, type: 3}
+  - cueId: punch_heavy
+    clips:
+    - {fileID: 8300000, guid: 28c2438b5d0dc0f4d82780d8d65d2bf0, type: 3}
+    - {fileID: 8300000, guid: 745a577a9710548488c01b03b6348b0d, type: 3}
+    - {fileID: 8300000, guid: aa807cea79a67ee4dabc76cbd6be87a8, type: 3}
+  - cueId: shop_buy
+    clips:
+    - {fileID: 8300000, guid: 1f65934c2efc67442abdf692f67b56d6, type: 3}
+  - cueId: shop_close
+    clips:
+    - {fileID: 8300000, guid: 16d276ff4ee308f4ab55ef897b1644b4, type: 3}
+  - cueId: shop_open
+    clips:
+    - {fileID: 8300000, guid: 7d01f9a3366ea764abd4e939806a055d, type: 3}
+  - cueId: skill_cast
+    clips:
+    - {fileID: 8300000, guid: c9444e7fd307bdc44b1da292381c5913, type: 3}
+  - cueId: slam
+    clips:
+    - {fileID: 8300000, guid: 10c341fecb4ddf243b67171b33e4dacf, type: 3}
+    - {fileID: 8300000, guid: 63f395ec61148fe478eb68b55d4736af, type: 3}
+  - cueId: step
+    clips:
+    - {fileID: 8300000, guid: c90ff3cb1ed3d9c48be4ad898d9c6b80, type: 3}
+    - {fileID: 8300000, guid: b12804d306d181e49b2d16cdb997a52d, type: 3}
+    - {fileID: 8300000, guid: 572a27226a96d7b48b9a2cea92de8874, type: 3}
+    - {fileID: 8300000, guid: 842a9a19dd40aff4b8f5d2418b88a66f, type: 3}
+  - cueId: swish
+    clips:
+    - {fileID: 8300000, guid: 69e228101ad2bd242aded9655542daa5, type: 3}
+    - {fileID: 8300000, guid: d80b1a65c2ab196469aa292d1bc61f12, type: 3}
+    - {fileID: 8300000, guid: 0fb413132c8673f4fa600e6c5af5ef26, type: 3}
+    - {fileID: 8300000, guid: fa848072622940a46bbe15742d2a75f6, type: 3}
+  - cueId: ui_deny
+    clips:
+    - {fileID: 8300000, guid: 5c195e958d1fe3246b14e979500cddae, type: 3}
+  - cueId: ui_hover
+    clips:
+    - {fileID: 8300000, guid: b860fe7019f3cc044bb26b952a189c30, type: 3}
+    - {fileID: 8300000, guid: 6da0b6e59f588b545b40665b5e447d13, type: 3}
+  - cueId: victory
+    clips:
+    - {fileID: 8300000, guid: c5f598db1cdcaac4191429c52254452e, type: 3}
+  - cueId: wall_jump
+    clips:
+    - {fileID: 8300000, guid: 62080293951eec349a62169acf03cf39, type: 3}
+  - cueId: wallstep
+    clips:
+    - {fileID: 8300000, guid: 984b2ad2e250c7442947c944c9b747dc, type: 3}
+    - {fileID: 8300000, guid: 05335623ac408c441ab8521353bc3c02, type: 3}
+    - {fileID: 8300000, guid: 2fc323579de99754dbd7620c6d4f997e, type: 3}
+  - cueId: zone_clear
+    clips:
+    - {fileID: 8300000, guid: 6b863f0ed052073488b36d55cd1037cb, type: 3}

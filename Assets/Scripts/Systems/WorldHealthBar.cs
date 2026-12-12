@@ -7,11 +7,20 @@ namespace Nyangrak
     /// 적 머리 위에 표시되는 3D 월드 HP 바.
     /// 인스펙터 연결 없이 Awake에서 배경/채움 Quad를 자동 생성하고,
     /// LateUpdate에서 Camera.main을 바라보게 만든다.
-    /// WorldHealthBarBridge가 리플렉션으로 SetHealth(float, float)를 호출한다.
+    /// IWorldHealthBar를 직접 구현하여 WorldHealthBarBridge가 리플렉션 없이 정적 타입 계약으로 갱신한다.
     /// </summary>
     [DisallowMultipleComponent]
-    public class WorldHealthBar : MonoBehaviour
+    public class WorldHealthBar : MonoBehaviour, IWorldHealthBar
     {
+        /// <summary>
+        /// URP 셰이더별 컬링 프로퍼티 ID 캐시.
+        /// 문자열 조회는 처음 한 번만 수행하고 이후에는 캐시된 ID로 접근한다.
+        /// (NyangrakConfig는 이 파일에서 수정할 수 없어 로컬 캐시로 둔다.)
+        /// </summary>
+        private static readonly int PropCull = Shader.PropertyToID("_Cull");
+        private static readonly int PropCullMode = Shader.PropertyToID("_CullMode");
+        private static readonly int PropCullModeForward = Shader.PropertyToID("_CullModeForward");
+
         [Header("크기 / 위치")]
         public float barWidth = 1.1f;
         public float barHeight = 0.14f;
@@ -194,9 +203,13 @@ namespace Nyangrak
             Material material = VFXHelper.CreateUrpUnlitMaterial(color);
 
             // 어느 쪽에서 바라봐도 보이도록 양면 렌더링 (Quad 앞/뒷면 이슈 방지).
-            if (material != null && material.HasProperty("_Cull")) material.SetFloat("_Cull", (float)CullMode.Off);
-            if (material != null && material.HasProperty("_CullMode")) material.SetFloat("_CullMode", (float)CullMode.Off);
-            if (material != null && material.HasProperty("_CullModeForward")) material.SetFloat("_CullModeForward", (float)CullMode.Off);
+            // 셰이더마다 컬링 프로퍼티 이름이 다르므로 캐시된 프로퍼티 ID로 확인한다.
+            if (material != null)
+            {
+                if (material.HasProperty(PropCull)) material.SetFloat(PropCull, (float)CullMode.Off);
+                if (material.HasProperty(PropCullMode)) material.SetFloat(PropCullMode, (float)CullMode.Off);
+                if (material.HasProperty(PropCullModeForward)) material.SetFloat(PropCullModeForward, (float)CullMode.Off);
+            }
 
             return material;
         }

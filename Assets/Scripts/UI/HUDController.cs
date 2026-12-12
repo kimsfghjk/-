@@ -14,6 +14,10 @@ namespace Nyangrak
         [Header("Root")]
         public GameObject hudRoot;
 
+        [Header("Legacy Panels (직접 참조 모드)")]
+        /// <summary>숨길 레거시 패널 참조. 비어 있으면 이름 기반 폴백(LegacyPanelNames)을 사용한다.</summary>
+        [SerializeField] private GameObject[] legacyPanelRoots;
+
         [Header("Player Vitals (Left Top)")]
         public Image hpFill;
         public Text hpText;
@@ -251,6 +255,18 @@ namespace Nyangrak
 
         private void HideLegacyPanels(Transform root)
         {
+            // 직렬화된 레거시 패널 참조가 있으면 문자열 이름 탐색 없이 즉시 숨긴다. (데이터 주도 우선 경로)
+            if (legacyPanelRoots != null && legacyPanelRoots.Length > 0)
+            {
+                for (int i = 0; i < legacyPanelRoots.Length; i++)
+                {
+                    GameObject legacy = legacyPanelRoots[i];
+                    if (legacy != null && legacy.activeSelf) legacy.SetActive(false);
+                }
+                return;
+            }
+
+            // 폴백: 구형 씬처럼 참조가 비어 있을 때만 이름 기반 탐색을 수행한다.
             for (int i = 0; i < LegacyPanelNames.Length; i++)
             {
                 Transform legacy = root.Find(LegacyPanelNames[i]);
@@ -259,6 +275,18 @@ namespace Nyangrak
                     legacy.gameObject.SetActive(false);
                 }
             }
+        }
+
+        /// <summary>씬 빌더가 만든 레거시 패널 오브젝트들을 직접 주입한다.</summary>
+        public void SetLegacyPanelRoots(GameObject[] panels)
+        {
+            legacyPanelRoots = panels;
+        }
+
+        /// <summary>현재 바인딩 기준 단축키 표시 라벨 (InputActionAsset → GameplayRules 상수 폴백).</summary>
+        private static string GetKeyLabel(string actionName, string fallback)
+        {
+            return NyangrakInput.GetDisplayLabel(actionName, fallback);
         }
 
         /// <summary>
@@ -1506,22 +1534,29 @@ namespace Nyangrak
                 Color.white, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
                 new Vector2(10f, 0f), new Vector2(22f, 22f), true);
 
+            // 점프 키 문구는 현재 바인딩 표시 문자열을 따라간다. (리바인딩 시 자동 동기화)
             Text jumpLabel = NyangrakUIKit.CreateComicText(
-                strip, "JumpLabel", "벽 점프", 11, FontStyle.Bold,
+                strip, "JumpLabel", $"{GetKeyLabel("Jump", NyangrakGameplayRules.KeyLabelJump)} 벽 점프", 11, FontStyle.Bold,
                 NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, false);
+            jumpLabel.resizeTextForBestFit = true;
+            jumpLabel.resizeTextMinSize = 8;
+            jumpLabel.resizeTextMaxSize = 11;
             jumpLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
             jumpLabel.rectTransform.anchorMax = new Vector2(0f, 1f);
             jumpLabel.rectTransform.pivot = new Vector2(0f, 0.5f);
             jumpLabel.rectTransform.offsetMin = new Vector2(36f, 0f);
-            jumpLabel.rectTransform.offsetMax = new Vector2(94f, 0f);
+            jumpLabel.rectTransform.offsetMax = new Vector2(96f, 0f);
 
             CreateSpriteImage(strip, "LmbKey", NyangrakUIKit.LoadIcon("key_lmb"),
                 Color.white, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
                 new Vector2(100f, 0f), new Vector2(22f, 22f), true);
 
             Text diveLabel = NyangrakUIKit.CreateComicText(
-                strip, "DiveLabel", "벽차기 급강하", 11, FontStyle.Bold,
+                strip, "DiveLabel", $"{GetKeyLabel("HeavyKick", "RMB")} 벽차기 급강하", 11, FontStyle.Bold,
                 NyangrakUIKit.HazardYellow, TextAnchor.MiddleLeft, true, false);
+            diveLabel.resizeTextForBestFit = true;
+            diveLabel.resizeTextMinSize = 8;
+            diveLabel.resizeTextMaxSize = 11;
             diveLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
             diveLabel.rectTransform.anchorMax = new Vector2(0f, 1f);
             diveLabel.rectTransform.pivot = new Vector2(0f, 0.5f);

@@ -1,0 +1,109 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 58ed8e8279c1cbc4baf66f88afcfdb70, type: 3}
+  m_Name: VfxTextureCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::Nyangrak.VfxTextureCatalogAsset
+  urpLitShader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}
+  urpUnlitShader: {fileID: 4800000, guid: 650dd9526735d5b46b79224bc6e94025, type: 3}
+  urpParticlesUnlitShader: {fileID: 4800000, guid: 0406db5a14f94604a8c57ccfbc9f3b46, type: 3}
+  catFurShader: {fileID: 4800000, guid: ad387c9fed9cde7498223c9092a05132, type: 3}
+  textures:
+  - key: circle_02
+    texture: {fileID: 2800000, guid: a05c8fa59a3e322409bddbcce89125f1, type: 3}
+  - key: circle_03
+    texture: {fileID: 2800000, guid: 998f2886814c3b4429c3fb0779eea0af, type: 3}
+  - key: circle_05
+    texture: {fileID: 2800000, guid: e7f837685993531418c75b5894e50a81, type: 3}
+  - key: dirt_01
+    texture: {fileID: 2800000, guid: 19935e8cc086c14409b7bce77c2f432a, type: 3}
+  - key: dirt_02
+    texture: {fileID: 2800000, guid: 63970007dc22b1840848b828f8a3c462, type: 3}
+  - key: fire_01
+    texture: {fileID: 2800000, guid: bba321c4160dfa845bfed5478f3543b2, type: 3}
+  - key: fire_02
+    texture: {fileID: 2800000, guid: 32fe22dd5e71bb74ab35b22415d8cfbf, type: 3}
+  - key: flame_01
+    texture: {fileID: 2800000, guid: cb0ae77cec464a6418bf224f8d8dfd9a, type: 3}
+  - key: flame_03
+    texture: {fileID: 2800000, guid: 24c909e511893bd4b9f2cba420c69a56, type: 3}
+  - key: flame_04
+    texture: {fileID: 2800000, guid: 9e8515ad9c0993b46b13bf9fdb32cb9d, type: 3}
+  - key: flare_01
+    texture: {fileID: 2800000, guid: 9bb73b43f5a9a04418a13a9da4e32d45, type: 3}
+  - key: light_01
+    texture: {fileID: 2800000, guid: 64f5867eb5110df4d9623cb65a22fee2, type: 3}
+  - key: light_02
+    texture: {fileID: 2800000, guid: f64facca4485d9b45b025f55a1d2117c, type: 3}
+  - key: light_03
+    texture: {fileID: 2800000, guid: 8fb6aed56572881428de45cf146b72e2, type: 3}
+  - key: magic_02
+    texture: {fileID: 2800000, guid: f47c08d3d216e544ca9dca530047cf0d, type: 3}
+  - key: magic_03
+    texture: {fileID: 2800000, guid: 532ffd1b1cc28aa4089f34a929490d2d, type: 3}
+  - key: magic_04
+    texture: {fileID: 2800000, guid: 2e78713e62f69814581908a7d4f01126, type: 3}
+  - key: magic_05
+    texture: {fileID: 2800000, guid: 6631e6cbf66b20d4a907954b54f9ed90, type: 3}
+  - key: muzzle_03
+    texture: {fileID: 2800000, guid: 82097c64c40449c45be17b0a34a2802e, type: 3}
+  - key: muzzle_05
+    texture: {fileID: 2800000, guid: 41650032f0b5e6f4cb6d00e9338cdaf6, type: 3}
+  - key: scorch_01
+    texture: {fileID: 2800000, guid: 7cbbc93a43e43b643999c5d22dc2dbca, type: 3}
+  - key: scorch_02
+    texture: {fileID: 2800000, guid: 9826e17eb84189640a14682fcd8f39d4, type: 3}
+  - key: scorch_03
+    texture: {fileID: 2800000, guid: 773cb8d1243ad3346990e58f27da957c, type: 3}
+  - key: scratch_01
+    texture: {fileID: 2800000, guid: afc75ec465970374b94e489a1e564034, type: 3}
+  - key: slash_01
+    texture: {fileID: 2800000, guid: 0310ee45297580d4cadb007ac3c35608, type: 3}
+  - key: slash_02
+    texture: {fileID: 2800000, guid: bb46fb75f0bf0b04da45623b64c78e4a, type: 3}
+  - key: slash_03
+    texture: {fileID: 2800000, guid: 153cbe2bb850ed4438cebf8eea6fdff7, type: 3}
+  - key: slash_04
+    texture: {fileID: 2800000, guid: fce7859f5910fc64ab022ea5530d76f6, type: 3}
+  - key: smoke_01
+    texture: {fileID: 2800000, guid: f8e7487be14c68240bd6c22bae0827cd, type: 3}
+  - key: smoke_04
+    texture: {fileID: 2800000, guid: 8af88e76a0741be4c8136aac1c44883f, type: 3}
+  - key: smoke_07
+    texture: {fileID: 2800000, guid: 56a84f2178be80d43a1846121cc2fc5e, type: 3}
+  - key: smoke_08
+    texture: {fileID: 2800000, guid: 48e790c4dd7791c42912377202d1767e, type: 3}
+  - key: spark_04
+    texture: {fileID: 2800000, guid: 0c54fab561d54ca40bee25e8382ef37b, type: 3}
+  - key: spark_05
+    texture: {fileID: 2800000, guid: b308bcc826d5bb74989400a1009aa65d, type: 3}
+  - key: spark_06
+    texture: {fileID: 2800000, guid: 89514d29e9f4d214498457edebbda980, type: 3}
+  - key: star_04
+    texture: {fileID: 2800000, guid: 8abb86e39253a9c4bb1a57a416a1b3b3, type: 3}
+  - key: star_06
+    texture: {fileID: 2800000, guid: adf7ee6c470792947b3f5861f818f507, type: 3}
+  - key: star_08
+    texture: {fileID: 2800000, guid: 5b4582c623522b34cb74b11bc38078c4, type: 3}
+  - key: star_09
+    texture: {fileID: 2800000, guid: 5826e9e4c9cb66a4d93417f68769e95c, type: 3}
+  - key: trace_01
+    texture: {fileID: 2800000, guid: a6921f4eaa8b98644ab61a7d549986a0, type: 3}
+  - key: trace_05
+    texture: {fileID: 2800000, guid: 9eeb45dc1ece1a54182b5fe2baf657c5, type: 3}
+  - key: trace_06
+    texture: {fileID: 2800000, guid: ac2eb30f771be634d8165595b23da865, type: 3}
+  - key: twirl_01
+    texture: {fileID: 2800000, guid: 23a9c23ff3769724fb4da1288b4cc8b9, type: 3}
+  - key: twirl_02
+    texture: {fileID: 2800000, guid: 8dab57c72b7ba054ea797c0673f745ba, type: 3}
+  - key: twirl_03
+    texture: {fileID: 2800000, guid: 559c62f84b7d97e41bf79cb44d0352fc, type: 3}

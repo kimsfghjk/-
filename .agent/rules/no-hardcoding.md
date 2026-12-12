@@ -21,4 +21,7 @@ description: 냥락(Nyangrak) 프로젝트 하드코딩 금지 및 단일 진실
 3. **UI/배너/플로팅 텍스트에 수치나 단축키를 리터럴로 적지 않는다.**
    - 가격, 퍼센트, 스턴 시간, 콤보 보너스, 최대 부하 수, 구역 수, 단축키는 항상 실제 변수·상수·공식에서 동적으로 포맷팅한다.
 4. **`Resources.Load` / `Shader.Find` 실패 시 조용히 삼키지 말고 경고/에러 로그를 남긴다.**
-5. **OS 절대 경로나 중복 복붙 필터/테이블을 만들지 않는다.**
+5. **입력은 `NyangrakInput` (`NyangrakInput.inputactions`)만 사용하고 `Keyboard.current`/`Mouse.current` 직접 참조를 금지한다.** UI 단축키 텍스트는 `NyangrakInput.GetDisplayLabel(...)`로 자동 동기화한다.
+6. **상점·캠페인/보스 밸런스·오디오·VFX 텍스처/셰이더는 `Assets/Resources/Data/`의 ScriptableObject 에셋(`ShopCatalog`, `CampaignBalance`, `AudioLibrary`, `VfxTextureCatalog`)을 단일 데이터 소스로 사용한다.**
+7. **월드 HP바는 `IWorldHealthBar` 인터페이스로 연동(리플렉션 금지)하고, 캐릭터/적/상호작용 오브젝트는 `NyangrakLayers` 표준 레이어를 사용한다.**
+8. **OS 절대 경로나 중복 복붙 필터/테이블을 만들지 않는다.**

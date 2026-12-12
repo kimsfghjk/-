@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.EventSystems;
-using UnityEngine.InputSystem;
 
 namespace Nyangrak
 {
@@ -249,8 +248,9 @@ namespace Nyangrak
         private void SetupLaserRenderer()
         {
             // 고해상도 트레이스 텍스처로 빔을 스트리킹 에너지처럼 보이게 한다.
-            Texture2D beamTexture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxLaserBeamTex);
-            Texture2D coreTexture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxLaserCoreTex);
+            // VfxTextureCatalogAsset(단일 진실원 카탈로그)을 우선 조회하고, 없으면 기존 Resources 경로로 폴백한다.
+            Texture2D beamTexture = LoadLaserTexture("trace_01", NyangrakResourcePaths.VfxLaserBeamTex);
+            Texture2D coreTexture = LoadLaserTexture("light_03", NyangrakResourcePaths.VfxLaserCoreTex);
             // 리소스 누락 시 무음 저하를 막기 위해 경고를 남긴다.
             if (beamTexture == null)
                 Debug.LogWarning($"[PlayerCombat] 레이저 빔 텍스처 로드 실패: Resources/{NyangrakResourcePaths.VfxLaserBeamTex}");
@@ -285,6 +285,20 @@ namespace Nyangrak
             _laserCoreLine.startColor = Color.white;
             _laserCoreLine.endColor = new Color(1f, 0.96f, 0.82f, 1f);
             _laserCoreLine.enabled = false;
+        }
+
+        /// <summary>
+        /// 레이저 빔 텍스처 로드. VfxTextureCatalogAsset 카탈로그를 우선 조회하고,
+        /// 카탈로그/키가 없으면 기존 Resources 경로로 폴백한다.
+        /// </summary>
+        private static Texture2D LoadLaserTexture(string catalogKey, string fallbackResourcesPath)
+        {
+            VfxTextureCatalogAsset catalog = Resources.Load<VfxTextureCatalogAsset>(NyangrakResourcePaths.VfxTextureCatalogAssetPath);
+            if (catalog != null && catalog.TryGetTexture(catalogKey, out Texture2D catalogTexture) && catalogTexture != null)
+            {
+                return catalogTexture;
+            }
+            return Resources.Load<Texture2D>(fallbackResourcesPath);
         }
 
         /// <summary>
@@ -368,8 +382,7 @@ namespace Nyangrak
                 && _player.CurrentState != PlayerState.Hit;
 
             // F: 냥떼 습격 (버퍼 없이 즉시 — 벽 달리기 중이면 벽 상태를 정리하고 발동)
-            if (!uiBlocked && !_isExecutingSkill
-                && Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame && IsFReady)
+            if (!uiBlocked && !_isExecutingSkill && NyangrakInput.UltimatePressed && IsFReady)
             {
                 CastSwarmUltimate();
                 return;
@@ -385,8 +398,7 @@ namespace Nyangrak
 
             // 공중/벽 달리기 좌클릭: 천강 급강하 (지상 공격 판정보다 먼저 검사)
             if (!uiBlocked
-                && Mouse.current != null
-                && Mouse.current.leftButton.wasPressedThisFrame
+                && NyangrakInput.AttackPressed
                 && (_player.IsWallRunning || !_player.IsGrounded))
             {
                 StartSkillCoroutine(ExecuteAirDiveKick(_player.IsWallRunning));
@@ -394,7 +406,7 @@ namespace Nyangrak
             }
 
             // Left Click: 냥냥펀치 4-hit Kung Fu combo (0.22s input buffering)
-            if (!uiBlocked && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
+            if (!uiBlocked && NyangrakInput.AttackPressed)
             {
                 if (_attackTimer <= 0f) StartPunchRoutine();
                 else _bufferedPunchTimer = punchInputBufferWindow;
@@ -422,17 +434,13 @@ namespace Nyangrak
         /// <summary>스킬 락 중 눌린 Q/E/R/C/V/우클릭을 0.18초 큐에 보관한다.</summary>
         private void CaptureSkillInputs()
         {
-            if (Keyboard.current != null)
-            {
-                if (Keyboard.current.qKey.wasPressedThisFrame && QRemaining <= 0f) QueueSkill(BufferedSkill.Q);
-                if (Keyboard.current.eKey.wasPressedThisFrame && ERemaining <= 0f) QueueSkill(BufferedSkill.E);
-                if (Keyboard.current.rKey.wasPressedThisFrame && RRemaining <= 0f) QueueSkill(BufferedSkill.R);
-                if (Keyboard.current.cKey.wasPressedThisFrame && ParryRemaining <= 0f) QueueSkill(BufferedSkill.C);
-                if (Keyboard.current.vKey.wasPressedThisFrame && HurricaneRemaining <= 0f) QueueSkill(BufferedSkill.V);
-            }
+            if (NyangrakInput.FlurryPressed && QRemaining <= 0f) QueueSkill(BufferedSkill.Q);
+            if (NyangrakInput.LaserPressed && ERemaining <= 0f) QueueSkill(BufferedSkill.E);
+            if (NyangrakInput.SlamPressed && RRemaining <= 0f) QueueSkill(BufferedSkill.R);
+            if (NyangrakInput.ParryPressed && ParryRemaining <= 0f) QueueSkill(BufferedSkill.C);
+            if (NyangrakInput.HurricanePressed && HurricaneRemaining <= 0f) QueueSkill(BufferedSkill.V);
 
-            if (Mouse.current != null
-                && Mouse.current.rightButton.wasPressedThisFrame
+            if (NyangrakInput.HeavyKickPressed
                 && (HeavyKickRemaining <= 0f || _player.IsWallRunning || !_player.IsGrounded))
             {
                 QueueSkill(BufferedSkill.HeavyKick);
@@ -549,7 +557,8 @@ namespace Nyangrak
             FGauge = Mathf.Clamp(FGauge + amount, 0f, MaxFGauge);
             if (!wasReady && IsFReady)
             {
-                GameManager.Instance?.ShowBanner($"필살기 충전 완료!! [{NyangrakGameplayRules.KeyLabelUltimate}] 냥떼 습격 발동 가능!", 2.5f);
+                string ultimateLabel = NyangrakInput.GetDisplayLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
+                GameManager.Instance?.ShowBanner($"필살기 충전 완료!! [{ultimateLabel}] 냥떼 습격 발동 가능!", 2.5f);
                 SoundManager.Instance?.PlayPickup();
             }
         }

@@ -85,6 +85,12 @@ namespace Nyangrak
         public const string UiPortraitsPrefix = "UI/Portraits/";
         public const string KoreanFontPath = "Fonts/NyangrakKorean";
 
+        public const string InputActionsAssetPath = "Data/NyangrakInput";
+        public const string ShopCatalogAssetPath = "Data/ShopCatalog";
+        public const string CampaignBalanceAssetPath = "Data/CampaignBalance";
+        public const string AudioLibraryAssetPath = "Data/AudioLibrary";
+        public const string VfxTextureCatalogAssetPath = "Data/VfxTextureCatalog";
+
         public const string VfxLaserBeamTex = "VFX/Kenney/trace_01";
         public const string VfxLaserCoreTex = "VFX/Kenney/light_03";
 
@@ -173,15 +179,80 @@ namespace Nyangrak
     }
 
     /// <summary>
+    /// Unity TagManager에 정의된 프로젝트 표준 레이어 이름 및 마스크 단일 진실원.
+    /// </summary>
+    public static class NyangrakLayers
+    {
+        public const string PlayerLayerName = "Player";
+        public const string EnemyLayerName = "Enemy";
+        public const string InteractableLayerName = "Interactable";
+        public const string IgnoreRaycastLayerName = "Ignore Raycast";
+
+        private static bool _cached;
+        private static int _playerLayer = -1;
+        private static int _enemyLayer = -1;
+        private static int _interactableLayer = -1;
+        private static int _dynamicActorMask;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetLayerCache()
+        {
+            _cached = false;
+            _playerLayer = -1;
+            _enemyLayer = -1;
+            _interactableLayer = -1;
+            _dynamicActorMask = 0;
+        }
+
+        private static void EnsureCached()
+        {
+            if (_cached) return;
+            _cached = true;
+            _playerLayer = LayerMask.NameToLayer(PlayerLayerName);
+            _enemyLayer = LayerMask.NameToLayer(EnemyLayerName);
+            _interactableLayer = LayerMask.NameToLayer(InteractableLayerName);
+
+            int mask = 0;
+            if (_playerLayer >= 0) mask |= 1 << _playerLayer;
+            if (_enemyLayer >= 0) mask |= 1 << _enemyLayer;
+            if (_interactableLayer >= 0) mask |= 1 << _interactableLayer;
+            _dynamicActorMask = mask;
+        }
+
+        public static int PlayerLayer { get { EnsureCached(); return _playerLayer; } }
+        public static int EnemyLayer { get { EnsureCached(); return _enemyLayer; } }
+        public static int InteractableLayer { get { EnsureCached(); return _interactableLayer; } }
+        public static int DynamicActorMask { get { EnsureCached(); return _dynamicActorMask; } }
+
+        public static void SetLayerRecursively(GameObject root, int layer)
+        {
+            if (root == null || layer < 0) return;
+            Transform[] all = root.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] != null) all[i].gameObject.layer = layer;
+            }
+        }
+    }
+
+    /// <summary>
     /// 카메라·벽달리기·AI 벽 충돌 판정에서 동적 캐릭터/픽업 콜라이더를 일관되게 제외하는 공용 필터.
+    /// Unity Layer 비트마스크(O(1))를 우선 판정하고, 레이어 미할당 런타임 생성 오브젝트만 컴포넌트 폴백으로 보완한다.
     /// </summary>
     public static class NyangrakCollisionFilter
     {
-        public const string IgnoreRaycastLayerName = "Ignore Raycast";
+        public const string IgnoreRaycastLayerName = NyangrakLayers.IgnoreRaycastLayerName;
 
         public static bool IsDynamicActorCollider(Collider col)
         {
             if (col == null) return false;
+
+            int dynamicMask = NyangrakLayers.DynamicActorMask;
+            if (dynamicMask != 0 && ((dynamicMask & (1 << col.gameObject.layer)) != 0))
+            {
+                return true;
+            }
+
             if (col.GetComponentInParent<IDamageable>() != null) return true;
             if (col.GetComponentInParent<AllyCatAI>() != null) return true;
             if (col.GetComponentInParent<ShopNPC>() != null) return true;

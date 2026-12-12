@@ -64,4 +64,13 @@ namespace Nyangrak
         Transform Transform { get; }
         void TakeDamage(float amount, Vector3 hitPoint, Vector3 knockbackForce = default, float stunDuration = 0f, bool isStagger = false);
     }
+
+    /// <summary>
+    /// 3D 월드 HP바 공용 인터페이스. 리플렉션 문자열 검색 대신 정적 타입 계약으로 갱신한다.
+    /// </summary>
+    public interface IWorldHealthBar
+    {
+        void SetHealth(float current, float max);
+        void SetVisible(bool visible);
+    }
 }

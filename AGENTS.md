@@ -16,9 +16,13 @@
    - `Resources.Load` 또는 `Shader.Find`가 `null`을 반환하면 폴백을 쓰더라도 최소 1회 `Debug.LogWarning` / `Debug.LogError`를 남겨 누락을 즉시 감지할 수 있게 합니다.
    - 런타임 `Shader.Find`로 로드하는 셰이더는 `ProjectSettings/GraphicsSettings.asset`의 `Always Included Shaders` 또는 에셋 직접 참조로 빌드 스트리핑을 방지합니다.
 5. **공통 유틸리티 재사용 (복붙 금지)**
-   - 동적 캐릭터/픽업 콜라이더 필터링은 `NyangrakCollisionFilter.IsDynamicActorCollider`를 사용합니다.
+   - 동적 캐릭터/픽업 콜라이더 필터링은 `NyangrakCollisionFilter.IsDynamicActorCollider` 및 `NyangrakLayers`(`Player` / `Enemy` / `Interactable`)를 사용합니다.
    - 적/보스 피격 데미지 플로팅 텍스트 티어는 `NyangrakDamageFeedback.GetDamageVisuals`를 사용합니다.
-6. **절대 경로 및 OS 의존성 금지**
+   - 월드 HP바 연동은 리플렉션 문자열 대신 `IWorldHealthBar` 인터페이스를 사용합니다.
+6. **입력·데이터 주도(Data-Driven) 아키텍처 준수**
+   - `Keyboard.current.*` / `Mouse.current.*` 직접 폴링 금지: 모든 입력은 `NyangrakInput` (`Assets/Resources/Data/NyangrakInput.inputactions`)을 경유하고, UI 단축키 표시는 `NyangrakInput.GetDisplayLabel(...)`을 사용합니다.
+   - 상점 품목/가격/대사는 `ShopCatalogAsset` (`Assets/Resources/Data/ShopCatalog.asset`), 캠페인 구간/웨이브/적·보스 밸런스는 `CampaignBalanceAsset` (`Assets/Resources/Data/CampaignBalance.asset`), SFX 클립은 `AudioLibraryAsset` (`Assets/Resources/Data/AudioLibrary.asset`), VFX 텍스처·URP 셰이더 참조는 `VfxTextureCatalogAsset` (`Assets/Resources/Data/VfxTextureCatalog.asset`)을 우선 사용합니다.
+7. **절대 경로 및 OS 의존성 금지**
    - 로컬 드라이브 절대 경로(`C:\...`, `D:\...`)를 코드에 넣지 마세요.
 
 ## 2. Unity 6 프로젝트 필수 규칙

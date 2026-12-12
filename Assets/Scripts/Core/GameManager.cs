@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
-using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 namespace Nyangrak
@@ -136,6 +135,14 @@ namespace Nyangrak
                 if (boss == null) boss = FindAnyObjectByType<BossAI>();
             }
 
+            // 캠페인 밸런스 에셋(단일 진실원)의 총 구간 수를 반영한다.
+            // 씬에 배치된 구간 전투의 최대 zoneNumber가 더 크면 아래에서 그 값이 우선한다.
+            CampaignBalanceAsset balance = CampaignBalanceAsset.Load();
+            if (balance != null && balance.totalZones > 0)
+            {
+                totalZones = Mathf.Max(totalZones, balance.totalZones);
+            }
+
             // 씬에 배치된 구간 전투의 최대 zoneNumber를 반영해 총 구간 수를 보정한다.
             foreach (ZoneEncounter placedEncounter in FindObjectsByType<ZoneEncounter>())
             {
@@ -185,9 +192,7 @@ namespace Nyangrak
         /// </summary>
         private void TryRelockCursorOnClick()
         {
-            Mouse mouse = Mouse.current;
-            if (mouse == null) return;
-            if (!mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.wasPressedThisFrame) return;
+            if (!NyangrakInput.AttackPressed && !NyangrakInput.HeavyKickPressed) return;
             if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) return;
 
             UpdateCursorForState(CurrentState);
@@ -401,7 +406,8 @@ namespace Nyangrak
 
             TunaCans++;
             SoundManager.Instance?.PlayShopBuy();
-            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [{NyangrakGameplayRules.KeyLabelTuna}]키로 사용)", 2.2f);
+            string tunaLabel = NyangrakInput.GetDisplayLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna);
+            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [{tunaLabel}]키로 사용)", 2.2f);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -547,6 +553,7 @@ namespace Nyangrak
             {
                 GameObject drop = Instantiate(bottleCapTemplate, spawnPos, Quaternion.identity);
                 drop.SetActive(true);
+                ApplyInteractableLayer(drop);
                 BottleCapPickup pickup = drop.GetComponent<BottleCapPickup>();
                 if (pickup != null) pickup.capAmount = capValue;
             }
@@ -565,7 +572,20 @@ namespace Nyangrak
                 }
                 var pickup = go.AddComponent<BottleCapPickup>();
                 pickup.capAmount = capValue;
+                ApplyInteractableLayer(go);
             }
+        }
+
+        /// <summary>
+        /// 동적 생성 병뚜껑을 Interactable 레이어로 맞춰 카메라/벽달리기 충돌 필터가
+        /// 픽업 콜라이더를 일관되게 제외하도록 한다. 레이어가 프로젝트에 없으면 무시한다.
+        /// </summary>
+        private static void ApplyInteractableLayer(GameObject target)
+        {
+            if (target == null) return;
+            int interactableLayer = NyangrakLayers.InteractableLayer;
+            if (interactableLayer < 0) return;
+            target.layer = interactableLayer;
         }
 
         public void TriggerBossIntro(BossAI targetBoss)

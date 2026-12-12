@@ -1,5 +1,4 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace Nyangrak
 {
@@ -179,11 +178,11 @@ namespace Nyangrak
 
             bool canRotate = GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
 
-            // 마우스 델타는 커서가 잠긴 상태에서만 읽는다. UI 커서가 풀린 동안 카메라가
+            // 마우스/게임패드 델타는 커서가 잠긴 상태에서만 읽는다. UI 커서가 풀린 동안 카메라가
             // 제멋대로 돌지 않도록, 그리고 중복 회전 입력이 쌓이지 않도록 가드한다.
-            if (canRotate && Cursor.lockState == CursorLockMode.Locked && Mouse.current != null)
+            if (canRotate && Cursor.lockState == CursorLockMode.Locked)
             {
-                Vector2 delta = Mouse.current.delta.ReadValue();
+                Vector2 delta = NyangrakInput.Look;
                 _yaw += delta.x * mouseSensitivity;
                 _pitch = Mathf.Clamp(_pitch - delta.y * mouseSensitivity, minPitch, maxPitch);
 

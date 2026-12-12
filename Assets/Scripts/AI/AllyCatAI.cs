@@ -62,6 +62,9 @@ namespace Nyangrak
 
         private void Awake()
         {
+            // 기본 레이어(0)에 머물러 있으면 프로젝트 표준 Interactable 레이어를 재귀 적용한다.
+            if (gameObject.layer == 0) NyangrakLayers.SetLayerRecursively(gameObject, NyangrakLayers.InteractableLayer);
+
             if (animator == null) animator = GetComponentInChildren<CatProceduralAnimator>(true);
             _agent = GetComponent<NavMeshAgent>();
 

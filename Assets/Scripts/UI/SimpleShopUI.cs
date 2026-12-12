@@ -1,7 +1,6 @@
 using System.Collections;
 using UnityEngine;
 using UnityEngine.EventSystems;
-using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 namespace Nyangrak
@@ -30,6 +29,10 @@ namespace Nyangrak
         [Header("Close")]
         public Button closeButton;
 
+        [Header("Data Asset (단일 진실원)")]
+        /// <summary>상점 메타·가격·아이콘·임계값을 담은 데이터 에셋. null이면 ShopCatalogAsset.Load()로 자동 로드한다.</summary>
+        [SerializeField] private ShopCatalogAsset catalogAsset;
+
         [Header("Prices")]
         public int pollockPrice = NyangrakGameplayRules.DefaultPollockPrice;
         public int allyPrice = NyangrakGameplayRules.DefaultAllyPrice;
@@ -37,11 +40,14 @@ namespace Nyangrak
 
         private const float DesignWidth = 1080f;
         private const float DesignHeight = 670f;
-        private const int ItemCount = 3;
 
-        /// <summary>이 구간부터는 양말이가 본점에서 출장으로 나온 것으로 표기한다.</summary>
-        private const int OutpostMarketZoneThreshold = 4;
-
+        // 데이터 에셋 로드 실패 시에만 사용하는 폴백 상수 (실제 값의 단일 진실원은 ShopCatalogAsset 에셋).
+        private const int FallbackOutpostMarketZoneThreshold = 4;
+        private const float FallbackTunaRecommendHpRatio = 0.80f;
+        private const float FallbackHighHpColorRatio = 0.60f;
+        private const float FallbackMidHpColorRatio = 0.30f;
+        private const string FallbackShopTitle = "양말이의 뒷골목 암시장";
+        private const string FallbackMerchantName = "암거래상 양말이";
         private const string DialogIdle = "어이 나비, 오늘 물건 기가 막히다냥~ 골라봐라냥!";
 
         private static readonly Color DimTargetColor = new Color(0.03f, 0.035f, 0.06f, 0.78f);
@@ -154,6 +160,7 @@ namespace Nyangrak
         }
 
         private ShopItemVisual[] _cards;
+        private ShopItemDefinition[] _itemDefs;
         private int _selectedIndex;
 
         private sealed class ShopCardHoverRelay : MonoBehaviour, IPointerEnterHandler
@@ -175,9 +182,220 @@ namespace Nyangrak
 
         private void Awake()
         {
+            SyncCatalogData();
             BuildNeoSeoulShop();
             _panelTarget = new NyangrakUIKit.UIPanelTarget(shopPanel, transform);
             ApplyFonts();
+        }
+
+        // ──────────────────────────────────────────────
+        // 데이터 에셋 (ShopCatalogAsset) 바인딩
+        // ──────────────────────────────────────────────
+
+        /// <summary>카탈로그 에셋을 지연 로드한다. (Inspector 참조 우선, 없으면 Resources 로드)</summary>
+        private ShopCatalogAsset Catalog
+        {
+            get
+            {
+                if (catalogAsset == null) catalogAsset = ShopCatalogAsset.Load();
+                return catalogAsset;
+            }
+        }
+
+        /// <summary>
+        /// 카탈로그가 로드되면 가격 필드(pollockPrice/allyPrice/tunaPrice)를 에셋 값으로 동기화한다.
+        /// ShopNPC와 Inspector가 동일한 값을 보도록 Awake에서 1회 실행한다.
+        /// </summary>
+        private void SyncCatalogData()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            if (catalog == null) return;
+
+            pollockPrice = catalog.GetPrice(ShopItemId.PollockWeapon, pollockPrice);
+            allyPrice = catalog.GetPrice(ShopItemId.AllyCat, allyPrice);
+            tunaPrice = catalog.GetPrice(ShopItemId.TunaCan, tunaPrice);
+        }
+
+        /// <summary>판매 품목 정의 배열. 에셋이 비어 있으면 3종 런타임 폴백 배열을 제공한다.</summary>
+        private ShopItemDefinition[] ResolveCatalogItems()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            if (catalog != null && catalog.items != null && catalog.items.Length > 0)
+            {
+                return catalog.items;
+            }
+            return BuildFallbackItems();
+        }
+
+        /// <summary>에셋이 아직 로드되지 않았을 때 쓰는 3종 런타임 폴백 정의.</summary>
+        private static ShopItemDefinition[] BuildFallbackItems()
+        {
+            return new[]
+            {
+                new ShopItemDefinition
+                {
+                    id = ShopItemId.PollockWeapon,
+                    objectName = "Item_Pollock",
+                    iconName = "icon_pollock",
+                    accentColor = NyangrakUIKit.StreetOrange,
+                    categoryTagTemplate = "WEAPON · 1회 한정",
+                    displayName = "북어포 몽둥이",
+                    price = NyangrakGameplayRules.DefaultPollockPrice,
+                    defaultPerkTemplate = "평타 데미지 +{pollockBonus}% · 공격 사거리 증가",
+                    defaultHintTemplate = "단 1회 구매로 영구 장착"
+                },
+                new ShopItemDefinition
+                {
+                    id = ShopItemId.AllyCat,
+                    objectName = "Item_Ally",
+                    iconName = "icon_swarm",
+                    accentColor = NyangrakUIKit.NeonCyan,
+                    categoryTagTemplate = "SQUAD · 냥떼 습격 [{ultimate}]",
+                    displayName = "부하 고양이 영입",
+                    price = NyangrakGameplayRules.DefaultAllyPrice,
+                    defaultPerkTemplate = "냥떼 습격 소환 수 +1 · 최대 {maxAllies}마리",
+                    defaultHintTemplate = "현재 냥떼 인원수만큼 슬롯이 채워진다"
+                },
+                new ShopItemDefinition
+                {
+                    id = ShopItemId.TunaCan,
+                    objectName = "Item_Tuna",
+                    iconName = "icon_tuna",
+                    accentColor = NyangrakUIKit.JadeMint,
+                    categoryTagTemplate = "SUPPLY · 전투 중 [{tuna}] 회복",
+                    displayName = "참치캔",
+                    price = NyangrakGameplayRules.DefaultTunaPrice,
+                    defaultPerkTemplate = "체력 {tunaHeal}% 즉시 회복",
+                    defaultHintTemplate = "전투 중 [{tuna}]키로 즉시 사용 · 최대 체력의 {tunaHeal}% 회복"
+                }
+            };
+        }
+
+        private ShopItemDefinition GetItemDef(ShopItemId id)
+        {
+            if (_itemDefs != null)
+            {
+                for (int i = 0; i < _itemDefs.Length; i++)
+                {
+                    if (_itemDefs[i] != null && _itemDefs[i].id == id) return _itemDefs[i];
+                }
+                return null;
+            }
+
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null ? catalog.GetItem(id) : null;
+        }
+
+        private int GetItemIndex(ShopItemId id)
+        {
+            if (_itemDefs != null)
+            {
+                for (int i = 0; i < _itemDefs.Length; i++)
+                {
+                    if (_itemDefs[i] != null && _itemDefs[i].id == id) return i;
+                }
+                return 0;
+            }
+
+            // 카드 빌드 전(또는 폴백 상태)에는 열거 순서가 곧 인덱스다.
+            ShopItemDefinition[] defs = ResolveCatalogItems();
+            for (int i = 0; i < defs.Length; i++)
+            {
+                if (defs[i] != null && defs[i].id == id) return i;
+            }
+            return 0;
+        }
+
+        private ShopItemId GetItemIdAt(int index)
+        {
+            if (_itemDefs != null && index >= 0 && index < _itemDefs.Length && _itemDefs[index] != null)
+            {
+                return _itemDefs[index].id;
+            }
+            return (ShopItemId)Mathf.Clamp(index, 0, 2);
+        }
+
+        private ShopItemVisual GetCard(ShopItemId id)
+        {
+            int index = GetItemIndex(id);
+            return _cards != null && index >= 0 && index < _cards.Length ? _cards[index] : null;
+        }
+
+        private string GetItemDisplayName(ShopItemId id)
+        {
+            ShopItemDefinition def = GetItemDef(id);
+            return def != null && !string.IsNullOrEmpty(def.displayName) ? def.displayName : id.ToString();
+        }
+
+        private int ItemCount => _cards != null ? _cards.Length : ResolveCatalogItems().Length;
+
+        private string GetShopTitle()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null && !string.IsNullOrEmpty(catalog.shopTitle) ? catalog.shopTitle : FallbackShopTitle;
+        }
+
+        private string GetMerchantName()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null && !string.IsNullOrEmpty(catalog.merchantName) ? catalog.merchantName : FallbackMerchantName;
+        }
+
+        private string GetMerchantPortraitKey()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null && !string.IsNullOrEmpty(catalog.merchantPortraitKey)
+                ? catalog.merchantPortraitKey
+                : NyangrakResourcePaths.PortraitShopYangmal;
+        }
+
+        private string GetIdleGreeting()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null && !string.IsNullOrEmpty(catalog.greetingDialogue) ? catalog.greetingDialogue : DialogIdle;
+        }
+
+        private int GetOutpostMarketZoneThreshold()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null && catalog.outpostMarketZoneThreshold > 0
+                ? catalog.outpostMarketZoneThreshold
+                : FallbackOutpostMarketZoneThreshold;
+        }
+
+        private float GetTunaRecommendHpRatio()
+        {
+            ShopCatalogAsset catalog = Catalog;
+            return catalog != null ? catalog.tunaRecommendHpRatio : FallbackTunaRecommendHpRatio;
+        }
+
+        /// <summary>현재 바인딩 기준 단축키 표시 라벨 (InputActionAsset → GameplayRules 상수 폴백).</summary>
+        private static string GetShopKeyLabel()
+        {
+            return NyangrakInput.GetDisplayLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
+        }
+
+        private static string GetTunaKeyLabel()
+        {
+            return NyangrakInput.GetDisplayLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna);
+        }
+
+        private static string GetUltimateKeyLabel()
+        {
+            return NyangrakInput.GetDisplayLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
+        }
+
+        /// <summary>카탈로그 템플릿 문자열의 토큰을 실제 로직 상수/현재 바인딩 라벨로 치환한다.</summary>
+        private static string FormatShopTemplate(string template)
+        {
+            if (string.IsNullOrEmpty(template)) return string.Empty;
+            return template
+                .Replace("{shop}", GetShopKeyLabel())
+                .Replace("{tuna}", GetTunaKeyLabel())
+                .Replace("{ultimate}", GetUltimateKeyLabel())
+                .Replace("{pollockBonus}", NyangrakGameplayRules.DefaultPollockDamageBonusPercent.ToString())
+                .Replace("{tunaHeal}", NyangrakGameplayRules.DefaultTunaHealPercent.ToString())
+                .Replace("{maxAllies}", GameManager.MaxAllyCount.ToString());
         }
 
         private void Start()
@@ -448,7 +666,7 @@ namespace Nyangrak
             tagTextRt.offsetMax = new Vector2(-8f, -1f);
 
             Text title = NyangrakUIKit.CreateComicText(
-                header, "ShopName", "양말이의 뒷골목 암시장",
+                header, "ShopName", GetShopTitle(),
                 30, FontStyle.Bold, NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, true, true);
             SetLeftTop(title.rectTransform, 4f, -36f, 490f, 44f);
             ThickenOutline(title, 2.2f);
@@ -557,7 +775,7 @@ namespace Nyangrak
             SetLeftTop(merchantPanel, 0f, 0f, 328f, 290f);
 
             RectTransform portrait = NyangrakUIKit.CreatePortraitFrame(
-                merchantPanel, "YangmalPortrait", 136f, NyangrakResourcePaths.PortraitShopYangmal, NyangrakUIKit.HazardYellow, out _);
+                merchantPanel, "YangmalPortrait", 136f, GetMerchantPortraitKey(), NyangrakUIKit.HazardYellow, out _);
             portrait.anchorMin = new Vector2(0.5f, 1f);
             portrait.anchorMax = new Vector2(0.5f, 1f);
             portrait.pivot = new Vector2(0.5f, 1f);
@@ -577,7 +795,7 @@ namespace Nyangrak
             nameplate.anchoredPosition = new Vector2(0f, -142f);
 
             Text nameplateText = NyangrakUIKit.CreateComicText(
-                nameplate, "Label", "암거래상 양말이",
+                nameplate, "Label", GetMerchantName(),
                 14, FontStyle.Bold, NyangrakUIKit.InkBlack, TextAnchor.MiddleCenter, false, false);
             NyangrakUIKit.StretchFull(nameplateText.rectTransform, 8f, 1f, 8f, 1f);
 
@@ -604,7 +822,7 @@ namespace Nyangrak
             NyangrakUIKit.AddSolidImage(pointer, NyangrakUIKit.HazardYellow);
 
             _dialogText = NyangrakUIKit.CreateComicText(
-                bubble, "MerchantDialog", DialogIdle,
+                bubble, "MerchantDialog", GetIdleGreeting(),
                 14, FontStyle.Bold, NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, false, true);
             _dialogText.horizontalOverflow = HorizontalWrapMode.Wrap;
             _dialogText.verticalOverflow = VerticalWrapMode.Truncate;
@@ -671,7 +889,7 @@ namespace Nyangrak
                 _loadoutAllyPips[i] = pipImg;
             }
 
-            _loadoutTunaText = BuildLoadoutRow(loadout, "Row_Tuna", -126f, "회복", $"참치캔 x1  ([{NyangrakGameplayRules.KeyLabelTuna}]키 사용)");
+            _loadoutTunaText = BuildLoadoutRow(loadout, "Row_Tuna", -126f, "회복", $"참치캔 x1  ([{GetTunaKeyLabel()}]키 사용)");
             _loadoutTunaText.color = NyangrakUIKit.JadeMint;
         }
 
@@ -694,9 +912,13 @@ namespace Nyangrak
             RectTransform rightCol = NyangrakUIKit.CreateRect(card, "RightColumn");
             SetLeftTop(rightCol, 372f, -124f, 684f, 466f);
 
+            ShopItemDefinition[] defs = ResolveCatalogItems();
+            _itemDefs = defs;
+            int quickBuyMax = Mathf.Min(defs.Length, 4);
+
             // 섹션 서브헤더
             Text sectionTitle = NyangrakUIKit.CreateComicText(
-                rightCol, "SectionHeader", "DARK ALLEY ARSENAL // 클릭 또는 [1~3] 키로 즉시 거래",
+                rightCol, "SectionHeader", $"DARK ALLEY ARSENAL // 클릭 또는 [1~{quickBuyMax}] 키로 즉시 거래",
                 12, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, false);
             SetLeftTop(sectionTitle.rectTransform, 4f, -2f, 460f, 24f);
 
@@ -705,58 +927,85 @@ namespace Nyangrak
                 12, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleRight, false, false);
             SetLeftTop(sectionHint.rectTransform, 464f, -2f, 216f, 24f);
 
-            // 3종 프리미엄 쇼케이스 카드
-            _cards = new ShopItemVisual[ItemCount];
+            // 카탈로그 품목 수만큼 쇼케이스 카드를 동적으로 생성한다.
+            _cards = new ShopItemVisual[defs.Length];
             const float cardHeight = 132f;
             const float cardGap = 12f;
             float y = 34f;
 
-            _cards[0] = BuildItemCard(
-                rightCol, 0, "Item_Pollock", y, cardHeight,
-                NyangrakUIKit.StreetOrange, "icon_pollock",
-                "WEAPON · 1회 한정", "북어포 몽둥이", out Button pollockBtn);
-            pollockButton = pollockBtn;
-            pollockButtonText = _cards[0].perkText;
+            for (int i = 0; i < defs.Length; i++)
+            {
+                _cards[i] = BuildItemCard(rightCol, i, defs[i], y, cardHeight, out Button button);
+                y += cardHeight + cardGap;
 
-            y += cardHeight + cardGap;
-            _cards[1] = BuildItemCard(
-                rightCol, 1, "Item_Ally", y, cardHeight,
-                NyangrakUIKit.NeonCyan, "icon_swarm",
-                $"SQUAD · 냥떼 습격 [{NyangrakGameplayRules.KeyLabelUltimate}]", "부하 고양이 영입", out Button allyBtn);
-            allyButton = allyBtn;
-            allyButtonText = _cards[1].perkText;
-
-            y += cardHeight + cardGap;
-            _cards[2] = BuildItemCard(
-                rightCol, 2, "Item_Tuna", y, cardHeight,
-                NyangrakUIKit.JadeMint, "icon_tuna",
-                "SUPPLY · 전투 중 [1] 회복", "참치캔", out Button tunaBtn);
-            tunaButton = tunaBtn;
-            tunaButtonText = _cards[2].perkText;
+                switch (defs[i].id)
+                {
+                    case ShopItemId.PollockWeapon:
+                        pollockButton = button;
+                        pollockButtonText = _cards[i].perkText;
+                        break;
+                    case ShopItemId.AllyCat:
+                        allyButton = button;
+                        allyButtonText = _cards[i].perkText;
+                        break;
+                    case ShopItemId.TunaCan:
+                        tunaButton = button;
+                        tunaButtonText = _cards[i].perkText;
+                        break;
+                }
+            }
 
             // 에디터/비플레이 상태 초기 텍스트
-            _cards[0].perkText.text = $"평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% · 공격 사거리 증가 · 미장착";
-            _cards[0].statusHintText.text = "단 1회 구매로 영구 장착";
-            _cards[0].priceText.text = pollockPrice + "개";
-            _cards[1].perkText.text = "냥떼 습격 소환 수 +1 · 현재 0/" + GameManager.MaxAllyCount + "마리";
-            _cards[1].priceText.text = allyPrice + "개";
-            _cards[2].perkText.text = $"체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복 · 현재 보유 0개";
-            _cards[2].statusHintText.text = $"전투 중 [{NyangrakGameplayRules.KeyLabelTuna}]키로 즉시 사용 · 최대 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복";
-            _cards[2].priceText.text = tunaPrice + "개";
+            for (int i = 0; i < defs.Length; i++)
+            {
+                SetInitialCardText(defs[i], _cards[i]);
+            }
+        }
+
+        /// <summary>카드 빌드 직후 표시할 정적 기본 텍스트(가격·효과)를 품목 ID 기준으로 채운다.</summary>
+        private void SetInitialCardText(ShopItemDefinition def, ShopItemVisual card)
+        {
+            if (def == null || card == null || card.priceText == null) return;
+
+            switch (def.id)
+            {
+                case ShopItemId.PollockWeapon:
+                    card.perkText.text = $"평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% · 공격 사거리 증가 · 미장착";
+                    if (card.statusHintText != null) card.statusHintText.text = "단 1회 구매로 영구 장착";
+                    card.priceText.text = pollockPrice + "개";
+                    break;
+
+                case ShopItemId.AllyCat:
+                    card.perkText.text = "냥떼 습격 소환 수 +1 · 현재 0/" + GameManager.MaxAllyCount + "마리";
+                    card.priceText.text = allyPrice + "개";
+                    break;
+
+                default: // ShopItemId.TunaCan
+                    card.perkText.text = $"체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복 · 현재 보유 0개";
+                    if (card.statusHintText != null)
+                    {
+                        card.statusHintText.text = $"전투 중 [{GetTunaKeyLabel()}]키로 즉시 사용 · 최대 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복";
+                    }
+                    card.priceText.text = tunaPrice + "개";
+                    break;
+            }
         }
 
         private ShopItemVisual BuildItemCard(
             RectTransform parent,
             int index,
-            string objName,
+            ShopItemDefinition def,
             float topOffset,
             float height,
-            Color accent,
-            string iconName,
-            string categoryTag,
-            string itemTitle,
             out Button button)
         {
+            Color accent = def.accentColor;
+            string objName = string.IsNullOrEmpty(def.objectName) ? $"Item_Card_{index}" : def.objectName;
+            string iconName = string.IsNullOrEmpty(def.iconName) ? "icon_caps" : def.iconName;
+            string categoryTag = FormatShopTemplate(def.categoryTagTemplate);
+            if (string.IsNullOrEmpty(categoryTag)) categoryTag = "ITEM";
+            string itemTitle = string.IsNullOrEmpty(def.displayName) ? "상품" : def.displayName;
+            bool isSquadCard = def.id == ShopItemId.AllyCat;
             RectTransform root = NyangrakUIKit.CreateRect(parent, objName);
             root.anchorMin = new Vector2(0f, 1f);
             root.anchorMax = new Vector2(0f, 1f);
@@ -861,7 +1110,7 @@ namespace Nyangrak
             Text statusHintText = null;
             Image[] squadBars = null;
 
-            if (index == 1)
+            if (isSquadCard)
             {
                 squadBars = new Image[GameManager.MaxAllyCount];
                 for (int i = 0; i < GameManager.MaxAllyCount; i++)
@@ -988,16 +1237,17 @@ namespace Nyangrak
                 out _, out _);
             SetLeftMiddle(hintPill, 0f, 0f, 768f, 44f);
 
+            int quickBuyMax = Mathf.Min(ItemCount, 4);
             Text hintText = NyangrakUIKit.CreateComicText(
                 hintPill, "HintText",
-                $"[1~3] 빠른 구매  ·  [↑↓ / WS] 선택  ·  [Enter / Space] 구매  ·  [{NyangrakGameplayRules.KeyLabelShop} / ESC] 닫기",
+                $"[1~{quickBuyMax}] 빠른 구매  ·  [↑↓ / WS] 선택  ·  [Enter / Space] 구매  ·  [{GetShopKeyLabel()} / ESC] 닫기",
                 14, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleCenter, false, false);
             NyangrakUIKit.StretchFull(hintText.rectTransform, 14f, 2f, 14f, 2f);
 
             Button close = NyangrakUIKit.CreateComicButton(
                 footer, "Btn_CloseShop", new Vector2(244f, 48f),
                 NyangrakUIKit.AsphaltLight, NyangrakUIKit.PaperCream,
-                $"상점 나가기 [{NyangrakGameplayRules.KeyLabelShop}/ESC]", 17, -0.14f, out Text closeLabel);
+                $"상점 나가기 [{GetShopKeyLabel()}/ESC]", 17, -0.14f, out Text closeLabel);
             RectTransform closeRt = close.transform as RectTransform;
             if (closeRt != null)
             {
@@ -1366,8 +1616,10 @@ namespace Nyangrak
                     card.borderImg.color = baseBorder;
                 }
 
-                // 부하 고양이 카드 다음 슬롯 펄스
-                if (i == 1 && card.squadBars != null && _gm != null)
+                // 부하 고양이 카드 다음 슬롯 펄스 (품목 ID 기준 판정)
+                bool isAllyCard = _itemDefs != null && i < _itemDefs.Length
+                    && _itemDefs[i] != null && _itemDefs[i].id == ShopItemId.AllyCat;
+                if (isAllyCard && card.squadBars != null && _gm != null)
                 {
                     int allyCount = _gm.AllyCount;
                     for (int s = 0; s < card.squadBars.Length; s++)
@@ -1402,48 +1654,41 @@ namespace Nyangrak
             if (_gm == null || _gm.CurrentState != GameState.Shop) return;
             if (_openedFrame == Time.frameCount) return;
 
-            Keyboard kb = Keyboard.current;
-            if (kb == null) return;
-
-            if (kb.gKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame)
+            // 모든 상점 입력은 NyangrakInput(InputActionAsset) 경유로만 처리한다.
+            if (NyangrakInput.ShopClosePressed)
             {
                 if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
                 OnClose();
                 return;
             }
 
-            if (kb.wKey.wasPressedThisFrame || kb.upArrowKey.wasPressedThisFrame)
+            if (NyangrakInput.ShopNavigateUpPressed)
             {
                 MoveFocus(-1);
                 return;
             }
 
-            if (kb.sKey.wasPressedThisFrame || kb.downArrowKey.wasPressedThisFrame)
+            if (NyangrakInput.ShopNavigateDownPressed)
             {
                 MoveFocus(1);
                 return;
             }
 
-            if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame)
+            if (NyangrakInput.ShopConfirmPressed)
             {
                 TryBuyByIndex(_selectedIndex);
                 return;
             }
 
-            if (kb.digit1Key.wasPressedThisFrame || kb.numpad1Key.wasPressedThisFrame)
+            if (_cards != null)
             {
-                SetFocusIndex(0, playHoverSound: false, updatePitch: false);
-                TryBuyByIndex(0);
-            }
-            else if (kb.digit2Key.wasPressedThisFrame || kb.numpad2Key.wasPressedThisFrame)
-            {
-                SetFocusIndex(1, playHoverSound: false, updatePitch: false);
-                TryBuyByIndex(1);
-            }
-            else if (kb.digit3Key.wasPressedThisFrame || kb.numpad3Key.wasPressedThisFrame)
-            {
-                SetFocusIndex(2, playHoverSound: false, updatePitch: false);
-                TryBuyByIndex(2);
+                for (int i = 0; i < _cards.Length; i++)
+                {
+                    if (!NyangrakInput.ShopQuickBuyPressed(i)) continue;
+                    SetFocusIndex(i, playHoverSound: false, updatePitch: false);
+                    TryBuyByIndex(i);
+                    break;
+                }
             }
         }
 
@@ -1546,7 +1791,7 @@ namespace Nyangrak
 
             _dialogTimer = 0f;
             _showingIdleGreeting = true;
-            SetMerchantDialog(DialogIdle, NyangrakUIKit.PaperCream, pop: false);
+            SetMerchantDialog(GetIdleGreeting(), NyangrakUIKit.PaperCream, pop: false);
             UpdateBalancePreview();
 
             SoundManager.Instance?.PlayShopOpen();
@@ -1556,19 +1801,20 @@ namespace Nyangrak
         {
             if (_gm == null) return 0;
             int caps = _gm.BottleCaps;
-            if (!_gm.HasPollockWeapon && caps >= pollockPrice) return 0;
-            if (_gm.AllyCount < GameManager.MaxAllyCount && caps >= allyPrice) return 1;
-            if (caps >= tunaPrice) return 2;
+            if (!_gm.HasPollockWeapon && caps >= pollockPrice) return GetItemIndex(ShopItemId.PollockWeapon);
+            if (_gm.AllyCount < GameManager.MaxAllyCount && caps >= allyPrice) return GetItemIndex(ShopItemId.AllyCat);
+            if (caps >= tunaPrice) return GetItemIndex(ShopItemId.TunaCan);
             return 0;
         }
 
         /// <summary>
         /// 현재 구간에 맞춘 상점 태그 라벨을 만든다. (출장 구간에서는 '출장 암거래소'로 표기)
+        /// 출장 시작 구간은 ShopCatalogAsset.outpostMarketZoneThreshold에서 읽는다.
         /// </summary>
         private string BuildShopTagLabel()
         {
             int zone = _gm != null ? _gm.CurrentZoneIndex : 0;
-            string suffix = zone >= OutpostMarketZoneThreshold ? " 출장" : string.Empty;
+            string suffix = zone >= GetOutpostMarketZoneThreshold() ? " 출장" : string.Empty;
             return $"BLACK MARKET // {zone}구간{suffix} 암거래소";
         }
 
@@ -1616,8 +1862,8 @@ namespace Nyangrak
 
         private void UpdatePollockCard(bool owned, int caps)
         {
-            if (_cards == null || _cards[0] == null) return;
-            ShopItemVisual card = _cards[0];
+            ShopItemVisual card = GetCard(ShopItemId.PollockWeapon);
+            if (card == null) return;
 
             bool affordable = caps >= pollockPrice;
             card.owned = owned;
@@ -1625,7 +1871,7 @@ namespace Nyangrak
             card.affordable = affordable;
             card.price = pollockPrice;
 
-            card.nameText.text = "북어포 몽둥이";
+            card.nameText.text = GetItemDisplayName(ShopItemId.PollockWeapon);
             card.perkText.text = owned
                 ? $"평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% · 공격 사거리 증가 · ★ 장착 중"
                 : $"평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% · 공격 사거리 증가 · 미장착";
@@ -1658,8 +1904,8 @@ namespace Nyangrak
 
         private void UpdateAllyCard(bool maxed, int caps)
         {
-            if (_cards == null || _cards[1] == null) return;
-            ShopItemVisual card = _cards[1];
+            ShopItemVisual card = GetCard(ShopItemId.AllyCat);
+            if (card == null) return;
 
             bool affordable = caps >= allyPrice;
             card.owned = false;
@@ -1667,7 +1913,7 @@ namespace Nyangrak
             card.affordable = affordable;
             card.price = allyPrice;
 
-            card.nameText.text = "부하 고양이 영입";
+            card.nameText.text = GetItemDisplayName(ShopItemId.AllyCat);
             card.perkText.text = "냥떼 습격 소환 수 +1 · 현재 " + _gm.AllyCount + "/" + GameManager.MaxAllyCount + "마리";
             if (allyButtonText != null) allyButtonText.text = card.perkText.text;
 
@@ -1690,8 +1936,8 @@ namespace Nyangrak
 
         private void UpdateTunaCard(int caps, float hpRatio)
         {
-            if (_cards == null || _cards[2] == null) return;
-            ShopItemVisual card = _cards[2];
+            ShopItemVisual card = GetCard(ShopItemId.TunaCan);
+            if (card == null) return;
 
             bool affordable = caps >= tunaPrice;
             card.owned = false;
@@ -1699,17 +1945,17 @@ namespace Nyangrak
             card.affordable = affordable;
             card.price = tunaPrice;
 
-            card.nameText.text = "참치캔";
+            card.nameText.text = GetItemDisplayName(ShopItemId.TunaCan);
             card.perkText.text = $"체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복 · 현재 보유 " + _gm.TunaCans + "개";
             if (tunaButtonText != null) tunaButtonText.text = card.perkText.text;
 
             if (card.statusHintText != null)
             {
-                card.statusHintText.text = $"전투 중 [{NyangrakGameplayRules.KeyLabelTuna}]키로 즉시 사용 · 최대 체력의 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복";
+                card.statusHintText.text = $"전투 중 [{GetTunaKeyLabel()}]키로 즉시 사용 · 최대 체력의 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복";
                 card.statusHintText.color = NyangrakUIKit.MutedInk;
             }
 
-            if (hpRatio <= 0.80f && affordable)
+            if (hpRatio <= GetTunaRecommendHpRatio() && affordable)
             {
                 SetChipBadge(card, true, "★ 체력 추천!", NyangrakUIKit.HazardYellow, NyangrakUIKit.InkBlack);
             }
@@ -1865,7 +2111,7 @@ namespace Nyangrak
 
             if (_loadoutTunaText != null)
             {
-                _loadoutTunaText.text = $"참치캔 x{tunaCans}  ([{NyangrakGameplayRules.KeyLabelTuna}]키 사용)";
+                _loadoutTunaText.text = $"참치캔 x{tunaCans}  ([{GetTunaKeyLabel()}]키 사용)";
                 _loadoutTunaText.color = tunaCans > 0 ? NyangrakUIKit.JadeMint : NyangrakUIKit.MutedInk;
             }
         }
@@ -1873,9 +2119,14 @@ namespace Nyangrak
         private void ApplyLoadoutHp(float hp, float maxHp)
         {
             float ratio = Mathf.Clamp01(hp / Mathf.Max(1f, maxHp));
-            Color hpColor = ratio > 0.60f
+
+            // HP 색상 임계값은 ShopCatalogAsset.highHpColorRatio / midHpColorRatio에서 읽는다.
+            ShopCatalogAsset catalog = Catalog;
+            float highRatio = catalog != null ? catalog.highHpColorRatio : FallbackHighHpColorRatio;
+            float midRatio = catalog != null ? catalog.midHpColorRatio : FallbackMidHpColorRatio;
+            Color hpColor = ratio > highRatio
                 ? NyangrakUIKit.JadeMint
-                : (ratio > 0.30f ? NyangrakUIKit.StreetOrange : NyangrakUIKit.AlleyCrimson);
+                : (ratio > midRatio ? NyangrakUIKit.StreetOrange : NyangrakUIKit.AlleyCrimson);
 
             if (_loadoutHpFill != null)
             {
@@ -1925,21 +2176,21 @@ namespace Nyangrak
 
             _showingIdleGreeting = false;
             string line;
-            switch (index)
+            switch (GetItemIdAt(index))
             {
-                case 0:
+                case ShopItemId.PollockWeapon:
                     line = _gm.HasPollockWeapon
                         ? "북어포 손맛 죽이지 않냥? 이제 뚱호 뚝배기 깨러 가자냥!"
                         : $"전설의 말린 북어포다냥! 평타 데미지가 {NyangrakGameplayRules.DefaultPollockDamageMultiplier:0.#}배에 사거리까지 확 늘어난다냥!";
                     break;
-                case 1:
+                case ShopItemId.AllyCat:
                     line = _gm.AllyCount >= GameManager.MaxAllyCount
                         ? $"정예 부하 {GameManager.MaxAllyCount}마리 풀스쿼드 완성이다냥! 골목 접수 시간문제다냥!"
-                        : $"든든한 골목 식구다냥! [{NyangrakGameplayRules.KeyLabelUltimate}] 냥떼 습격 때 한 마리 더 우르르 몰려간다냥!";
+                        : $"든든한 골목 식구다냥! [{GetUltimateKeyLabel()}] 냥떼 습격 때 한 마리 더 우르르 몰려간다냥!";
                     break;
-                default:
-                    line = GetPlayerHpRatio() <= 0.80f
-                        ? $"어이구 꽤 맞았구냥~ 참치캔 챙겨둬라냥! 전투 중 [{NyangrakGameplayRules.KeyLabelTuna}]키로 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복!"
+                default: // ShopItemId.TunaCan
+                    line = GetPlayerHpRatio() <= GetTunaRecommendHpRatio()
+                        ? $"어이구 꽤 맞았구냥~ 참치캔 챙겨둬라냥! 전투 중 [{GetTunaKeyLabel()}]키로 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복!"
                         : "특제 참치캔이다냥! 보스전 전에 넉넉히 챙겨두면 든든하다냥~";
                     break;
             }
@@ -1961,9 +2212,12 @@ namespace Nyangrak
         // 구매 & 닫기 처리
         // ──────────────────────────────────────────────
 
-        private void OnBuyPollock() => TryBuyByIndex(0);
-        private void OnBuyAlly() => TryBuyByIndex(1);
-        private void OnBuyTuna() => TryBuyByIndex(2);
+        private void OnBuyPollock() => TryBuyByItem(ShopItemId.PollockWeapon);
+        private void OnBuyAlly() => TryBuyByItem(ShopItemId.AllyCat);
+        private void OnBuyTuna() => TryBuyByItem(ShopItemId.TunaCan);
+
+        /// <summary>버튼 콜백용: 품목 ID로 인덱스를 찾아 구매를 시도한다.</summary>
+        private void TryBuyByItem(ShopItemId id) => TryBuyByIndex(GetItemIndex(id));
 
         private void TryBuyByIndex(int index)
         {
@@ -1971,12 +2225,15 @@ namespace Nyangrak
             if (_gm == null) return;
 
             _selectedIndex = Mathf.Clamp(index, 0, ItemCount - 1);
-            ShopItemVisual card = _cards != null ? _cards[_selectedIndex] : null;
+            ShopItemVisual card = _cards != null && _selectedIndex >= 0 && _selectedIndex < _cards.Length
+                ? _cards[_selectedIndex]
+                : null;
             int caps = _gm.BottleCaps;
 
-            switch (_selectedIndex)
+            // 구매 처리는 매직 인덱스가 아닌 품목 ID로 디스패치한다.
+            switch (GetItemIdAt(_selectedIndex))
             {
-                case 0:
+                case ShopItemId.PollockWeapon:
                     if (_gm.HasPollockWeapon)
                     {
                         PlayDenyFeedback(card, "북어포는 이미 손에 쥐고 있잖냥~ 다른 물건도 골라봐!", alreadyMaxed: true);
@@ -1991,11 +2248,11 @@ namespace Nyangrak
                         PlayPurchaseFeedback(
                             card, pollockPrice,
                             "크~ 좋은 안목이다냥! 북어포 장착 완료! 한 방 먹여줘라냥!",
-                            $"★ 북어포 몽둥이 장착 완료! 평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가");
+                            $"★ {GetItemDisplayName(ShopItemId.PollockWeapon)} 장착 완료! 평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가");
                     }
                     break;
 
-                case 1:
+                case ShopItemId.AllyCat:
                     if (_gm.AllyCount >= GameManager.MaxAllyCount)
                     {
                         PlayDenyFeedback(card, $"부하는 {GameManager.MaxAllyCount}마리가 최대다냥! 이미 최강 냥떼다냥!", alreadyMaxed: true);
@@ -2009,12 +2266,12 @@ namespace Nyangrak
                     {
                         PlayPurchaseFeedback(
                             card, allyPrice,
-                            $"새 부하 고양이 합류 완료다냥! [{NyangrakGameplayRules.KeyLabelUltimate}]키로 골목 냥떼를 보여줘라!",
-                            $"★ 부하 고양이 영입 완료! 냥떼 습격 {_gm.AllyCount}/{GameManager.MaxAllyCount}마리");
+                            $"새 부하 고양이 합류 완료다냥! [{GetUltimateKeyLabel()}]키로 골목 냥떼를 보여줘라!",
+                            $"★ {GetItemDisplayName(ShopItemId.AllyCat)} 완료! 냥떼 습격 {_gm.AllyCount}/{GameManager.MaxAllyCount}마리");
                     }
                     break;
 
-                case 2:
+                default: // ShopItemId.TunaCan
                     if (caps < tunaPrice)
                     {
                         int shortBy = tunaPrice - caps;
@@ -2024,8 +2281,8 @@ namespace Nyangrak
                     {
                         PlayPurchaseFeedback(
                             card, tunaPrice,
-                            $"참치캔 챙겼다냥! 위급할 때 [{NyangrakGameplayRules.KeyLabelTuna}]키 잊지 마라냥!",
-                            $"★ 참치캔 구매 완료! 현재 보유 {_gm.TunaCans}개 ([{NyangrakGameplayRules.KeyLabelTuna}]키로 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복)");
+                            $"참치캔 챙겼다냥! 위급할 때 [{GetTunaKeyLabel()}]키 잊지 마라냥!",
+                            $"★ {GetItemDisplayName(ShopItemId.TunaCan)} 구매 완료! 현재 보유 {_gm.TunaCans}개 ([{GetTunaKeyLabel()}]키로 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 회복)");
                     }
                     break;
             }

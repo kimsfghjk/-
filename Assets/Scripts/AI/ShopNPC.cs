@@ -1,11 +1,10 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace Nyangrak
 {
     /// <summary>
-    /// 암거래상 '양말이'. 플레이어가 가까이 오면 G 상호작용 프롬프트를 띄우고,
-    /// G로 상점을 연다. 상점 닫기는 SimpleShopUI가 담당한다(중복 처리 방지).
+    /// 암거래상 '양말이'. 플레이어가 가까이 오면 상호작용 프롬프트를 띄우고,
+    /// Interact 입력(G)으로 상점을 연다. 상점 닫기는 SimpleShopUI가 담당한다(중복 처리 방지).
     /// </summary>
     public class ShopNPC : MonoBehaviour
     {
@@ -31,14 +30,21 @@ namespace Nyangrak
         private int _cachedCaps = int.MinValue;
         private int _cachedMinPrice = int.MinValue;
 
-        // 가격은 SimpleShopUI의 Inspector 값을 그대로 따라간다(씬에 없으면 기본 가격 폴백).
-        // 상수 복사본을 두지 않아 상점 UI 가격 변경이 "거래 가능!" 프롬프트와 항상 동기화된다.
+        // 가격 결정 우선순위: SimpleShopUI 인스펙터 값 → ShopCatalogAsset 카탈로그 → 기본 가격.
+        // 상수 복사본을 두지 않아 상점 UI/카탈로그 가격 변경이 "거래 가능!" 프롬프트와 항상 동기화된다.
         private SimpleShopUI _shopUI;
         private bool _shopUIResolved;
 
-        private int PollockPrice => ResolveShopUI() != null ? _shopUI.pollockPrice : NyangrakGameplayRules.DefaultPollockPrice;
-        private int AllyPrice => ResolveShopUI() != null ? _shopUI.allyPrice : NyangrakGameplayRules.DefaultAllyPrice;
-        private int TunaPrice => ResolveShopUI() != null ? _shopUI.tunaPrice : NyangrakGameplayRules.DefaultTunaPrice;
+        private int PollockPrice => ResolveShopUI() != null ? _shopUI.pollockPrice : CatalogPrice(ShopItemId.PollockWeapon, NyangrakGameplayRules.DefaultPollockPrice);
+        private int AllyPrice => ResolveShopUI() != null ? _shopUI.allyPrice : CatalogPrice(ShopItemId.AllyCat, NyangrakGameplayRules.DefaultAllyPrice);
+        private int TunaPrice => ResolveShopUI() != null ? _shopUI.tunaPrice : CatalogPrice(ShopItemId.TunaCan, NyangrakGameplayRules.DefaultTunaPrice);
+
+        /// <summary>SimpleShopUI가 없으면 ShopCatalogAsset 가격, 그것도 없으면 기본 가격으로 폴백한다.</summary>
+        private static int CatalogPrice(ShopItemId itemId, int fallbackPrice)
+        {
+            ShopCatalogAsset catalog = ShopCatalogAsset.Load();
+            return catalog != null ? catalog.GetPrice(itemId, fallbackPrice) : fallbackPrice;
+        }
 
         /// <summary>SimpleShopUI를 한 번만 찾아 캐시한다(비활성 상점 UI도 포함).</summary>
         private SimpleShopUI ResolveShopUI()
@@ -52,6 +58,12 @@ namespace Nyangrak
         private void Awake()
         {
             if (animator == null) animator = GetComponentInChildren<CatProceduralAnimator>(true);
+
+            // 레이어 미할당 씬 배치를 표준 Interactable 레이어로 자동 보정한다(충돌 필터 일관성).
+            if (gameObject.layer == 0 && NyangrakLayers.InteractableLayer >= 0)
+            {
+                NyangrakLayers.SetLayerRecursively(gameObject, NyangrakLayers.InteractableLayer);
+            }
         }
 
         private void Update()
@@ -89,7 +101,7 @@ namespace Nyangrak
 
             if (playerNear && !playerBusy)
             {
-                if (Keyboard.current != null && Keyboard.current.gKey.wasPressedThisFrame)
+                if (NyangrakInput.InteractPressed)
                 {
                     gm?.OpenShop();
                 }
@@ -170,7 +182,8 @@ namespace Nyangrak
 
             _cachedCaps = caps;
             _cachedMinPrice = minPrice;
-            string keyLabel = NyangrakGameplayRules.KeyLabelShop;
+            // 현재 바인딩 표기를 InputActionAsset에서 직접 조회해 UI 안내와 입력이 항상 일치하게 한다.
+            string keyLabel = NyangrakInput.GetDisplayLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
             _cachedPromptText = caps >= minPrice
                 ? $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개 (거래 가능!)"
                 : $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개";

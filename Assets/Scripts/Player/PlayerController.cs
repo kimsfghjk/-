@@ -1,6 +1,5 @@
 using System.Collections;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace Nyangrak
 {
@@ -168,6 +167,12 @@ namespace Nyangrak
             CurrentStamina = maxStamina;
             _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
             _wasGrounded = _cc != null && _cc.isGrounded;
+
+            // 레이어 미할당 씬 배치를 표준 Player 레이어로 자동 보정한다(충돌 필터 일관성).
+            if (gameObject.layer == 0 && NyangrakLayers.PlayerLayer >= 0)
+            {
+                NyangrakLayers.SetLayerRecursively(gameObject, NyangrakLayers.PlayerLayer);
+            }
         }
 
         private void Update()
@@ -225,17 +230,13 @@ namespace Nyangrak
             _wasGrounded = grounded;
 
             // ---- Buffered inputs ----
-            Keyboard kb = Keyboard.current;
-            if (kb != null)
-            {
-                if (kb.spaceKey.wasPressedThisFrame) _jumpBufferTimer = jumpBufferTime;
-                if (kb.leftShiftKey.wasPressedThisFrame) _dodgeBufferTimer = dodgeBufferTime;
+            if (NyangrakInput.JumpPressed) _jumpBufferTimer = jumpBufferTime;
+            if (NyangrakInput.DodgePressed) _dodgeBufferTimer = dodgeBufferTime;
 
-                // Key 1: Use Tuna Can
-                if (kb.digit1Key.wasPressedThisFrame)
-                {
-                    GameManager.Instance?.TryUseTunaCan();
-                }
+            // Key 1: Use Tuna Can
+            if (NyangrakInput.UseTunaPressed)
+            {
+                GameManager.Instance?.TryUseTunaCan();
             }
 
             // External impulse (Belly Slam lunge or knockback)
@@ -274,8 +275,7 @@ namespace Nyangrak
             {
                 // Dodge-cancel: Shift during an attack instantly cancels the attack into a dodge.
                 if (CurrentState == PlayerState.Attack
-                    && kb != null
-                    && kb.leftShiftKey.wasPressedThisFrame
+                    && NyangrakInput.DodgePressed
                     && CurrentStamina >= dodgeStaminaCost
                     && CanCancelIntoDodge)
                 {
@@ -315,14 +315,7 @@ namespace Nyangrak
 
         private Vector2 ReadMoveInput()
         {
-            if (Keyboard.current == null) return Vector2.zero;
-            float x = 0f;
-            float y = 0f;
-            if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) x -= 1f;
-            if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) x += 1f;
-            if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) y -= 1f;
-            if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) y += 1f;
-            Vector2 v = new Vector2(x, y);
+            Vector2 v = NyangrakInput.Move;
             return v.sqrMagnitude > 1f ? v.normalized : v;
         }
 
@@ -373,8 +366,7 @@ namespace Nyangrak
             }
 
             // Variable jump height: releasing Space early clips the rise for crisp short hops.
-            if (!grounded && !IsWallRunning && _velocity.y > 2.5f
-                && Keyboard.current != null && Keyboard.current.spaceKey.wasReleasedThisFrame)
+            if (!grounded && !IsWallRunning && _velocity.y > 2.5f && NyangrakInput.JumpReleased)
             {
                 _velocity.y *= 0.62f;
             }
@@ -635,7 +627,6 @@ namespace Nyangrak
         private void UpdateWallRun()
         {
             float dt = Time.deltaTime;
-            Keyboard kb = Keyboard.current;
 
             // Touching the ground ends the run.
             if (_cc.isGrounded)
@@ -645,7 +636,7 @@ namespace Nyangrak
             }
 
             // Shift breaks out into a dodge, nudged away from the wall so we never roll into it.
-            if (kb != null && kb.leftShiftKey.wasPressedThisFrame && CurrentStamina >= dodgeStaminaCost)
+            if (NyangrakInput.DodgePressed && CurrentStamina >= dodgeStaminaCost)
             {
                 Vector3 awayDir = (WallNormal * 1.1f + _wallRunDir * 0.65f).normalized;
                 StopWallRun();

@@ -5,10 +5,11 @@ using UnityEngine;
 namespace Nyangrak
 {
     /// <summary>
-    /// B-grade cat-kung-fu SFX built from the real CC0 clips in Assets/Resources/SFX.
-    /// Every cue layers 2-3 clips with anti-repeating random variation; the classic
-    /// procedural PCM synthesis is kept only as an automatic fallback that runs when
-    /// (and only when) a clip family fails to load from Resources.
+    /// B-grade cat-kung-fu SFX. Every cue layers 2-3 clips with anti-repeating random
+    /// variation. Cue clips resolve from the AudioLibraryAsset catalog (direct asset
+    /// references, build-safe) first, then from the real CC0 clips under
+    /// Assets/Resources/SFX; the classic procedural PCM synthesis is kept only as an
+    /// automatic fallback that runs when (and only when) every source for a cue fails.
     /// </summary>
     [DisallowMultipleComponent]
     public class SoundManager : MonoBehaviour
@@ -25,11 +26,22 @@ namespace Nyangrak
         [Range(0f, 1f)] public float masterVolume = 0.85f;
         [Range(0f, 1f)] public float sfxVolume = 1f;
 
+        /// <summary>
+        /// 모든 SFX AudioClip을 직접 참조로 보관하는 오디오 라이브러리 카탈로그.
+        /// 비워 두면 Resources.Load(NyangrakResourcePaths.AudioLibraryAssetPath)로 자동 로드하고,
+        /// 카탈로그에 없는 큐만 기존 Resources/SFX 폴백과 절차 합성으로 저하한다.
+        /// </summary>
+        [Header("Catalog")]
+        [SerializeField] private AudioLibraryAsset audioLibrary;
+
         private AudioSource[] _sfxPool;
         private AudioSource _stepSource;
         private int _nextPoolIndex;
         // 절차 합성 "폴백" 클립만 추적한다. Resources 오디오 에셋은 절대 넣지 않는다.
         private readonly List<AudioClip> _ownedClips = new List<AudioClip>(8);
+
+        // AudioLibrary 카탈로그에서 직접 참조로 해결된 클립 수 (빌드 요약 로그에 사용).
+        private int LoadedResourceClipCount;
 
         // Per-cue retrigger throttles so a whole combo in one frame cannot stack.
         private float _lastHitTime = -999f;
@@ -242,7 +254,7 @@ namespace Nyangrak
         public void PlaySwarmSummon()
         {
             // 파워업 차임(perfect_dodge_1) 위로 고양이 소환 합창을 얹는다.
-            AudioClip chime = At(_perfectDodge.Variants, 1);
+            AudioClip chime = At(_perfectDodge.Clips, 1);
             if (chime == null) chime = _perfectDodge.Fallback;
             PlayWithPitch(chime, 0.65f, 1.08f);
 
@@ -269,8 +281,8 @@ namespace Nyangrak
         /// <summary>Perfect dodge: the two chime variants ring together for a bright shimmer.</summary>
         public void PlayPerfectDodge()
         {
-            AudioClip open = At(_perfectDodge.Variants, 0);
-            AudioClip lift = At(_perfectDodge.Variants, 1);
+            AudioClip open = At(_perfectDodge.Clips, 0);
+            AudioClip lift = At(_perfectDodge.Clips, 1);
 
             if (open == null && lift == null)
             {
@@ -459,7 +471,7 @@ namespace Nyangrak
         private void PlayStep(AudioClip clip, float volumeScale, float minPitch, float maxPitch)
         {
             if (clip == null || _stepSource == null) return;
-            if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
+            EnsureClipAudioLoaded(clip);
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
             _stepSource.pitch = Random.Range(minPitch, maxPitch);
@@ -474,7 +486,7 @@ namespace Nyangrak
         private void PlayWithPitch(AudioClip clip, float volumeScale, float pitch)
         {
             if (clip == null) return;
-            if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
+            EnsureClipAudioLoaded(clip);
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
 
@@ -535,7 +547,7 @@ namespace Nyangrak
         private AudioClip Pick(CueGroup group)
         {
             if (group == null) return null;
-            return Pick(group.Variants, ref group.LastIndex, group.Fallback);
+            return Pick(group.Clips, ref group.LastIndex, group.Fallback);
         }
 
         /// <summary>Indexed variant access that clamps instead of throwing; null when empty.</summary>
@@ -550,14 +562,15 @@ namespace Nyangrak
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// One cue family: the loaded Resources variants, the anti-repeat cursor, and a
-        /// procedural clip built only when every variant failed to load. Resource clips
-        /// are shared project assets — only <see cref="Fallback"/> ever reaches
+        /// One cue family: the clips resolved from the AudioLibrary catalog (preferred)
+        /// or the Resources/SFX variants, the anti-repeat cursor, and a procedural clip
+        /// built only when every source failed to load. Catalog and Resource clips are
+        /// shared project assets — only <see cref="Fallback"/> ever reaches
         /// <see cref="_ownedClips"/>, so OnDestroy never destroys a project asset.
         /// </summary>
         private sealed class CueGroup
         {
-            public AudioClip[] Variants = System.Array.Empty<AudioClip>();
+            public AudioClip[] Clips = System.Array.Empty<AudioClip>();
             public AudioClip Fallback;
             public int LastIndex = -1;
             public System.Func<float[], System.Random, AudioClip> Builder;
@@ -567,65 +580,115 @@ namespace Nyangrak
         {
             _ownedClips.Clear();
             _allGroups.Clear();
+            LoadedResourceClipCount = 0;
+
+            // 인스펙터에 연결되지 않았으면 Resources에서 오디오 라이브러리 카탈로그를 자동 로드한다.
+            if (audioLibrary == null)
+            {
+                audioLibrary = Resources.Load<AudioLibraryAsset>(NyangrakResourcePaths.AudioLibraryAssetPath);
+                if (audioLibrary == null)
+                {
+                    Debug.LogWarning($"[SoundManager] AudioLibrary 카탈로그를 찾지 못했습니다 ({NyangrakResourcePaths.AudioLibraryAssetPath}). 기존 Resources/SFX 폴백과 절차 합성으로 진행합니다.");
+                }
+            }
 
             // 타격 계열
-            LoadGroup(_punch, BuildPunch, "punch_0", "punch_1", "punch_2", "punch_3");
-            LoadGroup(_punchHeavy, BuildPunchHeavy, "punch_heavy_0", "punch_heavy_1", "punch_heavy_2");
-            LoadGroup(_swish, BuildSwish, "swish_0", "swish_1", "swish_2", "swish_3");
-            LoadGroup(_kick, BuildKick, "kick_0", "kick_1", "kick_2");
-            LoadGroup(_hit, BuildHit, "hit_0", "hit_1", "hit_2");
-            LoadGroup(_heavyBoom, BuildHeavyBoom, "heavy_boom_0", "heavy_boom_1");
-            LoadGroup(_heavyCrunch, BuildHeavyCrunch, "heavy_crunch_0", "heavy_crunch_1");
-            LoadGroup(_parryBell, BuildParryBell, "parry_bell_0", "parry_bell_1");
-            LoadGroup(_parryMetal, BuildParryMetal, "parry_metal_0", "parry_metal_1");
+            LoadGroup(_punch, "punch", BuildPunch, "punch_0", "punch_1", "punch_2", "punch_3");
+            LoadGroup(_punchHeavy, "punch_heavy", BuildPunchHeavy, "punch_heavy_0", "punch_heavy_1", "punch_heavy_2");
+            LoadGroup(_swish, "swish", BuildSwish, "swish_0", "swish_1", "swish_2", "swish_3");
+            LoadGroup(_kick, "kick", BuildKick, "kick_0", "kick_1", "kick_2");
+            LoadGroup(_hit, "hit", BuildHit, "hit_0", "hit_1", "hit_2");
+            LoadGroup(_heavyBoom, "heavy_boom", BuildHeavyBoom, "heavy_boom_0", "heavy_boom_1");
+            LoadGroup(_heavyCrunch, "heavy_crunch", BuildHeavyCrunch, "heavy_crunch_0", "heavy_crunch_1");
+            LoadGroup(_parryBell, "parry_bell", BuildParryBell, "parry_bell_0", "parry_bell_1");
+            LoadGroup(_parryMetal, "parry_metal", BuildParryMetal, "parry_metal_0", "parry_metal_1");
 
             // 액션 계열
-            LoadGroup(_laser, BuildLaser, "laser_0", "laser_1");
-            LoadGroup(_slam, BuildBellySlam, "slam_0", "slam_1");
-            LoadGroup(_dodge, BuildDodge, "dodge_0", "dodge_1");
-            LoadGroup(_perfectDodge, BuildPerfectDodge, "perfect_dodge_0", "perfect_dodge_1");
-            LoadGroup(_barricade, BuildBarricade, "barricade_0", "barricade_1");
+            LoadGroup(_laser, "laser", BuildLaser, "laser_0", "laser_1");
+            LoadGroup(_slam, "slam", BuildBellySlam, "slam_0", "slam_1");
+            LoadGroup(_dodge, "dodge", BuildDodge, "dodge_0", "dodge_1");
+            LoadGroup(_perfectDodge, "perfect_dodge", BuildPerfectDodge, "perfect_dodge_0", "perfect_dodge_1");
+            LoadGroup(_barricade, "barricade", BuildBarricade, "barricade_0", "barricade_1");
 
             // 이동 계열
-            LoadGroup(_step, BuildFootstep, "step_0", "step_1", "step_2", "step_3");
-            LoadGroup(_wallStep, BuildWallRunStep, "wallstep_0", "wallstep_1", "wallstep_2");
-            LoadGroup(_jump, BuildJump, "jump");
-            LoadGroup(_doubleJump, BuildDoubleJump, "double_jump");
-            LoadGroup(_wallJump, BuildWallJump, "wall_jump");
-            LoadGroup(_skillCast, BuildSkillCast, "skill_cast");
+            LoadGroup(_step, "step", BuildFootstep, "step_0", "step_1", "step_2", "step_3");
+            LoadGroup(_wallStep, "wallstep", BuildWallRunStep, "wallstep_0", "wallstep_1", "wallstep_2");
+            LoadGroup(_jump, "jump", BuildJump, "jump");
+            LoadGroup(_doubleJump, "double_jump", BuildDoubleJump, "double_jump");
+            LoadGroup(_wallJump, "wall_jump", BuildWallJump, "wall_jump");
+            LoadGroup(_skillCast, "skill_cast", BuildSkillCast, "skill_cast");
 
             // 수집 / 상점 / UI 계열
-            LoadGroup(_pickup, BuildPickup, "pickup_0", "pickup_1");
-            LoadGroup(_heal, BuildHeal, "heal");
-            LoadGroup(_shopOpen, BuildShopOpen, "shop_open");
-            LoadGroup(_shopClose, BuildShopClose, "shop_close");
-            LoadGroup(_shopBuy, BuildShopBuy, "shop_buy");
-            LoadGroup(_uiHover, BuildUiHover, "ui_hover_0", "ui_hover_1");
-            LoadGroup(_uiDeny, BuildUiDeny, "ui_deny");
+            LoadGroup(_pickup, "pickup", BuildPickup, "pickup_0", "pickup_1");
+            LoadGroup(_heal, "heal", BuildHeal, "heal");
+            LoadGroup(_shopOpen, "shop_open", BuildShopOpen, "shop_open");
+            LoadGroup(_shopClose, "shop_close", BuildShopClose, "shop_close");
+            LoadGroup(_shopBuy, "shop_buy", BuildShopBuy, "shop_buy");
+            LoadGroup(_uiHover, "ui_hover", BuildUiHover, "ui_hover_0", "ui_hover_1");
+            LoadGroup(_uiDeny, "ui_deny", BuildUiDeny, "ui_deny");
 
             // 고양이 / 보스 / 진행 계열
-            LoadGroup(_catMeow, BuildCatMeow, "cat_meow_0", "cat_meow_1", "cat_meow_2");
-            LoadGroup(_bossRoar, BuildBossRoar, "boss_roar");
-            LoadGroup(_zoneClear, BuildZoneClear, "zone_clear");
-            LoadGroup(_victory, BuildVictory, "victory");
-            LoadGroup(_gameOver, BuildGameOver, "gameover");
+            LoadGroup(_catMeow, "cat_meow", BuildCatMeow, "cat_meow_0", "cat_meow_1", "cat_meow_2");
+            LoadGroup(_bossRoar, "boss_roar", BuildBossRoar, "boss_roar");
+            LoadGroup(_zoneClear, "zone_clear", BuildZoneClear, "zone_clear");
+            LoadGroup(_victory, "victory", BuildVictory, "victory");
+            LoadGroup(_gameOver, "gameover", BuildGameOver, "gameover");
 
             // 외부 클립이 모두 정상 로드되면 합성을 완전히 건너뛴다 → Awake가 즉시 끝난다.
             SynthesizeMissingFallbacks();
+
+            if (audioLibrary != null)
+            {
+                Debug.Log($"[SoundManager] AudioLibrary '{audioLibrary.name}' 적용: 카탈로그에서 클립 {LoadedResourceClipCount}개 직접 참조로 해결 (큐 {_allGroups.Count}종).");
+            }
         }
 
-        /// <summary>Registers one cue family and loads its real clips from Resources/SFX.</summary>
-        private void LoadGroup(CueGroup group, System.Func<float[], System.Random, AudioClip> builder,
-            params string[] names)
+        /// <summary>
+        /// Registers one cue family. Clips resolve from the AudioLibrary catalog by
+        /// <paramref name="cueId"/> first (direct references — never owned); only a cue
+        /// the catalog does not cover falls back to its Resources/SFX variants, and
+        /// <see cref="SynthesizeMissingFallbacks"/> synthesises a procedural clip when
+        /// both sources fail.
+        /// </summary>
+        private void LoadGroup(CueGroup group, string cueId, System.Func<float[], System.Random, AudioClip> builder,
+            params string[] fallbackResourceNames)
         {
             group.Builder = builder;
-            group.Variants = LoadVariants(names);
             group.Fallback = null;
             group.LastIndex = -1;
+
+            AudioClip[] resolved = System.Array.Empty<AudioClip>();
+
+            // 1순위: 오디오 라이브러리 카탈로그의 직접 참조. 프로젝트 에셋이므로 절대 _ownedClips에 넣지 않는다.
+            if (audioLibrary != null && audioLibrary.TryGetClips(cueId, out AudioClip[] libClips))
+            {
+                List<AudioClip> valid = new List<AudioClip>(libClips.Length);
+                for (int i = 0; i < libClips.Length; i++)
+                {
+                    AudioClip clip = libClips[i];
+                    if (clip == null) continue;
+                    EnsureClipAudioLoaded(clip);
+                    valid.Add(clip);
+                }
+
+                if (valid.Count > 0)
+                {
+                    resolved = valid.ToArray();
+                    LoadedResourceClipCount += resolved.Length;
+                }
+            }
+
+            // 2순위: 카탈로그가 커버하지 않는 큐만 Resources/SFX 문자열 폴백.
+            if (resolved.Length == 0)
+            {
+                resolved = LoadVariants(fallbackResourceNames);
+            }
+
+            group.Clips = resolved;
             _allGroups.Add(group);
         }
 
-        /// <summary>Loads every named clip from Assets/Resources/SFX (no extension), skipping misses.</summary>
+        /// <summary>Fallback: loads every named clip from Assets/Resources/SFX (no extension), skipping misses.</summary>
         private static AudioClip[] LoadVariants(params string[] names)
         {
             if (names == null || names.Length == 0) return System.Array.Empty<AudioClip>();
@@ -650,11 +713,18 @@ namespace Nyangrak
                 Debug.LogWarning($"[SoundManager] Missing SFX resource: {NyangrakResourcePaths.SfxPrefix}{name} (falling back if group empty)");
                 return null;
             }
+            EnsureClipAudioLoaded(clip);
+            return clip;
+        }
+
+        /// <summary>스트리밍 오디오 클립이 아직 언로드 상태면 데이터 로드를 예약한다.</summary>
+        private static void EnsureClipAudioLoaded(AudioClip clip)
+        {
+            if (clip == null) return;
             if (clip.loadState == AudioDataLoadState.Unloaded)
             {
                 clip.LoadAudioData();
             }
-            return clip;
         }
 
         /// <summary>
@@ -670,7 +740,7 @@ namespace Nyangrak
             for (int i = 0; i < _allGroups.Count; i++)
             {
                 CueGroup group = _allGroups[i];
-                if (group == null || group.Variants.Length > 0 || group.Builder == null) continue;
+                if (group == null || group.Clips.Length > 0 || group.Builder == null) continue;
 
                 // 최장 폴백 클립(2.25s)에 맞춘 재사용 스크래치 버퍼를 실제 필요 시점에 만든다.
                 if (scratch == null)
