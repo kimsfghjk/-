@@ -29,6 +29,14 @@ namespace Nyangrak
         [SerializeField] private int startingAllyCount = 2;
         public const int MaxAllyCount = 5;
 
+        [Header("Zones & Objective")]
+        [Tooltip("총 구간 수. 씬의 ZoneEncounter 구간 번호가 더 크면 Start에서 자동 보정된다.")]
+        [SerializeField] private int totalZones = NyangrakGameplayRules.DefaultTotalZones;
+        [SerializeField] private string initialObjectiveTitle = "1구간: 골목 입구";
+        [SerializeField] private string initialObjectiveDetail = "적대 고양이를 처치하고 바리케이드를 돌파하라!";
+        [Tooltip("참치캔 사용 시 최대 체력 기준 회복 비율.")]
+        [SerializeField] private float tunaHealRatio = NyangrakGameplayRules.DefaultTunaHealRatio;
+
         public GameState CurrentState { get; private set; } = GameState.Title;
         public int BottleCaps { get; private set; }
         public int TunaCans { get; private set; }
@@ -46,9 +54,9 @@ namespace Nyangrak
 
         public int TotalEnemiesDefeated { get; private set; }
         public int CurrentZoneIndex { get; private set; } = 1;
-        public int TotalZones => 5;
-        public string CurrentObjectiveTitle { get; private set; } = "1구간: 골목 입구";
-        public string CurrentObjectiveDetail { get; private set; } = "적대 고양이를 처치하고 바리케이드를 돌파하라!";
+        public int TotalZones => Mathf.Max(1, totalZones);
+        public string CurrentObjectiveTitle { get; private set; }
+        public string CurrentObjectiveDetail { get; private set; }
         /// <summary>현재 인트로/전투 중인 보스(최종/중간 보스 공통).</summary>
         public BossAI ActiveBoss { get; private set; }
 
@@ -94,8 +102,8 @@ namespace Nyangrak
             TotalEnemiesDefeated = 0;
             CurrentZoneIndex = 1;
             ActiveBoss = null;
-            CurrentObjectiveTitle = "1구간: 골목 입구";
-            CurrentObjectiveDetail = "적대 고양이를 처치하고 바리케이드를 돌파하라!";
+            CurrentObjectiveTitle = initialObjectiveTitle;
+            CurrentObjectiveDetail = initialObjectiveDetail;
             _triggeredMiniBosses.Clear();
             _activeEncounter = null;
 
@@ -126,6 +134,15 @@ namespace Nyangrak
                     }
                 }
                 if (boss == null) boss = FindAnyObjectByType<BossAI>();
+            }
+
+            // 씬에 배치된 구간 전투의 최대 zoneNumber를 반영해 총 구간 수를 보정한다.
+            foreach (ZoneEncounter placedEncounter in FindObjectsByType<ZoneEncounter>())
+            {
+                if (placedEncounter != null)
+                {
+                    totalZones = Mathf.Max(totalZones, placedEncounter.zoneNumber);
+                }
             }
 
             SetState(GameState.Title);
@@ -270,8 +287,27 @@ namespace Nyangrak
             }
             else
             {
-                ShowBanner("1구간: 골목 입구 — 적대 고양이 3마리를 처치하라!", 3.2f);
-                SetObjective("1구간: 골목 입구", "적대 고양이 3마리 처치", 1);
+                // 시작과 동시에 열리는 구간 전투가 없으면 1구간 전투의 남은 적 수를 동적으로 표기한다.
+                int initialEnemies = 0;
+                foreach (ZoneEncounter encounter in encounters)
+                {
+                    if (encounter != null && encounter.zoneNumber == 1)
+                    {
+                        initialEnemies = encounter.AliveInCurrentWave;
+                        break;
+                    }
+                }
+
+                if (initialEnemies > 0)
+                {
+                    ShowBanner($"{initialObjectiveTitle} — 적대 고양이 {initialEnemies}마리를 처치하라!", 3.2f);
+                    SetObjective(initialObjectiveTitle, $"적대 고양이 {initialEnemies}마리 처치", 1);
+                }
+                else
+                {
+                    ShowBanner($"{initialObjectiveTitle} — {initialObjectiveDetail}", 3.2f);
+                    SetObjective(initialObjectiveTitle, initialObjectiveDetail, 1);
+                }
             }
             SoundManager.Instance?.PlayCatMeow(0.98f, 1.12f);
             SoundManager.Instance?.PlaySkillCast();
@@ -331,7 +367,7 @@ namespace Nyangrak
             return true;
         }
 
-        public bool TryBuyPollockWeapon(int cost = 10)
+        public bool TryBuyPollockWeapon(int cost = NyangrakGameplayRules.DefaultPollockPrice)
         {
             if (HasPollockWeapon) return false;
             if (!TrySpendBottleCaps(cost)) return false;
@@ -342,12 +378,12 @@ namespace Nyangrak
                 playerCombat.EquipPollockWeapon();
             }
             SoundManager.Instance?.PlayShopBuy();
-            ShowBanner("북어포 몽둥이 장착! 평타 데미지 +50% & 사거리 증가!", 2.5f);
+            ShowBanner($"북어포 몽둥이 장착! 평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가!", 2.5f);
             OnResourcesChanged?.Invoke();
             return true;
         }
 
-        public bool TryBuyAllyCat(int cost = 15)
+        public bool TryBuyAllyCat(int cost = NyangrakGameplayRules.DefaultAllyPrice)
         {
             if (AllyCount >= MaxAllyCount) return false;
             if (!TrySpendBottleCaps(cost)) return false;
@@ -359,13 +395,13 @@ namespace Nyangrak
             return true;
         }
 
-        public bool TryBuyTunaCan(int cost = 5)
+        public bool TryBuyTunaCan(int cost = NyangrakGameplayRules.DefaultTunaPrice)
         {
             if (!TrySpendBottleCaps(cost)) return false;
 
             TunaCans++;
             SoundManager.Instance?.PlayShopBuy();
-            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [1]키로 사용)", 2.2f);
+            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [{NyangrakGameplayRules.KeyLabelTuna}]키로 사용)", 2.2f);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -381,7 +417,7 @@ namespace Nyangrak
             }
 
             TunaCans--;
-            float healAmount = player.MaxHP * 0.5f;
+            float healAmount = player.MaxHP * Mathf.Clamp01(tunaHealRatio);
             player.Heal(healAmount);
             SoundManager.Instance?.PlayHeal();
             VFXHelper.SpawnHealBurst(player.transform.position + Vector3.up * 1f);
@@ -538,7 +574,7 @@ namespace Nyangrak
             _bossIntroTriggered = true;
             boss = targetBoss;
             ActiveBoss = targetBoss;
-            SetObjective("5구간: 골목대장 뚱호의 광장", "최종 보스 '골목대장 뚱호'를 격파하라!", 5);
+            SetObjective($"{TotalZones}구간: 골목대장 뚱호의 광장", "최종 보스 '골목대장 뚱호'를 격파하라!", TotalZones);
             StartCoroutine(BossIntroRoutine());
         }
 
@@ -588,9 +624,9 @@ namespace Nyangrak
             SoundManager.Instance?.PlayVictory();
             cameraController?.Shake(0.5f, 0.4f);
 
-            RequestTimeScale("Victory", 0.45f);
+            RequestTimeScale(NyangrakTimeScaleKeys.Victory, 0.45f);
             yield return new WaitForSecondsRealtime(1.6f);
-            ReleaseTimeScale("Victory");
+            ReleaseTimeScale(NyangrakTimeScaleKeys.Victory);
 
             yield return new WaitForSeconds(0.8f);
             OnBossBarVisibilityChanged?.Invoke(false);

@@ -17,14 +17,18 @@ namespace Nyangrak
         public float followSmooth = 14f;
         public float verticalFollowSmooth = 9f;
         public float collisionRadius = 0.3f;
+        [Tooltip("카메라와 벽 사이에 유지하는 최소 여유 거리.")]
+        [SerializeField] private float collisionWallPadding = 0.15f;
         public LayerMask collisionMask = ~0;
+        [Tooltip("게임 시작 시의 기본 피치 각(도).")]
+        [SerializeField] private float initialPitch = 18f;
 
         [Header("Feel")]
         public float wallRunRollSmooth = 10f;
         public float speedFovSmooth = 8f;
 
         private float _yaw;
-        private float _pitch = 18f;
+        private float _pitch;
 
         private float _shakeTimer;
         private float _shakeDuration;
@@ -66,14 +70,15 @@ namespace Nyangrak
 
         private void Awake()
         {
-            _ignoreRaycastMask = LayerMask.GetMask("Ignore Raycast");
+            _pitch = initialPitch;
+            _ignoreRaycastMask = LayerMask.GetMask(NyangrakCollisionFilter.IgnoreRaycastLayerName);
         }
 
         private void Start()
         {
             _cam = GetComponent<Camera>();
             if (_cam != null) _baseFov = _cam.fieldOfView;
-            if (_ignoreRaycastMask == 0) _ignoreRaycastMask = LayerMask.GetMask("Ignore Raycast");
+            if (_ignoreRaycastMask == 0) _ignoreRaycastMask = LayerMask.GetMask(NyangrakCollisionFilter.IgnoreRaycastLayerName);
 
             if (target != null)
             {
@@ -230,7 +235,7 @@ namespace Nyangrak
 
             if (closestDist < float.MaxValue)
             {
-                targetDist = Mathf.Clamp(closestDist - 0.15f, 1.2f, distance);
+                targetDist = Mathf.Clamp(closestDist - collisionWallPadding, 1.2f, distance);
             }
 
             desiredPos = pivot + dir * targetDist;
@@ -278,15 +283,11 @@ namespace Nyangrak
         /// <summary>
         /// 캐릭터(플레이어/아군/상점 NPC/아이템) 콜라이더는 카메라 충돌 대상에서 제외한다.
         /// 이런 콜라이더에 카메라가 밀리면 시야가 갑자기 당겨지거나 떨린다.
+        /// 판정은 공용 필터(NyangrakCollisionFilter)로 일원화한다.
         /// </summary>
         private static bool IsCharacterCollider(Collider col)
         {
-            if (col == null) return false;
-            if (col.GetComponentInParent<IDamageable>() != null) return true;
-            if (col.GetComponentInParent<AllyCatAI>() != null) return true;
-            if (col.GetComponentInParent<ShopNPC>() != null) return true;
-            if (col.GetComponentInParent<BottleCapPickup>() != null) return true;
-            return false;
+            return NyangrakCollisionFilter.IsDynamicActorCollider(col);
         }
 
         /// <summary>Applies and decays the FOV punch, the sustained speed FOV and the positional kick.</summary>

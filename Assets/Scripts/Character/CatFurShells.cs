@@ -12,14 +12,9 @@ namespace Nyangrak
     [DefaultExecutionOrder(1000)]
     public class CatFurShells : MonoBehaviour
     {
-        private const string FurShaderName = "StrayGodHand/CatFur";
-
         [SerializeField] private int shellCount = 10;
         [SerializeField] private float furLength = 0.0052f;
         [SerializeField] private float maxDistance = 40f;
-
-        private static readonly int ShellCountId = Shader.PropertyToID("_ShellCount");
-        private static readonly int FurLengthId = Shader.PropertyToID("_FurLength");
 
         /// <summary>Beyond this distance shell overdraw is halved (still close enough to read as fluff).</summary>
         private const float HalfShellDistance = 18f;
@@ -42,7 +37,7 @@ namespace Nyangrak
             _bodyParts.Clear();
             foreach (var r in GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
-                if (r.sharedMaterial != null && r.sharedMaterial.shader != null && r.sharedMaterial.shader.name == FurShaderName)
+                if (r.sharedMaterial != null && r.sharedMaterial.shader != null && r.sharedMaterial.shader.name == NyangrakShaders.CatFurShaderName)
                 {
                     _skinnedHead = r;
                     break;
@@ -51,7 +46,7 @@ namespace Nyangrak
 
             foreach (var mr in GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (mr.sharedMaterial != null && mr.sharedMaterial.shader != null && mr.sharedMaterial.shader.name == FurShaderName)
+                if (mr.sharedMaterial != null && mr.sharedMaterial.shader != null && mr.sharedMaterial.shader.name == NyangrakShaders.CatFurShaderName)
                 {
                     MeshFilter mf = mr.GetComponent<MeshFilter>();
                     if (mf != null && mf.sharedMesh != null)
@@ -93,7 +88,7 @@ namespace Nyangrak
                 renderQueue = (int)RenderQueue.AlphaTest,
                 enableInstancing = true
             };
-            shell.EnableKeyword("_FURSHELL");
+            shell.EnableKeyword(NyangrakShaders.FurShellKeyword);
             _shellMats[currentMat] = shell;
             return shell;
         }
@@ -136,8 +131,8 @@ namespace Nyangrak
                         _matrices[i] = mat;
 
                     _skinnedHead.GetPropertyBlock(_block);
-                    _block.SetFloat(ShellCountId, activeShells);
-                    _block.SetFloat(FurLengthId, scaledLen);
+                    _block.SetFloat(NyangrakShaders.PropShellCount, activeShells);
+                    _block.SetFloat(NyangrakShaders.PropFurLength, scaledLen);
                     rp.matProps = _block;
 
                     Graphics.RenderMeshInstanced(rp, _baked, 0, _matrices, activeShells);
@@ -158,7 +153,7 @@ namespace Nyangrak
                 if (shellMat == null) continue;
 
                 // Body parts are authored in 1.0m scale (~3.55x bigger than Kitty bind space), so match visual fur length!
-                float bodyFurLen = furLength * 3.55f;
+                float bodyFurLen = furLength * NyangrakShaders.BodyToKittyHeadScale;
 
                 var rp = new RenderParams(shellMat)
                 {
@@ -173,8 +168,8 @@ namespace Nyangrak
                     _matrices[i] = mat;
 
                 mr.GetPropertyBlock(_block);
-                _block.SetFloat(ShellCountId, activeShells);
-                _block.SetFloat(FurLengthId, bodyFurLen);
+                _block.SetFloat(NyangrakShaders.PropShellCount, activeShells);
+                _block.SetFloat(NyangrakShaders.PropFurLength, bodyFurLen);
                 rp.matProps = _block;
 
                 Graphics.RenderMeshInstanced(rp, mesh, 0, _matrices, activeShells);

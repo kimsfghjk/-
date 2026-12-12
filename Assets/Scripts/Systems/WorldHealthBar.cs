@@ -24,6 +24,12 @@ namespace Nyangrak
         public Color midHealthColor = new Color(1f, 0.8f, 0.15f, 1f);
         public Color lowHealthColor = new Color(1f, 0.22f, 0.18f, 1f);
 
+        [Header("색상 티어 임계값")]
+        [Tooltip("체력 비율이 이 값 이하로 내려가면 중간 색상으로 바뀐다.")]
+        [SerializeField] private float midHealthThreshold = 0.55f;
+        [Tooltip("체력 비율이 이 값 이하로 내려가면 위험 색상으로 바뀐다.")]
+        [SerializeField] private float lowHealthThreshold = 0.25f;
+
         [Header("빌보드")]
         public bool faceCamera = true;
 
@@ -176,7 +182,7 @@ namespace Nyangrak
         {
             if (_fillRenderer == null) return;
 
-            int tier = ratio > 0.55f ? 0 : (ratio > 0.25f ? 1 : 2);
+            int tier = ratio > midHealthThreshold ? 0 : (ratio > lowHealthThreshold ? 1 : 2);
             if (tier == _lastTier) return;
 
             _lastTier = tier;

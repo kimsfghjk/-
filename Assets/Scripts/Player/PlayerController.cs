@@ -47,6 +47,14 @@ namespace Nyangrak
         [SerializeField] private float wallJumpForwardSpeed = 6.2f;
         [SerializeField] private float wallRunCameraRoll = 11f;
         [SerializeField] private float wallRunFovBoost = 6f;
+        [SerializeField] private float minRunnableWallHeight = 2.0f;
+        [SerializeField] private float wallProbeHeight = 0.9f;
+
+        [Header("Parry & Hit Feedback")]
+        [SerializeField] private float parryInvulnDuration = 0.60f;
+        [SerializeField] private float parryStaminaRestore = 40f;
+        [SerializeField] private float perfectDodgeStaminaRestore = 35f;
+        [SerializeField] private float hitInvulnDuration = 0.25f;
 
         public float MaxHP => maxHP;
         public float CurrentHP { get; private set; }
@@ -145,6 +153,12 @@ namespace Nyangrak
 
         // Zero-GC wall-run probe overlap buffer (IsProbeOriginClear runs several times per frame).
         private readonly Collider[] _probeBuffer = new Collider[8];
+
+        /// <summary>공용 팔레트 색상(NyangrakColors)의 알파만 바꿔 재사용한다.</summary>
+        private static Color WithAlpha(Color color, float alpha)
+        {
+            return new Color(color.r, color.g, color.b, alpha);
+        }
 
         private void Awake()
         {
@@ -514,7 +528,7 @@ namespace Nyangrak
             bestHit = default;
             side = 0;
 
-            Vector3 origin = transform.position + Vector3.up * 0.9f;
+            Vector3 origin = transform.position + Vector3.up * wallProbeHeight;
             Vector3 right = transform.right;
             Vector3 forward = transform.forward;
 
@@ -549,11 +563,9 @@ namespace Nyangrak
         {
             if (hit.transform.IsChildOf(transform)) return false;
             if (Mathf.Abs(hit.normal.y) >= 0.22f) return false;
-            if (hit.collider.GetComponentInParent<IDamageable>() != null) return false;
+            if (NyangrakCollisionFilter.IsDynamicActorCollider(hit.collider)) return false;
             if (hit.collider.GetComponentInParent<CharacterController>() != null) return false;
-            if (hit.collider.GetComponentInParent<ShopNPC>() != null) return false;
-            if (hit.collider.GetComponentInParent<BottleCapPickup>() != null) return false;
-            if (hit.collider.bounds.size.y < 2.0f) return false;
+            if (hit.collider.bounds.size.y < minRunnableWallHeight) return false;
 
             // Right after a wall jump: refuse the SAME wall briefly, but allow an opposite one
             // so wall-to-wall chaining still works.
@@ -609,12 +621,12 @@ namespace Nyangrak
 
             SoundManager.Instance?.PlayWallRunStep();
             VFXHelper.SpawnWallRunSpark(wallHit.point, wallHit.normal);
-            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, wallForward, new Color(0.42f, 0.95f, 1f), 7);
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, wallForward, NyangrakColors.WallRunCyan, 7);
 
             if (_wallRunTextCooldown <= 0f)
             {
                 _wallRunTextCooldown = 0.7f;
-                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "벽 달리기!", new Color(0.42f, 0.95f, 1f), 1.15f);
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "벽 달리기!", NyangrakColors.WallRunCyan, 1.15f);
             }
 
             OnWallRunStart?.Invoke();
@@ -677,7 +689,7 @@ namespace Nyangrak
 
             // Re-verify the wall so curved walls and corners stay smooth. During a corner blend the
             // hold ray immediately tests against the NEW wall normal, so the seam is never lost.
-            Vector3 rayOrigin = transform.position + Vector3.up * 0.9f;
+            Vector3 rayOrigin = transform.position + Vector3.up * wallProbeHeight;
             Vector3 holdNormal = _cornerBlendTimer > 0f ? _wallTargetNormal : WallNormal;
             float holdDistance = _cornerBlendTimer > 0f ? wallCheckDistance + 0.75f : wallCheckDistance + 0.25f;
             bool wallHeld = Physics.Raycast(rayOrigin, -holdNormal, out RaycastHit wallHit, holdDistance, ~0, QueryTriggerInteraction.Ignore)
@@ -826,14 +838,14 @@ namespace Nyangrak
             if (_wallRunAfterimageTimer <= 0f)
             {
                 _wallRunAfterimageTimer = 0.26f;
-                VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.55f));
+                VFXHelper.SpawnAfterimage(transform.position, transform.rotation, WithAlpha(NyangrakColors.WallRunCyan, 0.55f));
             }
 
             _wallRunSpeedLineTimer -= dt;
             if (_wallRunSpeedLineTimer <= 0f)
             {
                 _wallRunSpeedLineTimer = 0.30f;
-                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, _wallRunDir, new Color(0.42f, 0.95f, 1f), 4);
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, _wallRunDir, NyangrakColors.WallRunCyan, 4);
             }
         }
 
@@ -846,7 +858,7 @@ namespace Nyangrak
             cornerHit = default;
             newForward = Vector3.zero;
 
-            Vector3 origin = transform.position + Vector3.up * 0.9f;
+            Vector3 origin = transform.position + Vector3.up * wallProbeHeight;
             bool found = Physics.Raycast(origin, _wallRunDir, out cornerHit, 1.05f, ~0, QueryTriggerInteraction.Ignore)
                 && IsRunnableWall(cornerHit)
                 && Vector3.Dot(cornerHit.normal, WallNormal) < 0.65f;
@@ -970,14 +982,14 @@ namespace Nyangrak
 
             SoundManager.Instance?.PlayWallRunStep();
             VFXHelper.SpawnWallRunSpark(newHit.point, newHit.normal);
-            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, newForward, new Color(0.42f, 0.95f, 1f), 6);
-            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.65f));
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 1.0f, newForward, NyangrakColors.WallRunCyan, 6);
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, WithAlpha(NyangrakColors.WallRunCyan, 0.65f));
             GameManager.Instance?.cameraController?.PulseFov(3.5f, 0.18f);
 
             if (rewarded && _wallRunTextCooldown <= 0f)
             {
                 _wallRunTextCooldown = 0.7f;
-                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "코너링!", new Color(0.42f, 0.95f, 1f), 1.05f);
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "코너링!", NyangrakColors.WallRunCyan, 1.05f);
             }
         }
 
@@ -1007,8 +1019,8 @@ namespace Nyangrak
             Animator?.PlayAction(CatAnimationAction.WallJump, 0.42f);
             SoundManager.Instance?.PlayWallJump();
 
-            VFXHelper.SpawnWallJumpBurst(contactPos, _lastWallNormal, new Color(0.38f, 0.96f, 1f));
-            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.40f, 0.95f, 1f, 0.72f));
+            VFXHelper.SpawnWallJumpBurst(contactPos, _lastWallNormal, NyangrakColors.WallRunCyan);
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, WithAlpha(NyangrakColors.WallRunCyan, 0.72f));
 
             GameManager.Instance?.cameraController?.PulseFov(7f, 0.24f);
             GameManager.Instance?.cameraController?.Shake(0.10f, 0.08f);
@@ -1074,8 +1086,8 @@ namespace Nyangrak
             Animator?.PlayAction(CatAnimationAction.Dodge, dodgeDuration);
             SoundManager.Instance?.PlayDodge();
             VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.2f);
-            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.4f, 0.9f, 1f, 0.7f));
-            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, _dodgeDir, new Color(0.42f, 0.95f, 1f));
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, WithAlpha(NyangrakColors.WallRunCyan, 0.7f));
+            VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, _dodgeDir, NyangrakColors.WallRunCyan);
             GameManager.Instance?.cameraController?.PulseFov(8f, 0.26f);
         }
 
@@ -1184,12 +1196,12 @@ namespace Nyangrak
             if (_parryTimer > 0f)
             {
                 _parryTimer = 0f;
-                _invulnTimer = Mathf.Max(_invulnTimer, 0.60f);
-                RestoreStamina(40f);
+                _invulnTimer = Mathf.Max(_invulnTimer, parryInvulnDuration);
+                RestoreStamina(parryStaminaRestore);
                 SoundManager.Instance?.PlayKungFuParry();
-                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(0.25f, 1f, 0.82f), 4.4f);
+                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, NyangrakColors.TaichiTeal, 4.4f);
                 VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.15f, new Color(1f, 0.92f, 0.38f), 2.8f);
-                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.4f, "태극 반격!!", new Color(0.3f, 1f, 0.84f), 1.55f);
+                VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.4f, "태극 반격!!", NyangrakColors.TaichiTeal, 1.55f);
                 GameManager.Instance?.cameraController?.PulseFov(-8f, 0.30f);
                 GameManager.Instance?.cameraController?.Shake(0.22f, 0.24f);
                 StartCoroutine(PerfectDodgeBulletTimeRoutine());
@@ -1203,7 +1215,7 @@ namespace Nyangrak
                 {
                     // ---- 저스트 회피!! (Perfect Dodge) ----
                     _perfectDodgeTriggered = true;
-                    RestoreStamina(35f);
+                    RestoreStamina(perfectDodgeStaminaRestore);
                     SoundManager.Instance?.PlayPerfectDodge();
                     VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.88f, 0.2f), 3.6f);
                     VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.1f, new Color(1f, 0.92f, 0.35f), 2.2f);
@@ -1215,20 +1227,20 @@ namespace Nyangrak
                 }
                 else
                 {
-                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "회피!", new Color(0.4f, 0.9f, 1f));
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "회피!", NyangrakColors.WallRunCyan);
                 }
                 return;
             }
 
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
-            _invulnTimer = 0.25f;
+            _invulnTimer = hitInvulnDuration;
 
             if (IsWallRunning) StopWallRun();
 
             Animator?.FlashHit();
             SoundManager.Instance?.PlayHit();
-            VFXHelper.SpawnHitSpark(hitPoint == default ? transform.position + Vector3.up : hitPoint, new Color(1f, 0.3f, 0.2f), 10);
-            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.1f, $"-{(int)amount}", new Color(1f, 0.35f, 0.25f));
+            VFXHelper.SpawnHitSpark(hitPoint == default ? transform.position + Vector3.up : hitPoint, NyangrakColors.HitRed, 10);
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.1f, $"-{(int)amount}", NyangrakColors.HitRed);
             GameManager.Instance?.cameraController?.Shake(0.22f, 0.2f);
 
             OnPlayerDamaged?.Invoke();
@@ -1270,12 +1282,12 @@ namespace Nyangrak
             if (_bulletTimeActive) yield break;
             _bulletTimeActive = true;
 
-            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale("BulletTime", 0.25f);
+            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.BulletTime, 0.25f);
             else Time.timeScale = 0.25f;
 
             yield return new WaitForSecondsRealtime(0.26f);
 
-            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("BulletTime");
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.BulletTime);
             else Time.timeScale = 1f;
             _bulletTimeActive = false;
         }
@@ -1287,7 +1299,7 @@ namespace Nyangrak
         {
             if (!_bulletTimeActive) return;
             _bulletTimeActive = false;
-            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("BulletTime");
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.BulletTime);
             else Time.timeScale = 1f;
         }
     }

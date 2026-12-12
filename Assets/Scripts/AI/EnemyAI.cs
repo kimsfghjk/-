@@ -27,6 +27,16 @@ namespace Nyangrak
         public string enemyTitle = "";
         [Tooltip("엘리트 적: 넉백/경직 저항, 격파 시 화려한 연출과 보틀캡 분산 드롭.")]
         public bool isElite = false;
+        [Tooltip("엘리트 넉백 저항 배율. 받는 넉백 속도에 곱해진다.")]
+        public float eliteKnockbackMult = 0.62f;
+        [Tooltip("엘리트 연속 경직 방지 면역 시간(초).")]
+        public float eliteStaggerImmunityDuration = 1.8f;
+
+        [Header("스트레이핑 밸런스")]
+        [Tooltip("측면 스텝 이동 속도 배율 (moveSpeed * strafeSpeedMult).")]
+        public float strafeSpeedMult = 0.52f;
+        [Tooltip("스트레이핑 유지 거리 배율 (attackRange * strafeTriggerRangeMult).")]
+        public float strafeTriggerRangeMult = 2.2f;
 
         [Header("참조")]
         public CatProceduralAnimator animator;
@@ -44,6 +54,7 @@ namespace Nyangrak
         public static readonly HashSet<EnemyAI> ActiveEnemies = new HashSet<EnemyAI>();
 
         private const float RepathInterval = 0.12f;
+        private const float RepathMoveThresholdSqr = 0.35f * 0.35f;
         private const float MissingPlayerSearchInterval = 0.5f;
 
         private readonly RaycastHit[] _wallCastHits = new RaycastHit[8];
@@ -215,7 +226,7 @@ namespace Nyangrak
                 _strafeTimer = 0f;
                 StartCoroutine(AttackRoutine());
             }
-            else if (_strafeTimer > 0f && dist <= attackRange * 2.2f)
+            else if (_strafeTimer > 0f && dist <= attackRange * strafeTriggerRangeMult)
             {
                 // 공격 직후 좌우 스텝으로 자리를 바꿔 여러 마리가 한 점에 겹치지 않게 한다.
                 FaceDirection(toPlayer, dt);
@@ -247,7 +258,7 @@ namespace Nyangrak
 
                 Vector3 target = _player.position;
                 if (Time.time >= _nextRepathTime ||
-                    (target - _lastPathTarget).sqrMagnitude > 0.1225f)
+                    (target - _lastPathTarget).sqrMagnitude > RepathMoveThresholdSqr)
                 {
                     _nextRepathTime = Time.time + RepathInterval;
                     _lastPathTarget = target;
@@ -305,10 +316,7 @@ namespace Nyangrak
                 Collider col = _wallCastHits[i].collider;
                 if (col == null) continue;
                 if (col.transform == transform || col.transform.IsChildOf(transform)) continue;
-                if (col.GetComponentInParent<IDamageable>() != null) continue;
-                if (col.GetComponentInParent<AllyCatAI>() != null) continue;
-                if (col.GetComponentInParent<ShopNPC>() != null) continue;
-                if (col.GetComponentInParent<BottleCapPickup>() != null) continue;
+                if (NyangrakCollisionFilter.IsDynamicActorCollider(col)) continue;
                 if (_wallCastHits[i].normal.y > 0.55f) continue;
 
                 return true;
@@ -327,7 +335,7 @@ namespace Nyangrak
             if (toPlayer.sqrMagnitude < 0.0001f) return;
 
             Vector3 sideDir = Vector3.Cross(Vector3.up, toPlayer.normalized) * _strafeSign;
-            MoveStep(sideDir * moveSpeed * 0.52f * dt);
+            MoveStep(sideDir * moveSpeed * strafeSpeedMult * dt);
             _strafing = true;
         }
 
@@ -455,36 +463,22 @@ namespace Nyangrak
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.4f, 0.28f), 10);
 
-            // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            // 데미지 크기에 따른 플로팅 텍스트 티어(색·크기·스파크 수)는 공용 유틸리티로 계산한다.
             int shownDamage = Mathf.Max(1, Mathf.RoundToInt(amount));
-            Color damageColor;
-            float damageScale;
-            string damageLabel;
-            if (amount >= 38f)
-            {
-                damageColor = new Color(1f, 0.82f, 0.18f);
-                damageScale = 1.42f;
-                damageLabel = $"-{shownDamage}!";
-            }
-            else if (amount >= 24f)
-            {
-                damageColor = new Color(1f, 0.92f, 0.45f);
-                damageScale = 1.20f;
-                damageLabel = $"-{shownDamage}";
-            }
-            else
-            {
-                damageColor = Color.white;
-                damageScale = 1.0f;
-                damageLabel = $"-{shownDamage}";
-            }
+            NyangrakDamageFeedback.GetDamageVisuals(
+                amount,
+                out Color damageColor,
+                out float damageScale,
+                out int sparkCount,
+                out bool isHeavyHit);
+            string damageLabel = isHeavyHit ? $"-{shownDamage}!" : $"-{shownDamage}";
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
 
             // 넉백 방향으로 스파크를 튕겨 맞은 방향을 눈으로 읽게 한다.
             if (knockbackForce.sqrMagnitude > 0.01f)
             {
                 VFXHelper.SpawnHitBurstDirectional(hitPoint, knockbackForce.normalized,
-                    new Color(1f, 0.65f, 0.25f), amount >= 25f ? 14 : 8);
+                    new Color(1f, 0.65f, 0.25f), sparkCount);
             }
 
             // 큰 데미지나 넉백을 받으면 먼지를 일으켜 타격감을 강화한다.
@@ -504,7 +498,7 @@ namespace Nyangrak
             if (isElite)
             {
                 // 엘리트는 넉백 저항으로 밀리는 거리가 짧다.
-                knockback *= 0.62f;
+                knockback *= eliteKnockbackMult;
             }
             _knockbackVelocity = Vector3.ClampMagnitude(_knockbackVelocity + knockback, maxKnockbackSpeed);
 
@@ -520,7 +514,7 @@ namespace Nyangrak
                 if (isElite)
                 {
                     // 엘리트는 연속 경직에 짧은 면역을 얻어 무한 경직당하지 않는다.
-                    _eliteStaggerImmunityTimer = 1.8f;
+                    _eliteStaggerImmunityTimer = eliteStaggerImmunityDuration;
                 }
             }
 

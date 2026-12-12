@@ -208,6 +208,7 @@ namespace Nyangrak
 
         private static readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
         private static readonly List<Texture2D> _proceduralTextures = new List<Texture2D>();
+        private static readonly HashSet<string> _warnedMissingResources = new HashSet<string>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
@@ -215,6 +216,7 @@ namespace Nyangrak
             // 플레이 모드 진입 시 남아 있을 수 있는 정적 참조를 먼저 끊는다.
             _spriteCache.Clear();
             _proceduralTextures.Clear();
+            _warnedMissingResources.Clear();
             _whiteSprite = null;
             _hazardYellowSprite = null;
             _hazardCrimsonSprite = null;
@@ -270,17 +272,17 @@ namespace Nyangrak
         public static Sprite LoadIcon(string iconName)
         {
             if (string.IsNullOrEmpty(iconName)) return null;
-            return LoadCachedSprite("UI/Icons/" + iconName);
+            return LoadCachedSprite(NyangrakResourcePaths.UiIconsPrefix + iconName, iconName);
         }
 
         /// <summary>Loads a cached character portrait from Assets/Resources/UI/Portraits/{name}.</summary>
         public static Sprite LoadPortrait(string portraitName)
         {
             if (string.IsNullOrEmpty(portraitName)) return null;
-            return LoadCachedSprite("UI/Portraits/" + portraitName);
+            return LoadCachedSprite(NyangrakResourcePaths.UiPortraitsPrefix + portraitName, portraitName);
         }
 
-        private static Sprite LoadCachedSprite(string resourcePath)
+        private static Sprite LoadCachedSprite(string resourcePath, string warnKey)
         {
             if (_spriteCache.TryGetValue(resourcePath, out Sprite cached) && cached != null) return cached;
 
@@ -295,9 +297,20 @@ namespace Nyangrak
                 }
             }
 
+            if (loaded == null) WarnMissingResourceOnce(resourcePath, warnKey);
+
             // Only cache sprites that actually resolved, so a missing icon can be retried later.
             if (loaded != null) _spriteCache[resourcePath] = loaded;
             return loaded;
+        }
+
+        /// <summary>
+        /// 누락된 아이콘/초상화 리소스에 대해 키당 1회만 경고를 남긴다. (스팸 방지, Domain Reload Off 대응)
+        /// </summary>
+        private static void WarnMissingResourceOnce(string resourcePath, string warnKey)
+        {
+            if (string.IsNullOrEmpty(warnKey) || !_warnedMissingResources.Add(warnKey)) return;
+            Debug.LogWarning($"[NyangrakUIKit] 리소스 로드 실패: Resources/{resourcePath} (키: {warnKey})");
         }
 
         // ──────────────────────────────────────────────

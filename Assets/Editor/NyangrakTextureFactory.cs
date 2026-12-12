@@ -71,11 +71,7 @@ namespace Nyangrak.EditorTools
                 GetHazardStripeAlbedo();
                 GetAwningStripeAlbedo();
 
-                string[] furStyles =
-                {
-                    "tabby_orange", "calico", "black_scar", "tuxedo",
-                    "grey_tabby", "boss_tiger", "pollock_scales"
-                };
+                string[] furStyles = NyangrakRigNames.AllFurStyles;
                 for (int i = 0; i < furStyles.Length; i++)
                 {
                     GetCatFurTexture(furStyles[i]);
@@ -1143,36 +1139,29 @@ namespace Nyangrak.EditorTools
 
         private static string NormalizeFurStyle(string style)
         {
-            if (string.IsNullOrEmpty(style)) return "grey_tabby";
+            if (string.IsNullOrEmpty(style)) return NyangrakRigNames.FurStyleGreyTabby;
             string key = style.Trim().ToLowerInvariant();
-            switch (key)
+            string[] knownStyles = NyangrakRigNames.AllFurStyles;
+            for (int i = 0; i < knownStyles.Length; i++)
             {
-                case "tabby_orange":
-                case "calico":
-                case "black_scar":
-                case "tuxedo":
-                case "grey_tabby":
-                case "boss_tiger":
-                case "pollock_scales":
-                    return key;
-                default:
-                    Debug.LogWarning("[NyangrakTextureFactory] Unknown fur style '" + style +
-                                     "', falling back to grey_tabby.");
-                    return "grey_tabby";
+                if (knownStyles[i] == key) return key;
             }
+            Debug.LogWarning("[NyangrakTextureFactory] Unknown fur style '" + style +
+                             "', falling back to " + NyangrakRigNames.FurStyleGreyTabby + ".");
+            return NyangrakRigNames.FurStyleGreyTabby;
         }
 
         private static Color[] BuildFurPixels(string style)
         {
             switch (style)
             {
-                case "tabby_orange": return BuildTabbyOrangeFur();
-                case "calico": return BuildCalicoFur();
-                case "black_scar": return BuildBlackScarFur();
-                case "tuxedo": return BuildTuxedoFur();
-                case "grey_tabby": return BuildGreyTabbyFur();
-                case "boss_tiger": return BuildBossTigerFur();
-                case "pollock_scales": return BuildPollockFur();
+                case NyangrakRigNames.FurStyleTabbyOrange: return BuildTabbyOrangeFur();
+                case NyangrakRigNames.FurStyleCalico: return BuildCalicoFur();
+                case NyangrakRigNames.FurStyleBlackScar: return BuildBlackScarFur();
+                case NyangrakRigNames.FurStyleTuxedo: return BuildTuxedoFur();
+                case NyangrakRigNames.FurStyleGreyTabby: return BuildGreyTabbyFur();
+                case NyangrakRigNames.FurStyleBossTiger: return BuildBossTigerFur();
+                case NyangrakRigNames.FurStylePollockScales: return BuildPollockFur();
                 default: return BuildGreyTabbyFur();
             }
         }

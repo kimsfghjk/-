@@ -41,12 +41,10 @@ namespace Nyangrak
         private static readonly List<VfxFlashLight> _activeFlashLights =
             new List<VfxFlashLight>(MaxActiveFlashLights);
 
-        // Cached shader property ids (HasProperty/SetColor by id avoids string hashing).
-        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
-        private static readonly int ColorId = Shader.PropertyToID("_Color");
-        private static readonly int TintColorId = Shader.PropertyToID("_TintColor");
-        private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
-        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        // 셰이더 프로퍼티 ID는 NyangrakShaders.Prop* 단일 진실원을 사용한다 (HasProperty/SetColor by id).
+        // 중복 경고 방지 캐시: 누락 Kenney 텍스처와 에러 셰이더 폴백은 세션당 한 번만 알린다.
+        private static readonly HashSet<string> _warnedMissingTextures = new HashSet<string>();
+        private static bool _warnedErrorShaderFallback;
 
         /// <summary>Domain Reload 비활성화 환경에서도 모든 정적 캐시를 초기 상태로 되돌린다.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -56,6 +54,8 @@ namespace Nyangrak
             _sharedParticleMaterials.Clear();
             _primitiveMeshes.Clear();
             _activeFlashLights.Clear();
+            _warnedMissingTextures.Clear();
+            _warnedErrorShaderFallback = false;
 
             _floatingFont = null;
             _softCircleTexture = null;
@@ -79,12 +79,13 @@ namespace Nyangrak
         {
             if (_litShader != null) return _litShader;
 
-            _litShader = Shader.Find("Universal Render Pipeline/Lit");
-            if (_litShader == null) _litShader = Shader.Find("Universal Render Pipeline/Simple Lit");
-            if (_litShader == null) _litShader = Shader.Find("Standard");
+            _litShader = Shader.Find(NyangrakShaders.UrpLitShaderName);
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UrpSimpleLitShaderName);
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.StandardShaderName);
             if (_litShader == null) _litShader = Shader.Find("Legacy Shaders/Diffuse");
             if (_litShader == null) _litShader = Shader.Find("Unlit/Color");
-            if (_litShader == null) _litShader = Shader.Find("Hidden/InternalErrorShader");
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
+            WarnIfErrorShaderFallback(_litShader, "Lit");
             return _litShader;
         }
 
@@ -92,10 +93,11 @@ namespace Nyangrak
         {
             if (_unlitShader != null) return _unlitShader;
 
-            _unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+            _unlitShader = Shader.Find(NyangrakShaders.UrpUnlitShaderName);
             if (_unlitShader == null) _unlitShader = Shader.Find("Sprites/Default");
             if (_unlitShader == null) _unlitShader = Shader.Find("Unlit/Color");
-            if (_unlitShader == null) _unlitShader = Shader.Find("Hidden/InternalErrorShader");
+            if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
+            WarnIfErrorShaderFallback(_unlitShader, "Unlit");
             return _unlitShader;
         }
 
@@ -103,15 +105,26 @@ namespace Nyangrak
         {
             if (_particlesUnlitShader != null) return _particlesUnlitShader;
 
-            _particlesUnlitShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            _particlesUnlitShader = Shader.Find(NyangrakShaders.UrpParticlesUnlitShaderName);
             if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find("Sprites/Default");
             if (_particlesUnlitShader == null)
                 _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
             if (_particlesUnlitShader == null)
                 _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Additive");
             if (_particlesUnlitShader == null)
-                _particlesUnlitShader = Shader.Find("Hidden/InternalErrorShader");
+                _particlesUnlitShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
+            WarnIfErrorShaderFallback(_particlesUnlitShader, "Particles/Unlit");
             return _particlesUnlitShader;
+        }
+
+        /// <summary>모든 폴백이 실패해 InternalErrorShader까지 내려왔으면 세션당 한 번만 경고한다.</summary>
+        private static void WarnIfErrorShaderFallback(Shader shader, string purpose)
+        {
+            if (_warnedErrorShaderFallback || shader == null) return;
+            if (shader.name != NyangrakShaders.InternalErrorShaderName) return;
+
+            _warnedErrorShaderFallback = true;
+            Debug.LogWarning($"[VFXHelper] '{purpose}'용 셰이더를 찾지 못해 InternalErrorShader로 폴백했습니다. Graphics Settings의 Always Included Shaders 등록을 확인하세요.");
         }
 
         // ------------------------------------------------------------------
@@ -219,7 +232,12 @@ namespace Nyangrak
                 return cached;
             }
 
-            Texture2D texture = Resources.Load<Texture2D>("VFX/Kenney/" + name);
+            Texture2D texture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxKenneyPrefix + name);
+            if (texture == null && _warnedMissingTextures.Add(name))
+            {
+                // 폴백 텍스처로 덮이더라도 누락 사실을 남겨 오타/삭제 에셋을 즉시 드러낸다.
+                Debug.LogWarning($"[VFXHelper] Missing Kenney texture: {NyangrakResourcePaths.VfxKenneyPrefix}{name} (using procedural fallback)");
+            }
             _kenneyTextures[name] = texture;
             return texture != null ? texture : fallback;
         }
@@ -411,7 +429,7 @@ namespace Nyangrak
             ParticleSystem ps = go.AddComponent<ParticleSystem>();
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
-            Color leafGreen = new Color(0.30f, 1f, 0.42f);
+            Color leafGreen = NyangrakColors.HealGreen;
             Color warmGold = new Color(1f, 0.86f, 0.25f);
 
             ParticleSystem.MainModule main = ps.main;
@@ -1073,7 +1091,7 @@ namespace Nyangrak
             Vector3 normal = wallNormal.sqrMagnitude > 0.0001f ? wallNormal.normalized : Vector3.up;
 
             Color warmGold = new Color(1f, 0.82f, 0.35f);
-            Color coolCyan = new Color(0.42f, 0.95f, 1f);
+            Color coolCyan = NyangrakColors.WallRunCyan;
 
             GameObject go = new GameObject("VFX_WallRunSpark");
             go.transform.position = pos;
@@ -2184,9 +2202,12 @@ namespace Nyangrak
         {
             if (material == null) return;
 
-            if (material.HasProperty(BaseColorId)) material.SetColor(BaseColorId, color);
-            else if (material.HasProperty(ColorId)) material.SetColor(ColorId, color);
-            else if (material.HasProperty(TintColorId)) material.SetColor(TintColorId, color);
+            if (material.HasProperty(NyangrakShaders.PropBaseColor))
+                material.SetColor(NyangrakShaders.PropBaseColor, color);
+            else if (material.HasProperty(NyangrakShaders.PropColor))
+                material.SetColor(NyangrakShaders.PropColor, color);
+            else if (material.HasProperty(NyangrakShaders.PropTintColor))
+                material.SetColor(NyangrakShaders.PropTintColor, color);
         }
 
         private static void ConfigureParticleRenderer(GameObject go, bool additive, string texName)
@@ -2490,8 +2511,10 @@ namespace Nyangrak
 
             if (texture != null)
             {
-                if (material.HasProperty(BaseMapId)) material.SetTexture(BaseMapId, texture);
-                if (material.HasProperty(MainTexId)) material.SetTexture(MainTexId, texture);
+                if (material.HasProperty(NyangrakShaders.PropBaseMap))
+                    material.SetTexture(NyangrakShaders.PropBaseMap, texture);
+                if (material.HasProperty(NyangrakShaders.PropMainTex))
+                    material.SetTexture(NyangrakShaders.PropMainTex, texture);
             }
 
             if (material.HasProperty("_Surface")) material.SetFloat("_Surface", 1f);

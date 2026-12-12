@@ -24,7 +24,6 @@ namespace Nyangrak.EditorTools
         private const string KittyFurMeshPath = "Assets/Art/StrayCat/Kitty_Fur.asset";
         private const string KittyControllerPath = "Assets/Art/StrayCat/Animations/Kitty.controller";
         private const string CatCollarMeshPath = "Assets/Art/StrayCat/CatCollar.asset";
-        private const string CatFurShaderName = "StrayGodHand/CatFur";
 
         private static readonly Dictionary<string, Material> MatCache = new Dictionary<string, Material>();
         private static Sprite _whiteSprite;
@@ -143,7 +142,7 @@ namespace Nyangrak.EditorTools
                 new Vector3(79f, 0.02f, 3f),
                 Quaternion.Euler(0f, -90f, 0f),
                 new Vector3(2.05f, 1.85f, 1.98f),
-                "boss_tiger",
+                NyangrakRigNames.FurStyleBossTiger,
                 new Color(0.98f, 0.89f, 0.70f),
                 new Color(1f, 0.72f, 0.12f),
                 CatAccessoryStyle.BossDtungho,
@@ -159,10 +158,10 @@ namespace Nyangrak.EditorTools
                 phase2Banner: "뚱호가 도핑 츄르를 빨았다!! 호위대 소환 & 광폭화!!");
 
             EnemyAI bossSummon1 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon1", new Vector3(76f, 0.02f, 10.5f),
-                "tuxedo", Color.white, new Color(0.98f, 0.98f, 1f), new Color(0.3f, 0.85f, 1f), CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, new Color(0.98f, 0.98f, 1f), new Color(0.3f, 0.85f, 1f), CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI bossSummon2 = BuildEnemyCat(charsRoot.transform, "Z5_Boss_Summon2", new Vector3(76f, 0.02f, -4.5f),
-                "black_scar", new Color(0.85f, 0.86f, 0.92f), new Color(0.32f, 0.32f, 0.36f), new Color(1f, 0.25f, 0.15f), CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, new Color(0.85f, 0.86f, 0.92f), new Color(0.32f, 0.32f, 0.36f), new Color(1f, 0.25f, 0.15f), CatAccessoryStyle.ScarredThug,
                 scale: 1.06f, maxHp: 110f, damage: 13f, speed: 4.7f, caps: 10, isElite: false, title: "", isZone1Enemy: false, yaw: -90f).GetComponent<EnemyAI>();
             bossSummon1.gameObject.SetActive(false);
             bossSummon2.gameObject.SetActive(false);
@@ -172,7 +171,7 @@ namespace Nyangrak.EditorTools
             BuildBossArenaTrigger(envRoot.transform, finalBoss);
 
             // 10. Complete UI Canvas (Title, HUD, Shop, Boss Bar, Victory, Game Over)
-            BuildUICanvas();
+            BuildUICanvas(finalBoss.maxHP);
 
             // 10.5 Save scene to disk BEFORE baking NavMesh so Unity never opens
             // the modal "The untitled scene needs saving" dialog, then save again with NavMesh linked.
@@ -251,8 +250,19 @@ namespace Nyangrak.EditorTools
 
             string path = $"{MatFolder}/{name}.mat";
             Material mat = AssetDatabase.LoadAssetAtPath<Material>(path);
-            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
-            if (shader == null) shader = Shader.Find("Standard");
+            Shader shader = Shader.Find(NyangrakShaders.UrpLitShaderName);
+            if (shader == null)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] " + NyangrakShaders.UrpLitShaderName +
+                                 " 셰이더를 찾지 못해 " + NyangrakShaders.StandardShaderName + "로 폴백합니다.");
+                shader = Shader.Find(NyangrakShaders.StandardShaderName);
+            }
+            if (shader == null)
+            {
+                Debug.LogError("[NyangrakSceneBuilder] 표준 셰이더를 전혀 찾지 못했습니다: " +
+                               NyangrakShaders.UrpLitShaderName + " / " + NyangrakShaders.StandardShaderName);
+                shader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
+            }
 
             if (mat == null)
             {
@@ -309,7 +319,7 @@ namespace Nyangrak.EditorTools
         private static void SetupLightingAndAtmosphere()
         {
             // Sunset Procedural Skybox
-            Shader skyShader = Shader.Find("Skybox/Procedural");
+            Shader skyShader = Shader.Find(NyangrakShaders.SkyboxProceduralShaderName);
             if (skyShader != null)
             {
                 string skyPath = $"{MatFolder}/SunsetSkybox.mat";
@@ -332,6 +342,11 @@ namespace Nyangrak.EditorTools
                 if (skyMat.HasProperty("_Exposure")) skyMat.SetFloat("_Exposure", 1.3f);
                 EditorUtility.SetDirty(skyMat);
                 RenderSettings.skybox = skyMat;
+            }
+            else
+            {
+                Debug.LogError("[NyangrakSceneBuilder] Skybox 셰이더를 찾지 못했습니다: " +
+                               NyangrakShaders.SkyboxProceduralShaderName);
             }
 
             RenderSettings.ambientMode = AmbientMode.Trilight;
@@ -1270,7 +1285,7 @@ namespace Nyangrak.EditorTools
         {
             Material stallWood = GetMat("StallWood_PBR", Color.white, 0f, 0.28f, null, NyangrakTextureFactory.GetWoodCrateAlbedo());
             Material awningMat = GetMat("StallAwning_PBR", Color.white, 0f, 0.25f, new Color(0.18f, 0.05f, 0.04f), NyangrakTextureFactory.GetAwningStripeAlbedo(), null, new Vector2(2f, 1f));
-            Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.12f, 0.08f, 0.02f), NyangrakTextureFactory.GetCatFurTexture("pollock_scales"));
+            Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.12f, 0.08f, 0.02f), NyangrakTextureFactory.GetCatFurTexture(NyangrakRigNames.FurStylePollockScales));
             Material tunaMat = GetMat("TunaCan_PBR", Color.white, 0.55f, 0.68f, null, NyangrakTextureFactory.GetTunaCanLabelTexture());
             Material darkSteel = GetMat("DarkSteel", new Color(0.16f, 0.17f, 0.20f), 0.75f, 0.52f);
             Material bulbMat = GetMat("StallBulbGlow", new Color(1f, 0.88f, 0.55f), 0f, 0.9f, new Color(2.8f, 2.0f, 0.9f));
@@ -1346,7 +1361,7 @@ namespace Nyangrak.EditorTools
                 npcName,
                 npcPos,
                 new Vector3(1.04f, 1.04f, 1.04f),
-                "grey_tabby",
+                NyangrakRigNames.FurStyleGreyTabby,
                 Color.white,
                 new Color(0.95f, 0.95f, 0.97f),
                 new Color(0.95f, 0.82f, 0.2f),
@@ -1392,23 +1407,23 @@ namespace Nyangrak.EditorTools
             z1.nextWaveDelay = 1.6f;
 
             EnemyAI z1w1_1 = BuildEnemyCat(charsRoot, "Z1_W1_Calico", new Vector3(-2.1f, 0.02f, 9.8f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
             EnemyAI z1w1_2 = BuildEnemyCat(charsRoot, "Z1_W1_Black", new Vector3(2.2f, 0.02f, 14.8f),
-                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.02f, maxHp: 85f, damage: 10f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
             EnemyAI z1w1_3 = BuildEnemyCat(charsRoot, "Z1_W1_Tuxedo", new Vector3(-0.2f, 0.02f, 19.4f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.04f, maxHp: 90f, damage: 11f, speed: 3.9f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
 
             EnemyAI z1w2_1 = BuildEnemyCat(charsRoot, "Z1_W2_Scout", new Vector3(-2.6f, 0.02f, 21.8f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 0.98f, maxHp: 85f, damage: 10f, speed: 4.8f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
             EnemyAI z1w2_2 = BuildEnemyCat(charsRoot, "Z1_W2_Bruiser", new Vector3(0.0f, 0.02f, 22.4f),
-                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.16f, maxHp: 125f, damage: 13f, speed: 3.6f, caps: 8, yaw: 180f).GetComponent<EnemyAI>();
             EnemyAI z1w2_3 = BuildEnemyCat(charsRoot, "Z1_W2_Flanker", new Vector3(2.6f, 0.02f, 21.6f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.02f, maxHp: 95f, damage: 11f, speed: 4.5f, caps: 7, yaw: 180f).GetComponent<EnemyAI>();
             z1w2_1.gameObject.SetActive(false);
             z1w2_2.gameObject.SetActive(false);
@@ -1451,29 +1466,29 @@ namespace Nyangrak.EditorTools
             z3.nextWaveDelay = 1.8f;
 
             EnemyAI z3w1_1 = BuildEnemyCat(charsRoot, "Z3_W1_Fast1", new Vector3(29.5f, 0.02f, 37.5f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w1_2 = BuildEnemyCat(charsRoot, "Z3_W1_Fast2", new Vector3(30.5f, 0.02f, 29.5f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.00f, maxHp: 95f, damage: 12f, speed: 4.9f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w1_3 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser1", new Vector3(39.5f, 0.02f, 36.5f),
-                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w1_4 = BuildEnemyCat(charsRoot, "Z3_W1_Bruiser2", new Vector3(40.5f, 0.02f, 30.0f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.15f, maxHp: 135f, damage: 14f, speed: 3.7f, caps: 8, yaw: -90f).GetComponent<EnemyAI>();
 
             EnemyAI z3w2_1 = BuildEnemyCat(charsRoot, "Z3_W2_Guard1", new Vector3(45.0f, 0.02f, 37.5f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w2_2 = BuildEnemyCat(charsRoot, "Z3_W2_Guard2", new Vector3(45.0f, 0.02f, 29.0f),
-                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.04f, maxHp: 110f, damage: 13f, speed: 4.2f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w2_3 = BuildEnemyCat(charsRoot, "Z3_W2_Guard3", new Vector3(36.0f, 0.02f, 27.8f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.06f, maxHp: 115f, damage: 13f, speed: 4.3f, caps: 7, yaw: -90f).GetComponent<EnemyAI>();
             EnemyAI z3w2_elite = BuildEnemyCat(charsRoot, "Z3_W2_EliteCaptain", new Vector3(44.5f, 0.02f, 33.5f),
-                "tuxedo", Color.white, tuxBelly, new Color(1f, 0.78f, 0.15f), CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, new Color(1f, 0.78f, 0.15f), CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.34f, maxHp: 250f, damage: 17f, speed: 4.3f, caps: 18, isElite: true, title: "철권 턱시도", yaw: -90f).GetComponent<EnemyAI>();
 
             foreach (EnemyAI e in new[] { z3w1_1, z3w1_2, z3w1_3, z3w1_4, z3w2_1, z3w2_2, z3w2_3, z3w2_elite })
@@ -1516,13 +1531,13 @@ namespace Nyangrak.EditorTools
             z4.nextWaveDelay = 2.0f;
 
             EnemyAI z4w1_1 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol1", new Vector3(39.5f, 0.02f, 15.5f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
             EnemyAI z4w1_2 = BuildEnemyCat(charsRoot, "Z4_W1_Patrol2", new Vector3(46.5f, 0.02f, 13.0f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.06f, maxHp: 115f, damage: 14f, speed: 4.6f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
             EnemyAI z4w1_3 = BuildEnemyCat(charsRoot, "Z4_W1_Heavy", new Vector3(43.0f, 0.02f, 9.0f),
-                "black_scar", blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
+                NyangrakRigNames.FurStyleBlackScar, blackFur, blackBelly, blackEye, CatAccessoryStyle.ScarredThug,
                 scale: 1.20f, maxHp: 150f, damage: 15f, speed: 3.9f, caps: 10, yaw: 0f).GetComponent<EnemyAI>();
 
             BossAI miniBossKami = BuildBossCat(
@@ -1531,7 +1546,7 @@ namespace Nyangrak.EditorTools
                 new Vector3(43.0f, 0.02f, 1.5f),
                 Quaternion.identity,
                 new Vector3(1.58f, 1.50f, 1.56f),
-                "black_scar",
+                NyangrakRigNames.FurStyleBlackScar,
                 blackBelly,
                 new Color(1f, 0.22f, 0.16f),
                 CatAccessoryStyle.ScarredThug,
@@ -1545,12 +1560,13 @@ namespace Nyangrak.EditorTools
                 bottleCapDrop: 30,
                 introBanner: "중간 보스 '행동대장 까미' 출현!! 네온 골목의 수문장!",
                 phase2Banner: "행동대장 까미가 폭주했다!! 날카로운 발톱 돌진을 피하라!");
+            miniBossKami.portraitResourceName = string.Empty;
 
             EnemyAI z4w2_1 = BuildEnemyCat(charsRoot, "Z4_W2_Escort1", new Vector3(38.5f, 0.02f, 4.0f),
-                "calico", calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
+                NyangrakRigNames.FurStyleCalico, calicoFur, calicoBelly, calicoEye, CatAccessoryStyle.PunkCollar,
                 scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
             EnemyAI z4w2_2 = BuildEnemyCat(charsRoot, "Z4_W2_Escort2", new Vector3(47.5f, 0.02f, 4.0f),
-                "tuxedo", Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
+                NyangrakRigNames.FurStyleTuxedo, Color.white, tuxBelly, tuxEye, CatAccessoryStyle.TuxedoBowTie,
                 scale: 1.04f, maxHp: 105f, damage: 13f, speed: 4.3f, caps: 8, yaw: 0f).GetComponent<EnemyAI>();
 
             foreach (EnemyAI e in new[] { z4w1_1, z4w1_2, z4w1_3, z4w2_1, z4w2_2 })
@@ -1580,7 +1596,7 @@ namespace Nyangrak.EditorTools
                 "Player_Nabi",
                 pos,
                 new Vector3(1.08f, 1.08f, 1.08f),
-                "tabby_orange",
+                NyangrakRigNames.FurStyleTabbyOrange,
                 Color.white,
                 new Color(0.99f, 0.93f, 0.82f),
                 new Color(0.88f, 0.65f, 0.18f),
@@ -1747,7 +1763,7 @@ namespace Nyangrak.EditorTools
                 "AllyBoxCatTemplate",
                 new Vector3(0f, -20f, 0f),
                 new Vector3(0.78f, 0.78f, 0.78f),
-                "grey_tabby",
+                NyangrakRigNames.FurStyleGreyTabby,
                 Color.white,
                 Color.white,
                 new Color(1f, 0.88f, 0.2f),
@@ -1825,10 +1841,10 @@ namespace Nyangrak.EditorTools
         private static Material CreateCatFurMaterial(string name, string furStyle, Color irisColor)
         {
             string path = $"{MatFolder}/CatFur_{name}.mat";
-            Shader shader = Shader.Find(CatFurShaderName);
+            Shader shader = Shader.Find(NyangrakShaders.CatFurShaderName);
             if (shader == null)
             {
-                Debug.LogError("[NyangrakSceneBuilder] Shader not found: " + CatFurShaderName);
+                Debug.LogError("[NyangrakSceneBuilder] Shader not found: " + NyangrakShaders.CatFurShaderName);
                 return GetMat($"Fallback_{name}", Color.gray);
             }
 
@@ -1852,38 +1868,38 @@ namespace Nyangrak.EditorTools
 
             switch (furStyle)
             {
-                case "tabby_orange": // 나비: 치즈 태비 (Mozzi 스타일! 주황+흰양말+흰가슴+흰꼬리끝)
+                case NyangrakRigNames.FurStyleTabbyOrange: // 나비: 치즈 태비 (Mozzi 스타일! 주황+흰양말+흰가슴+흰꼬리끝)
                     colA = new Color(0.95f, 0.62f, 0.26f);
                     colB = new Color(0.76f, 0.38f, 0.12f);
                     stripe = 0.75f; freq = 102f; warp = 3.5f;
                     chest = 0.9f; belly = 0.65f; paws = 1f; muzzle = 0.5f; tailTip = 1f; seed = 2f; eyeScale = 1.15f;
                     break;
-                case "calico": // 삼색불량냥 (Simba 스타일: 크림+주황얼룩+진갈줄무늬)
+                case NyangrakRigNames.FurStyleCalico: // 삼색불량냥 (Simba 스타일: 크림+주황얼룩+진갈줄무늬)
                     colA = new Color(0.76f, 0.68f, 0.58f);
                     colB = new Color(0.24f, 0.18f, 0.14f);
                     colP = new Color(0.92f, 0.50f, 0.16f);
                     stripe = 0.58f; freq = 105f; warp = 4.2f; patch = 0.92f;
                     chest = 0.7f; belly = 0.8f; paws = 0.9f; muzzle = 0.55f; seed = 4f; eyeScale = 1.05f;
                     break;
-                case "black_scar": // 까만골목냥: 시크한 다크 차콜 올블랙
+                case NyangrakRigNames.FurStyleBlackScar: // 까만골목냥: 시크한 다크 차콜 올블랙
                     colA = new Color(0.09f, 0.09f, 0.11f);
                     colB = new Color(0.03f, 0.03f, 0.04f);
                     stripe = 0.25f; freq = 115f; warp = 2.8f;
                     chest = 0.25f; paws = 0f; muzzle = 0f; seed = 7f; eyeScale = 1.12f;
                     break;
-                case "tuxedo": // 턱시도깡패냥 (Ggami 스타일!)
+                case NyangrakRigNames.FurStyleTuxedo: // 턱시도깡패냥 (Ggami 스타일!)
                     colA = new Color(0.05f, 0.05f, 0.06f);
                     colB = new Color(0.05f, 0.05f, 0.06f);
                     stripe = 0f;
                     chest = 1f; belly = 1f; paws = 1f; muzzle = 1f; blaze = 1f; seed = 3f; eyeScale = 1.25f;
                     break;
-                case "grey_tabby": // 양말이 (회색 고등어 태비 + 완벽한 흰 양말!)
+                case NyangrakRigNames.FurStyleGreyTabby: // 양말이 (회색 고등어 태비 + 완벽한 흰 양말!)
                     colA = new Color(0.50f, 0.46f, 0.42f);
                     colB = new Color(0.14f, 0.12f, 0.11f);
                     stripe = 0.92f; freq = 118f; warp = 3.0f;
                     chest = 0.75f; belly = 0.5f; paws = 1f; muzzle = 0.6f; tailTip = 0.8f; seed = 5f; eyeScale = 1.08f;
                     break;
-                case "boss_tiger": // 최종 보스 뚱호: 강렬한 호랑이 치즈 줄무늬!
+                case NyangrakRigNames.FurStyleBossTiger: // 최종 보스 뚱호: 강렬한 호랑이 치즈 줄무늬!
                     colA = new Color(0.95f, 0.48f, 0.14f);
                     colB = new Color(0.11f, 0.06f, 0.04f);
                     stripe = 1.0f; freq = 128f; warp = 3.8f;
@@ -1957,8 +1973,7 @@ namespace Nyangrak.EditorTools
             GameObject fbxPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(KittyFbxPath);
             Mesh collarMesh = AssetDatabase.LoadAssetAtPath<Mesh>(CatCollarMeshPath);
 
-            Material furMat = CreateCatFurMaterial(name, furStyle, irisColor);
-            Material whiskerMat = GetMat("CatWhisker_White", new Color(0.96f, 0.96f, 0.96f), 0f, 0.3f, new Color(0.2f, 0.2f, 0.2f));
+            Material furMat = CreateCatFurMaterial(name, furStyle, irisColor);            Material whiskerMat = GetMat("CatWhisker_White", new Color(0.96f, 0.96f, 0.96f), 0f, 0.3f, new Color(0.2f, 0.2f, 0.2f));
             Material darkMat = GetMat("CatDark_PBR", new Color(0.06f, 0.06f, 0.08f), 0.15f, 0.75f);
             Material eyeWhiteMat = GetMat("CatEyeWhite", Color.white, 0f, 0.85f);
             Material scarfMat = GetMat("NabiHeroScarf", new Color(0.88f, 0.14f, 0.12f), 0f, 0.32f, new Color(0.15f, 0.01f, 0.01f));
@@ -1993,7 +2008,7 @@ namespace Nyangrak.EditorTools
             headPivot.transform.localPosition = new Vector3(0f, 0.48f, 0.01f);
 
             // High-quality skinned Kitty_001 Head (eyes, ears, jaw, muzzle, CatFur shader!)
-            const float headScale = 3.55f;
+            const float headScale = NyangrakShaders.BodyToKittyHeadScale;
 
             Animator unityAnim = null;
             Transform skull = null;
@@ -2012,7 +2027,7 @@ namespace Nyangrak.EditorTools
             else
             {
                 GameObject kittyHeadInst = (GameObject)PrefabUtility.InstantiatePrefab(fbxPrefab);
-                kittyHeadInst.name = "Mesh_KittyHead";
+                kittyHeadInst.name = NyangrakRigNames.HeadMeshRoot;
                 kittyHeadInst.transform.SetParent(headPivot.transform, false);
                 kittyHeadInst.transform.localPosition = new Vector3(0f, -0.192f * headScale, -0.138f * headScale);
                 kittyHeadInst.transform.localRotation = Quaternion.identity;
@@ -2037,10 +2052,10 @@ namespace Nyangrak.EditorTools
                 // Back-head suture cap: seals the open rear seam left by the head-only extraction.
                 CreateMeshPart(_bipedalBackHeadCapMesh, headPivot.transform, "BackHeadCap", new Vector3(0f, 0.165f, -0.028f), Quaternion.identity, Vector3.one, furMat, false, false);
 
-                skull = FindDeep(kittyHeadInst.transform, "scull");
-                jaw = FindDeep(kittyHeadInst.transform, "jaw");
-                earL = FindDeep(kittyHeadInst.transform, "ear.L");
-                earR = FindDeep(kittyHeadInst.transform, "ear.R");
+                skull = FindDeep(kittyHeadInst.transform, NyangrakRigNames.BoneSkull);
+                jaw = FindDeep(kittyHeadInst.transform, NyangrakRigNames.BoneJaw);
+                earL = FindDeep(kittyHeadInst.transform, NyangrakRigNames.BoneEarLeft);
+                earR = FindDeep(kittyHeadInst.transform, NyangrakRigNames.BoneEarRight);
 
                 s = smr != null ? smr.transform.lossyScale.x : headScale * bodyScale.x;
                 BaseRot = smr != null ? smr.transform.rotation : kittyHeadInst.transform.rotation;
@@ -2114,7 +2129,7 @@ namespace Nyangrak.EditorTools
             GameObject pollockWeapon = null;
             if (hasPollockSlot)
             {
-                Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.14f, 0.09f, 0.02f), NyangrakTextureFactory.GetCatFurTexture("pollock_scales"));
+                Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.14f, 0.09f, 0.02f), NyangrakTextureFactory.GetCatFurTexture(NyangrakRigNames.FurStylePollockScales));
                 pollockWeapon = new GameObject("PollockBatVisual");
                 pollockWeapon.transform.SetParent(armRForearm.transform, false);
                 pollockWeapon.transform.localPosition = new Vector3(0.01f, -0.19f, 0.05f);
@@ -2324,7 +2339,7 @@ namespace Nyangrak.EditorTools
         }
 
         // ==================== UI BUILDER ====================
-        private static void BuildUICanvas()
+        private static void BuildUICanvas(float finalBossMaxHP)
         {
             GameObject esObj = new GameObject("EventSystem");
             esObj.AddComponent<EventSystem>();
@@ -2360,9 +2375,9 @@ namespace Nyangrak.EditorTools
 
             GameObject skillBar = CreatePanel(hudRoot.transform, "SkillBar", new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-28f, 24f), new Vector2(610f, 128f), new Color(0.08f, 0.08f, 0.12f, 0.78f));
 
-            CreateSkillSlot(skillBar.transform, "Skill_Q", "Q", "냥냥난무", new Color(0.95f, 0.55f, 0.15f), new Vector2(18f, 16f), krFont, out hud.qCooldownOverlay, out hud.qCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_E", "E", "레이저", new Color(0.92f, 0.2f, 0.25f), new Vector2(130f, 16f), krFont, out hud.eCooldownOverlay, out hud.eCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_R", "R", "배치기", new Color(0.2f, 0.65f, 0.95f), new Vector2(242f, 16f), krFont, out hud.rCooldownOverlay, out hud.rCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_Q", NyangrakGameplayRules.KeyLabelFlurry, "냥냥난무", new Color(0.95f, 0.55f, 0.15f), new Vector2(18f, 16f), krFont, out hud.qCooldownOverlay, out hud.qCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_E", NyangrakGameplayRules.KeyLabelLaser, "레이저", new Color(0.92f, 0.2f, 0.25f), new Vector2(130f, 16f), krFont, out hud.eCooldownOverlay, out hud.eCooldownText);
+            CreateSkillSlot(skillBar.transform, "Skill_R", NyangrakGameplayRules.KeyLabelSlam, "배치기", new Color(0.2f, 0.65f, 0.95f), new Vector2(242f, 16f), krFont, out hud.rCooldownOverlay, out hud.rCooldownText);
 
             GameObject fSlot = CreatePanel(skillBar.transform, "Skill_F", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(354f, 16f), new Vector2(124f, 96f), new Color(0.18f, 0.12f, 0.24f, 0.95f));
             GameObject fGlowObj = CreateUIObject("FReadyGlow", fSlot.transform);
@@ -2382,16 +2397,17 @@ namespace Nyangrak.EditorTools
             hud.fGaugeFill.fillAmount = 0f;
             hud.fGaugeFill.color = new Color(1f, 0.55f, 0.1f, 0.85f);
 
-            hud.fGaugeText = CreateCenteredText(fSlot.transform, "FGaugeText", "[F] 냥떼습격\n0%", krFont, 18, FontStyle.Bold, Color.white);
+            hud.fGaugeText = CreateCenteredText(fSlot.transform, "FGaugeText", $"[{NyangrakGameplayRules.KeyLabelUltimate}] 냥떼습격\n0%", krFont, 18, FontStyle.Bold, Color.white);
 
             GameObject tunaSlot = CreatePanel(skillBar.transform, "Item_Tuna", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(490f, 16f), new Vector2(104f, 96f), new Color(0.12f, 0.32f, 0.45f, 0.92f));
-            hud.tunaCanText = CreateCenteredText(tunaSlot.transform, "TunaText", "[1] 참치캔\nx1", krFont, 18, FontStyle.Bold, new Color(0.75f, 1f, 0.85f));
+            hud.tunaCanText = CreateCenteredText(tunaSlot.transform, "TunaText", $"[{NyangrakGameplayRules.KeyLabelTuna}] 참치캔\nx1", krFont, 18, FontStyle.Bold, new Color(0.75f, 1f, 0.85f));
 
             GameObject bossRoot = CreatePanel(hudRoot.transform, "BossHPBar", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(760f, 92f), new Color(0.14f, 0.05f, 0.08f, 0.88f));
             hud.bossBarRoot = bossRoot;
             hud.bossNameText = CreateLabel(bossRoot.transform, "BossName", "최종 보스 '뚱호'", krFont, 24, FontStyle.Bold, new Color(1f, 0.78f, 0.32f), TextAnchor.MiddleLeft, new Vector2(20f, -8f), new Vector2(360f, 34f));
             hud.bossPhaseText = CreateLabel(bossRoot.transform, "BossPhase", "", krFont, 20, FontStyle.Bold, new Color(1f, 0.25f, 0.2f), TextAnchor.MiddleRight, new Vector2(380f, -8f), new Vector2(360f, 34f));
-            hud.bossHpFill = CreateBar(bossRoot.transform, "BossFill", new Vector2(20f, -48f), new Vector2(720f, 30f), new Color(0.92f, 0.16f, 0.16f), out hud.bossHpText, krFont, "500 / 500");
+            int bossMaxHpText = Mathf.Max(1, Mathf.RoundToInt(finalBossMaxHP));
+            hud.bossHpFill = CreateBar(bossRoot.transform, "BossFill", new Vector2(20f, -48f), new Vector2(720f, 30f), new Color(0.92f, 0.16f, 0.16f), out hud.bossHpText, krFont, $"{bossMaxHpText} / {bossMaxHpText}");
             bossRoot.SetActive(false);
 
             GameObject bannerRoot = CreatePanel(hudRoot.transform, "BannerPanel", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -132f), new Vector2(920f, 58f), new Color(0.06f, 0.06f, 0.10f, 0.84f));
@@ -2401,7 +2417,7 @@ namespace Nyangrak.EditorTools
 
             GameObject interactRoot = CreatePanel(hudRoot.transform, "InteractPrompt", new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 165f), new Vector2(460f, 54f), new Color(0.08f, 0.12f, 0.18f, 0.88f));
             hud.interactPromptRoot = interactRoot;
-            hud.interactPromptText = CreateCenteredText(interactRoot.transform, "InteractText", "[G] 양말이 간이 암시장 열기", krFont, 22, FontStyle.Bold, new Color(0.45f, 1f, 0.85f));
+            hud.interactPromptText = CreateCenteredText(interactRoot.transform, "InteractText", $"[{NyangrakGameplayRules.KeyLabelShop}] 양말이 간이 암시장 열기", krFont, 22, FontStyle.Bold, new Color(0.45f, 1f, 0.85f));
             interactRoot.SetActive(false);
 
             // 2. SIMPLE SHOP POPUP UI
@@ -2410,10 +2426,14 @@ namespace Nyangrak.EditorTools
             CreateLabel(shopPanel.transform, "ShopTitle", "양말이의 간이 암시장", krFont, 34, FontStyle.Bold, new Color(1f, 0.78f, 0.25f), TextAnchor.MiddleCenter, new Vector2(20f, -24f), new Vector2(640f, 48f));
             shopUI.bottleCapBalanceText = CreateLabel(shopPanel.transform, "ShopCaps", "보유 병뚜껑: 0개", krFont, 24, FontStyle.Bold, new Color(1f, 0.9f, 0.4f), TextAnchor.MiddleCenter, new Vector2(20f, -80f), new Vector2(640f, 36f));
 
-            shopUI.pollockButton = CreateButton(shopPanel.transform, "Btn_Pollock", new Vector2(0f, 92f), new Vector2(580f, 88f), new Color(0.75f, 0.45f, 0.15f), krFont, "북어포 몽둥이 장착 (병뚜껑 10개)\n평타 데미지 +50% & 사거리 증가", 21, out shopUI.pollockButtonText);
-            shopUI.allyButton = CreateButton(shopPanel.transform, "Btn_Ally", new Vector2(0f, -12f), new Vector2(580f, 88f), new Color(0.25f, 0.52f, 0.78f), krFont, "부하 고양이 영입 (병뚜껑 15개)\n냥떼 습격 소환 수 +1 (현재 2/5)", 21, out shopUI.allyButtonText);
-            shopUI.tunaButton = CreateButton(shopPanel.transform, "Btn_Tuna", new Vector2(0f, -116f), new Vector2(580f, 88f), new Color(0.20f, 0.65f, 0.42f), krFont, "참치캔 구매 (병뚜껑 5개)\n[1]키 사용 시 체력 50% 즉시 회복", 21, out shopUI.tunaButtonText);
-            shopUI.closeButton = CreateButton(shopPanel.transform, "Btn_CloseShop", new Vector2(0f, -212f), new Vector2(260f, 54f), new Color(0.42f, 0.22f, 0.26f), krFont, "닫기 [G / ESC]", 20, out _);
+            shopUI.pollockButton = CreateButton(shopPanel.transform, "Btn_Pollock", new Vector2(0f, 92f), new Vector2(580f, 88f), new Color(0.75f, 0.45f, 0.15f), krFont,
+                $"북어포 몽둥이 장착 (병뚜껑 {NyangrakGameplayRules.DefaultPollockPrice}개)\n평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가", 21, out shopUI.pollockButtonText);
+            shopUI.allyButton = CreateButton(shopPanel.transform, "Btn_Ally", new Vector2(0f, -12f), new Vector2(580f, 88f), new Color(0.25f, 0.52f, 0.78f), krFont,
+                $"부하 고양이 영입 (병뚜껑 {NyangrakGameplayRules.DefaultAllyPrice}개)\n냥떼 습격 소환 수 +1 (현재 2/{GameManager.MaxAllyCount})", 21, out shopUI.allyButtonText);
+            shopUI.tunaButton = CreateButton(shopPanel.transform, "Btn_Tuna", new Vector2(0f, -116f), new Vector2(580f, 88f), new Color(0.20f, 0.65f, 0.42f), krFont,
+                $"참치캔 구매 (병뚜껑 {NyangrakGameplayRules.DefaultTunaPrice}개)\n[{NyangrakGameplayRules.KeyLabelTuna}]키 사용 시 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복", 21, out shopUI.tunaButtonText);
+            shopUI.closeButton = CreateButton(shopPanel.transform, "Btn_CloseShop", new Vector2(0f, -212f), new Vector2(260f, 54f), new Color(0.42f, 0.22f, 0.26f), krFont,
+                $"닫기 [{NyangrakGameplayRules.KeyLabelShop} / ESC]", 20, out _);
             shopPanel.SetActive(false);
 
             // 3. TITLE SCREEN PANEL
@@ -2427,10 +2447,10 @@ namespace Nyangrak.EditorTools
 
             string controlsGuide =
                 "조작 안내\n" +
-                "WASD : 이동  |  마우스 : 시점 회전  |  Space : 점프  |  Shift : 회피\n" +
-                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  G : 양말이 암시장  |  1 : 참치캔 회복\n" +
-                "Q : 냥냥난무 (5연타)  |  E : 레이저 하악질  |  R : 배치기 (넉백+기절)\n" +
-                "F : 필살기 '냥떼 습격' (타격으로 100% 충전 시 부하 고양이 돌격!)";
+                "WASD : 이동  |  마우스 : 시점 회전  |  " + NyangrakGameplayRules.KeyLabelJump + " : 점프  |  " + NyangrakGameplayRules.KeyLabelDodge + " : 회피\n" +
+                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  " + NyangrakGameplayRules.KeyLabelShop + " : 양말이 암시장  |  " + NyangrakGameplayRules.KeyLabelTuna + " : 참치캔 회복\n" +
+                NyangrakGameplayRules.KeyLabelFlurry + " : 냥냥난무 (5연타)  |  " + NyangrakGameplayRules.KeyLabelLaser + " : 레이저 하악질  |  " + NyangrakGameplayRules.KeyLabelSlam + " : 배치기 (넉백+기절)\n" +
+                NyangrakGameplayRules.KeyLabelUltimate + " : 필살기 '냥떼 습격' (타격으로 " + NyangrakGameplayRules.MaxFGauge + "% 충전 시 부하 고양이 돌격!)";
             CreateLabel(titleCard.transform, "ControlsInfo", controlsGuide, krFont, 21, FontStyle.Normal, new Color(0.86f, 0.90f, 0.96f), TextAnchor.MiddleCenter, new Vector2(40f, -210f), new Vector2(780f, 200f));
 
             titleEndingUI.startButton = CreateButton(titleCard.transform, "Btn_StartGame", new Vector2(0f, -195f), new Vector2(360f, 84f), new Color(0.95f, 0.48f, 0.12f), krFont, "게임 시작!", 32, out _);
@@ -2580,10 +2600,10 @@ namespace Nyangrak.EditorTools
 
         private static void RegisterSceneInBuildSettings(string scenePath)
         {
-            List<EditorBuildSettingsScene> scenes = new List<EditorBuildSettingsScene>
-            {
-                new EditorBuildSettingsScene(scenePath, true)
-            };
+            // 기존에 등록된 다른 씬을 보존하면서, 대상 씬을 index 0(활성)으로 보장한다.
+            List<EditorBuildSettingsScene> scenes = new List<EditorBuildSettingsScene>(EditorBuildSettings.scenes);
+            scenes.RemoveAll(scene => scene.path == scenePath);
+            scenes.Insert(0, new EditorBuildSettingsScene(scenePath, true));
             EditorBuildSettings.scenes = scenes.ToArray();
         }
 

@@ -21,16 +21,18 @@ namespace Nyangrak
 
         [Header("구간 정보")]
         public int zoneNumber = 1;
-        public string zoneTitle = "1구간: 골목 입구";
-        public string objectivePrefix = "적대 고양이 격파";
+        [Tooltip("구간 표시 제목. 비워 두면 'N구간' 형식으로 폴백한다. 씬 빌더가 구역별 값을 지정한다.")]
+        public string zoneTitle = "";
+        [Tooltip("웨이브 목표 접두어. 비워 두면 남은 적 수만 표시된다.")]
+        public string objectivePrefix = "";
         [Tooltip("체크하면 게임 시작과 동시에 이 구간 전투가 열린다.")]
         public bool startOnGameStart = false;
 
         [Header("클리어 처리")]
         public ZoneBarricade barricadeToOpen;
-        public string clearBannerMessage = "바리케이드 돌파! 다음 구역으로 전진하라!";
-        public string nextObjectiveTitle = "2구간: 양말이 암시장";
-        public string nextObjectiveDetail = "양말이에게 장비 정비 후 다음 구역으로 전진";
+        public string clearBannerMessage = "구간 돌파! 다음 구역으로 전진하라!";
+        public string nextObjectiveTitle = "";
+        public string nextObjectiveDetail = "";
         public int nextZoneNumber = 2;
         [Tooltip("구간 클리어 시 플레이어를 즉시 회복하는 양(0이면 회복 없음).")]
         public float clearHealAmount = 0f;
@@ -43,6 +45,14 @@ namespace Nyangrak
 
         [Header("웨이브 구성")]
         public WaveData[] waves;
+
+        [Header("배너 지속시간(초)")]
+        [Tooltip("적 격파 시 남은 적 수 배너 지속시간.")]
+        [SerializeField] private float enemyDefeatedBannerDuration = 1.8f;
+        [Tooltip("웨이브 시작 배너 지속시간.")]
+        [SerializeField] private float waveBannerDuration = 3.0f;
+        [Tooltip("구간 클리어 배너 지속시간.")]
+        [SerializeField] private float clearBannerDuration = 3.6f;
 
         private bool _active;
         private bool _cleared;
@@ -173,7 +183,7 @@ namespace Nyangrak
             if (alive > 0)
             {
                 PushWaveObjective();
-                GameManager.Instance?.ShowBanner($"적 격파! 남은 적: {alive}마리", 1.8f);
+                GameManager.Instance?.ShowBanner($"적 격파! 남은 적: {alive}마리", enemyDefeatedBannerDuration);
                 return;
             }
 
@@ -226,7 +236,7 @@ namespace Nyangrak
 
             if (wave != null && !string.IsNullOrEmpty(wave.waveBanner) && wave.miniBoss == null)
             {
-                GameManager.Instance?.ShowBanner(wave.waveBanner, 3.0f);
+                GameManager.Instance?.ShowBanner(wave.waveBanner, waveBannerDuration);
             }
 
             PushWaveObjective();
@@ -289,9 +299,20 @@ namespace Nyangrak
             string waveTag = TotalWaves > 1 ? $"WAVE {_currentWaveIndex + 1}/{TotalWaves} · " : "";
             string detail = (wave != null && wave.miniBoss != null && wave.miniBoss.IsAlive)
                 ? $"{waveTag}중간 보스 '{wave.miniBoss.bossName}' 외 {alive}체 격파"
-                : $"{waveTag}{objectivePrefix} ({alive}마리 남음)";
+                : $"{waveTag}{FormatWaveObjective(alive)}";
 
-            GameManager.Instance?.SetObjective(zoneTitle, detail, zoneNumber);
+            GameManager.Instance?.SetObjective(ResolvedZoneTitle, detail, zoneNumber);
+        }
+
+        /// <summary>구간 제목이 비어 있으면 'N구간' 형식으로 우아하게 폴백한다.</summary>
+        private string ResolvedZoneTitle => string.IsNullOrEmpty(zoneTitle) ? $"{zoneNumber}구간" : zoneTitle;
+
+        /// <summary>목표 접두어가 비어 있으면 남은 적 수만으로 목표 문구를 만든다.</summary>
+        private string FormatWaveObjective(int alive)
+        {
+            return string.IsNullOrEmpty(objectivePrefix)
+                ? $"남은 적 {alive}마리"
+                : $"{objectivePrefix} ({alive}마리 남음)";
         }
 
         private int CountAliveInWave(int waveIdx)
@@ -331,10 +352,10 @@ namespace Nyangrak
                 VFXHelper.SpawnFloatingText(
                     gm.player.transform.position + Vector3.up * 2.3f,
                     $"구간 클리어! +{(int)clearHealAmount} HP",
-                    new Color(0.35f, 1f, 0.55f), 1.25f);
+                    NyangrakColors.HealGreen, 1.25f);
             }
 
-            gm?.ShowBanner(clearBannerMessage, 3.6f);
+            gm?.ShowBanner(clearBannerMessage, clearBannerDuration);
             SoundManager.Instance?.PlayZoneClear();
             gm?.cameraController?.Shake(0.32f, 0.28f);
             gm?.SetObjective(nextObjectiveTitle, nextObjectiveDetail, nextZoneNumber);

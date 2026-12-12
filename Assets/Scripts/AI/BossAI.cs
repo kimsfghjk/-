@@ -32,6 +32,29 @@ namespace Nyangrak
         public float slamDamage = 26f;
         public float slamRadius = 4.2f;
 
+        [Header("패턴 타이밍 / 판정")]
+        [Tooltip("슬램 패턴 바닥 경고 링 텔레그래프 시간(초).")]
+        public float slamTelegraphDuration = 0.75f;
+        [Tooltip("돌진 중 플레이어 피해 판정 반경. 실제 판정은 Mathf.Max(이 값, 돌진 폭의 절반)을 사용한다.")]
+        public float chargeHitRadius = 1.35f;
+        [Tooltip("펀치 실제 판정 반경 = punchRange * punchHitRadiusMultiplier (전조 경고 링과 동일).")]
+        public float punchHitRadiusMultiplier = 1.25f;
+        [Tooltip("돌진 중 벽에 부딪혔을 때 기절 시간(초).")]
+        public float wallStunDuration = 1.8f;
+
+        [Header("페이즈 / 경직 규칙")]
+        [Tooltip("HP 비율이 이 값 이하가 되면 Phase 2(도핑 츄르 폭주)로 진입한다.")]
+        [Range(0.05f, 0.95f)]
+        public float phase2HpThreshold = 0.5f;
+        [Tooltip("경직 연속 피해 방지를 위한 경직 면역 시간(초).")]
+        public float staggerImmunityDuration = 2.2f;
+
+        [Header("연출 / HUD")]
+        [Tooltip("중간 보스(isFinalBoss=false) 사망 후 오브젝트 제거 지연(초).")]
+        public float minibossDestroyDelay = 2.6f;
+        [Tooltip("HUD가 Resources에서 로드할 보스 초상화 이름.")]
+        public string portraitResourceName = NyangrakResourcePaths.PortraitBossDtungho;
+
         [Header("넉백 / 경직")]
         public float knockbackScale = 0.4f;
         public float knockbackDrag = 6f;
@@ -58,9 +81,7 @@ namespace Nyangrak
         public EnemyAI[] phase2Summons;
 
         private const float ChargeWarningWidth = 2.6f;
-        private const float ChargeHitRadius = 1.35f;
         private const float ChargeFloorHeight = 0.14f;
-        private const float StaggerImmunityDuration = 2.2f;
         private const float MissingPlayerSearchInterval = 0.5f;
 
         private readonly RaycastHit[] _wallCastHits = new RaycastHit[16];
@@ -286,7 +307,7 @@ namespace Nyangrak
             UpdateLocomotionAnim();
 
             // 전조 반경과 실제 판정 반경을 동일하게 맞춰 "맞을 것 같은데 안 맞는" 불일치를 없앤다.
-            float hitRadius = punchRange * 1.25f;
+            float hitRadius = punchRange * punchHitRadiusMultiplier;
 
             // 2) 전조 동작
             animator?.SetLoopAction(CatAnimationAction.BossWindup);
@@ -383,6 +404,9 @@ namespace Nyangrak
             SoundManager.Instance?.PlayBellySlam();
 
             float dashSpeed = chargeSpeed * SpeedMult;
+            // 경고선 폭(chargeWidth)과 실제 피해 판정이 어긋나면 "보였는데 안 맞는" 불일치가 생기므로
+            // 판정 반경은 최소 돌진 폭의 절반을 보장한다.
+            float effectiveChargeHitRadius = Mathf.Max(chargeHitRadius, chargeWidth * 0.5f);
             float traveled = 0f;
             bool hitPlayer = false;
             bool wallSlam = false;
@@ -413,7 +437,7 @@ namespace Nyangrak
                 {
                     wallSlam = true;
 
-                    _stunTimer = Mathf.Max(_stunTimer, 1.8f);
+                    _stunTimer = Mathf.Max(_stunTimer, wallStunDuration);
                     animator?.SetLoopAction(CatAnimationAction.Stunned);
                     SoundManager.Instance?.PlayBellySlam();
 
@@ -432,7 +456,7 @@ namespace Nyangrak
 
                 Vector3 toPlayer = _player.position - transform.position;
                 toPlayer.y = 0f;
-                if (!hitPlayer && toPlayer.magnitude <= ChargeHitRadius)
+                if (!hitPlayer && toPlayer.magnitude <= effectiveChargeHitRadius)
                 {
                     hitPlayer = true;
 
@@ -501,7 +525,7 @@ namespace Nyangrak
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3.0f, "지진 배치기!!", new Color(1f, 0.6f, 0.15f));
             SoundManager.Instance?.PlayBossRoar();
 
-            float telegraph = 0.75f;
+            float telegraph = slamTelegraphDuration;
             yield return TimedWait(telegraph);
 
             ClearTelegraphAction();
@@ -600,36 +624,22 @@ namespace Nyangrak
             SoundManager.Instance?.PlayHit();
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 12);
 
-            // 데미지 크기에 따라 색/크기/문구를 3단계로 나눠 타격감을 읽기 쉽게 만든다.
+            // 데미지 크기에 따른 플로팅 텍스트 티어(색·크기·스파크 수)는 공용 유틸리티로 계산한다.
             int shownDamage = Mathf.Max(1, Mathf.RoundToInt(amount));
-            Color damageColor;
-            float damageScale;
-            string damageLabel;
-            if (amount >= 38f)
-            {
-                damageColor = new Color(1f, 0.82f, 0.18f);
-                damageScale = 1.42f;
-                damageLabel = $"-{shownDamage}!";
-            }
-            else if (amount >= 24f)
-            {
-                damageColor = new Color(1f, 0.92f, 0.45f);
-                damageScale = 1.20f;
-                damageLabel = $"-{shownDamage}";
-            }
-            else
-            {
-                damageColor = Color.white;
-                damageScale = 1.0f;
-                damageLabel = $"-{shownDamage}";
-            }
+            NyangrakDamageFeedback.GetDamageVisuals(
+                amount,
+                out Color damageColor,
+                out float damageScale,
+                out int sparkCount,
+                out bool isHeavyHit);
+            string damageLabel = isHeavyHit ? $"-{shownDamage}!" : $"-{shownDamage}";
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
 
             // 넉백 방향으로 스파크를 튕겨 맞은 방향을 눈으로 읽게 한다.
             if (knockbackForce.sqrMagnitude > 0.01f)
             {
                 VFXHelper.SpawnHitBurstDirectional(hitPoint, knockbackForce.normalized,
-                    new Color(1f, 0.65f, 0.25f), amount >= 25f ? 14 : 8);
+                    new Color(1f, 0.65f, 0.25f), sparkCount);
             }
 
             // 패턴 시전 중에는 슈퍼아머로 밀리지 않는다(전조/판정 어긋남 방지).
@@ -656,14 +666,14 @@ namespace Nyangrak
             else if (isStagger && !_isAttackPatternActive && _staggerImmunityTimer <= 0f)
             {
                 _staggerTimer = Mathf.Max(_staggerTimer, staggerDuration);
-                _staggerImmunityTimer = StaggerImmunityDuration;
+                _staggerImmunityTimer = staggerImmunityDuration;
                 animator?.PlayAction(CatAnimationAction.Hit, staggerDuration);
             }
 
             RefreshHealthBar();
             NotifyHealth();
 
-            if (!IsPhase2 && CurrentHP <= MaxHP * 0.5f && CurrentHP > 0f)
+            if (!IsPhase2 && CurrentHP <= MaxHP * phase2HpThreshold && CurrentHP > 0f)
             {
                 EnterPhase2();
             }
@@ -687,9 +697,10 @@ namespace Nyangrak
             VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.28f, 0.12f), 4.6f);
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3f, "도핑 츄르 폭주!!", new Color(1f, 0.25f, 0.15f));
 
+            int bonusPct = Mathf.RoundToInt((phase2Multiplier - 1f) * 100f);
             string phase2Message = !string.IsNullOrEmpty(phase2Banner)
                 ? phase2Banner
-                : $"{bossName}이(가) 도핑 츄르를 빨았다!! 이동/공격속도 30% 증가!";
+                : $"{bossName}이(가) 도핑 츄르를 빨았다!! 이동/공격속도 {bonusPct}% 증가!";
             GameManager.Instance?.ShowBanner(phase2Message, 3.2f);
             GameManager.Instance?.cameraController?.Shake(0.45f, 0.35f);
             GameManager.Instance?.cameraController?.PulseFov(-8f, 0.35f);
@@ -789,7 +800,7 @@ namespace Nyangrak
                 DropBottleCapScatter();
                 GameManager.Instance?.NotifyMiniBossDefeated(this);
                 _encounter?.NotifyMemberDefeated(this);
-                Destroy(gameObject, 2.6f);
+                Destroy(gameObject, Mathf.Max(0.1f, minibossDestroyDelay));
             }
         }
 
@@ -998,9 +1009,9 @@ namespace Nyangrak
             line.endColor = Color.white;
         }
 
-        private static Material CreateDangerMaterial()
+        private Material CreateDangerMaterial()
         {
-            Material mat = VFXHelper.CreateUrpUnlitMaterial(new Color(1f, 0.12f, 0.08f, 0.55f));
+            Material mat = VFXHelper.CreateUrpUnlitMaterial(dangerColor);
             if (mat == null) return null;
 
             try
@@ -1012,8 +1023,8 @@ namespace Nyangrak
                     mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
                     mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
                 }
-                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", new Color(1f, 0.12f, 0.08f, 0.55f));
-                if (mat.HasProperty("_Color")) mat.SetColor("_Color", new Color(1f, 0.12f, 0.08f, 0.55f));
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", dangerColor);
+                if (mat.HasProperty("_Color")) mat.SetColor("_Color", dangerColor);
                 if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
             }
             catch
@@ -1218,10 +1229,7 @@ namespace Nyangrak
 
                 Transform hitTransform = col.transform;
                 if (hitTransform == transform || hitTransform.IsChildOf(transform)) continue;
-                if (col.GetComponentInParent<IDamageable>() != null) continue;
-                if (col.GetComponentInParent<AllyCatAI>() != null) continue;
-                if (col.GetComponentInParent<ShopNPC>() != null) continue;
-                if (col.GetComponentInParent<BottleCapPickup>() != null) continue;
+                if (NyangrakCollisionFilter.IsDynamicActorCollider(col)) continue;
 
                 // 바닥/경사면은 "벽"이 아니므로 제외한다.
                 if (hit.normal.y > 0.55f) continue;

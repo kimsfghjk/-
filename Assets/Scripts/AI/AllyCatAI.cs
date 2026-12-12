@@ -24,8 +24,17 @@ namespace Nyangrak
         public float turnSpeed = 16f;
         public float targetRefreshInterval = 0.35f;
         public float spawnHopHeight = 0.6f;
+        [Tooltip("공격 히트까지의 예비 동작 시간(초).")]
+        public float attackWindup = 0.12f;
+        [Tooltip("공격 히트 시 대상에게 가하는 넉백 속도.")]
+        public float attackKnockback = 2.5f;
+        [Tooltip("소환 직후 점프 연출 지속 시간(초).")]
+        public float summonHopDuration = 0.28f;
 
         private const float RepathInterval = 0.12f;
+
+        /// <summary>경로 목적지가 0.35m 이상(제곱 0.1225) 바뀌었을 때만 재경로를 요청한다.</summary>
+        private const float RepathMoveThresholdSqr = 0.35f * 0.35f;
 
         private NavMeshAgent _agent;
         private Transform _target;
@@ -111,13 +120,13 @@ namespace Nyangrak
         {
             // 시작 위치를 다시 스냅하지 않고, 현재 위치 기준의 오프셋만 더한다.
             float t = 0f;
-            const float HopTime = 0.28f;
+            float hopTime = summonHopDuration;
 
             float previousOffset = 0f;
-            while (t < HopTime)
+            while (t < hopTime)
             {
                 t += Time.deltaTime;
-                float p = Mathf.Clamp01(t / HopTime);
+                float p = Mathf.Clamp01(t / hopTime);
                 float offset = Mathf.Sin(p * Mathf.PI) * spawnHopHeight;
 
                 Vector3 pos = transform.position;
@@ -210,7 +219,7 @@ namespace Nyangrak
 
                 Vector3 target = _target.position;
                 if (Time.time >= _nextRepathTime ||
-                    (target - _lastPathTarget).sqrMagnitude > 0.1225f)
+                    (target - _lastPathTarget).sqrMagnitude > RepathMoveThresholdSqr)
                 {
                     _nextRepathTime = Time.time + RepathInterval;
                     _lastPathTarget = target;
@@ -267,7 +276,7 @@ namespace Nyangrak
             animator?.PlayAction(alternate ? CatAnimationAction.Punch1 : CatAnimationAction.Punch2, 0.3f);
             SoundManager.Instance?.PlayPunch();
 
-            float windup = 0.12f;
+            float windup = attackWindup;
             float t = 0f;
             while (t < windup)
             {
@@ -294,7 +303,9 @@ namespace Nyangrak
             Vector3 hitPoint = _target.position + Vector3.up * 0.9f;
             Vector3 knockback = (_target.position - transform.position);
             knockback.y = 0f;
-            knockback = knockback.sqrMagnitude > 0.0001f ? knockback.normalized * 2.5f : transform.forward * 2.5f;
+            knockback = knockback.sqrMagnitude > 0.0001f
+                ? knockback.normalized * attackKnockback
+                : transform.forward * attackKnockback;
 
             // 보스는 슈퍼아머(패턴 시전 중 경직 면역)를 유지하고, 일반 적만 경직시킨다.
             bool isStagger = _targetBoss == null;

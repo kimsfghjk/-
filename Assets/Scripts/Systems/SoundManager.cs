@@ -643,8 +643,14 @@ namespace Nyangrak
         private static AudioClip LoadOne(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            AudioClip clip = Resources.Load<AudioClip>("SFX/" + name);
-            if (clip != null && clip.loadState == AudioDataLoadState.Unloaded)
+            AudioClip clip = Resources.Load<AudioClip>(NyangrakResourcePaths.SfxPrefix + name);
+            if (clip == null)
+            {
+                // 오타/삭제된 에셋을 즉시 드러내기 위해 폴백으로 덮이더라도 반드시 경고를 남긴다.
+                Debug.LogWarning($"[SoundManager] Missing SFX resource: {NyangrakResourcePaths.SfxPrefix}{name} (falling back if group empty)");
+                return null;
+            }
+            if (clip.loadState == AudioDataLoadState.Unloaded)
             {
                 clip.LoadAudioData();
             }
@@ -1864,12 +1870,24 @@ namespace Nyangrak
             return Mathf.Max(16, Mathf.CeilToInt(seconds * SampleRate));
         }
 
-        /// <summary>Clears and lends a window of the shared scratch buffer for one clip build.</summary>
+        /// <summary>
+        /// Clears and lends a window of the shared scratch buffer for one clip build.
+        /// 요청 길이가 공용 스크래치(최장 폴백 2.25s 분량)보다 크면 조용히 잘라내지 않고
+        /// 필요한 크기의 임시 버퍼를 새로 할당해 폴백 음원이 끝까지 합성되도록 한다.
+        /// </summary>
         private static SampleBuffer RentBuffer(float[] scratch, float seconds)
         {
-            int count = Mathf.Min(scratch.Length, BufferLength(seconds));
-            System.Array.Clear(scratch, 0, count);
-            return new SampleBuffer(scratch, count);
+            int needed = BufferLength(seconds);
+            if (scratch != null && scratch.Length >= needed)
+            {
+                System.Array.Clear(scratch, 0, needed);
+                return new SampleBuffer(scratch, needed);
+            }
+
+            Debug.LogWarning($"[SoundManager] Synth scratch buffer too small: needed {needed} samples but scratch holds {(scratch != null ? scratch.Length : 0)}. Allocating a temporary buffer so the fallback clip is not truncated.");
+            float[] grown = new float[needed];
+            System.Array.Clear(grown, 0, needed);
+            return new SampleBuffer(grown, needed);
         }
 
         private static float Noise(System.Random rng)

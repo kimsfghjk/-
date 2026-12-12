@@ -42,15 +42,6 @@ namespace Nyangrak
         public Animator unityAnimator;
         public bool isSkinnedKittyRig = true;
 
-        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
-        private static readonly int EyeOpenId = Shader.PropertyToID("_EyeOpen");
-        private static readonly int PupilId = Shader.PropertyToID("_Pupil");
-        private static readonly int EmberId = Shader.PropertyToID("_Ember");
-        private static readonly int CharId = Shader.PropertyToID("_Char");
-
-        // CatFur.shader drops shell layers at `0.3 - _Char * 1.5 <= 0` (i.e. _Char >= 0.20),
-        // so Fury must stay just under that to keep the lush silhouette with an ember glow.
-        private const float FuryScorch = 0.16f;
         private const float HitFlashDuration = 0.11f;
         private const float EyeMpbEpsilon = 0.001f;
 
@@ -63,6 +54,7 @@ namespace Nyangrak
         private Quaternion _earLBaseRot = Quaternion.identity;
         private Quaternion _earRBaseRot = Quaternion.identity;
         private Transform _headMeshRoot;
+        private bool _headMeshRootWarned;
 
         // Locomotion & living motion state
         private float _moveSpeed;
@@ -196,7 +188,19 @@ namespace Nyangrak
             if (jaw != null) _jawBaseRot = jaw.localRotation;
             if (earLeft != null) _earLBaseRot = earLeft.localRotation;
             if (earRight != null) _earRBaseRot = earRight.localRotation;
-            if (head != null) _headMeshRoot = head.Find("Mesh_KittyHead");
+            if (head != null)
+            {
+                _headMeshRoot = head.Find(NyangrakRigNames.HeadMeshRoot);
+                if (isSkinnedKittyRig && _headMeshRoot == null && !_headMeshRootWarned)
+                {
+                    // 스키닝 리그인데 헤드 메시 루트가 없으면 얼굴 본 기준 프레임이 head 피벗으로 폴백되어
+                    // 표정/털이 어긋난다. 누락을 즉시 알 수 있도록 1회만 경고를 남긴다.
+                    _headMeshRootWarned = true;
+                    Debug.LogWarning(
+                        $"[{nameof(CatProceduralAnimator)}] isSkinnedKittyRig=true인데 '{NyangrakRigNames.HeadMeshRoot}'를 '{head.name}' 하위에서 찾지 못했습니다. 얼굴 본 기준 프레임이 head 피벗으로 폴백됩니다.",
+                        this);
+                }
+            }
         }
 
         private void CacheRenderers()
@@ -216,7 +220,7 @@ namespace Nyangrak
                 if (furyAuraVisual != null && rend.transform.IsChildOf(furyAuraVisual.transform)) continue;
 
                 if (rend.sharedMaterial != null && rend.sharedMaterial.shader != null
-                    && rend.sharedMaterial.shader.name == "StrayGodHand/CatFur")
+                    && rend.sharedMaterial.shader.name == NyangrakShaders.CatFurShaderName)
                 {
                     _furRenderers.Add(rend);
                     if (_headFurRenderer == null && rend is SkinnedMeshRenderer)
@@ -353,7 +357,7 @@ namespace Nyangrak
                 tint = new Color(1.28f, 0.58f, 0.44f, 1f);
                 ember = 0.90f;
                 // CatFur clips shells when _Char >= 0.20: stay below so Fury keeps its fur silhouette.
-                scorch = FuryScorch;
+                scorch = NyangrakShaders.FuryScorchSafeMax;
             }
 
             if (_isFlashingHit)
@@ -369,9 +373,9 @@ namespace Nyangrak
                 Renderer r = _furRenderers[i];
                 if (r == null) continue;
                 r.GetPropertyBlock(_furBlock);
-                _furBlock.SetColor(BaseColorId, tint);
-                _furBlock.SetFloat(EmberId, ember);
-                _furBlock.SetFloat(CharId, scorch);
+                _furBlock.SetColor(NyangrakShaders.PropBaseColor, tint);
+                _furBlock.SetFloat(NyangrakShaders.PropEmber, ember);
+                _furBlock.SetFloat(NyangrakShaders.PropChar, scorch);
                 r.SetPropertyBlock(_furBlock);
             }
         }
@@ -521,8 +525,8 @@ namespace Nyangrak
             Renderer headRend = _headFurRenderer;
             if (headRend == null) return;
             headRend.GetPropertyBlock(_furBlock);
-            _furBlock.SetFloat(EyeOpenId, targetOpen);
-            _furBlock.SetFloat(PupilId, targetPupil);
+            _furBlock.SetFloat(NyangrakShaders.PropEyeOpen, targetOpen);
+            _furBlock.SetFloat(NyangrakShaders.PropPupil, targetPupil);
             headRend.SetPropertyBlock(_furBlock);
         }
 
@@ -588,6 +592,28 @@ namespace Nyangrak
                    || action == CatAnimationAction.KungFuPalm
                    || action == CatAnimationAction.KungFuCraneKick
                    || action == CatAnimationAction.KungFuSweepKick;
+        }
+
+        /// <summary>
+        /// 스트라이크 계열 액션의 (전조 종료, 타격 피크) 타이밍을 반환한다.
+        /// 포즈 스위치와 StrikeImpactDrive가 이 헬퍼 하나만 참조하므로
+        /// 포즈 최고점과 임팩트 스퀘시 트리거가 어긋날 수 없다.
+        /// </summary>
+        private static bool TryGetStrikeTimings(CatAnimationAction action, out float windupEnd, out float strikeEnd)
+        {
+            switch (action)
+            {
+                case CatAnimationAction.Punch1: windupEnd = 0.22f; strikeEnd = 0.44f; return true;
+                case CatAnimationAction.Punch2: windupEnd = 0.20f; strikeEnd = 0.43f; return true;
+                case CatAnimationAction.Punch3: windupEnd = 0.28f; strikeEnd = 0.56f; return true;
+                case CatAnimationAction.KungFuSpinKick: windupEnd = 0.20f; strikeEnd = 0.48f; return true;
+                case CatAnimationAction.KungFuPalm: windupEnd = 0.28f; strikeEnd = 0.52f; return true;
+                case CatAnimationAction.KungFuCraneKick: windupEnd = 0.24f; strikeEnd = 0.50f; return true;
+                default:
+                    windupEnd = 0f;
+                    strikeEnd = 0f;
+                    return false;
+            }
         }
 
         private void LateUpdate()
@@ -900,7 +926,8 @@ namespace Nyangrak
                 {
                     // Heavy Right-Paw Boxing Whip-Hook!
                     float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = SnapStrikeEnvelope(t, 0.22f, 0.44f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float strike = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float hit = Mathf.Max(0f, strike);
                     float coil = Mathf.Max(0f, -strike);
 
@@ -938,7 +965,8 @@ namespace Nyangrak
                 {
                     // Heavy Left-Paw Cross Whip-Hook!
                     float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = SnapStrikeEnvelope(t, 0.20f, 0.43f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float strike = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float hit = Mathf.Max(0f, strike);
                     float coil = Mathf.Max(0f, -strike);
 
@@ -974,7 +1002,8 @@ namespace Nyangrak
                     // Soaring Double-Paw Overhead Hammer SLAM Finisher!
                     // Leap arc peaks early (~t=0.31) so the cat is already streaking down as the smash lands.
                     float leap = Mathf.Sin(Mathf.Clamp01(t / 0.62f) * Mathf.PI);
-                    float slam = SnapStrikeEnvelope(t, 0.28f, 0.56f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float slam = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float smash = Mathf.Max(0f, slam);
                     float windup = Mathf.Max(0f, -slam);
 
@@ -1261,7 +1290,8 @@ namespace Nyangrak
                 {
                     // 360° 선풍각 돌려차기 — explosive jumping spinning roundhouse kick!
                     float arc = Mathf.Sin(t * Mathf.PI);
-                    float kick = SnapStrikeEnvelope(t, 0.20f, 0.48f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float kick = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float ext = Mathf.Max(0f, kick);
                     float coil = Mathf.Max(0f, -kick);
                     float spin = Mathf.SmoothStep(0f, 360f, t);
@@ -1297,7 +1327,8 @@ namespace Nyangrak
                 {
                     // 마보 촌경 발경장 — deep Horse Stance, then explosive one-inch palm thrust!
                     float stance = Mathf.Sin(t * Mathf.PI);
-                    float strike = SnapStrikeEnvelope(t, 0.28f, 0.52f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float strike = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float thrust = Mathf.Max(0f, strike);
                     float coil = Mathf.Max(0f, -strike);
 
@@ -1345,7 +1376,8 @@ namespace Nyangrak
                 {
                     // 학권 도약 이단 비각 — soaring flying crane side kick!
                     float leap = Mathf.Sin(t * Mathf.PI);
-                    float kick = SnapStrikeEnvelope(t, 0.24f, 0.50f);
+                    TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd);
+                    float kick = SnapStrikeEnvelope(t, windupEnd, strikeEnd);
                     float ext = Mathf.Max(0f, kick);
                     float wing = Mathf.Sin(_animTime * 7.5f);
 
@@ -1726,16 +1758,11 @@ namespace Nyangrak
         /// <summary>Sharp near-peak window used to fire the body's impact squash impulse.</summary>
         private static float StrikeImpactDrive(CatAnimationAction action, float t)
         {
-            switch (action)
-            {
-                case CatAnimationAction.Punch1: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.22f, 0.44f));
-                case CatAnimationAction.Punch2: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.20f, 0.43f));
-                case CatAnimationAction.Punch3: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.28f, 0.56f));
-                case CatAnimationAction.KungFuSpinKick: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.20f, 0.48f));
-                case CatAnimationAction.KungFuPalm: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.28f, 0.52f));
-                case CatAnimationAction.KungFuCraneKick: return Mathf.Max(0f, SnapStrikeEnvelope(t, 0.24f, 0.50f));
-                default: return 0f;
-            }
+            // 포즈 스위치와 동일한 TryGetStrikeTimings 타이밍을 공유해 임팩트 스퀘시가
+            // 포즈 최고점과 반드시 같은 프레임에 맞물리게 한다.
+            return TryGetStrikeTimings(action, out float windupEnd, out float strikeEnd)
+                ? Mathf.Max(0f, SnapStrikeEnvelope(t, windupEnd, strikeEnd))
+                : 0f;
         }
 
         private void ApplyFacialBones(float jawOpen, bool aggressive, CatAnimationAction action, float dt)

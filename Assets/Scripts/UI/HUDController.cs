@@ -110,13 +110,15 @@ namespace Nyangrak
         private float _objectivePopTime = 1f;
 
         private const float ObjectivePopDuration = 0.35f;
-        private const int ObjectivePipCount = 5;
+        private const int ObjectivePipCount = NyangrakGameplayRules.DefaultTotalZones;
 
         // ── Boss plate phase dressing ──
         private Image _bossHazardStripe;
         private Image _bossPhaseBadgeFill;
         private Image _bossPhaseNotch;
         private RectTransform _bossPortraitRoot;
+        private Image _bossPortraitImage;
+        private string _activeBossPortraitKey;
         private RectTransform _bossPhaseBadgeRoot;
         private bool _bossPhase2;
 
@@ -732,7 +734,10 @@ namespace Nyangrak
 
         private void ApplyObjective(string title, string detail, int currentZone, int totalZones, bool immediate)
         {
-            if (totalZones < 1) totalZones = ObjectivePipCount;
+            if (totalZones < 1)
+            {
+                totalZones = _gm != null ? _gm.TotalZones : NyangrakGameplayRules.DefaultTotalZones;
+            }
             currentZone = Mathf.Clamp(currentZone, 1, totalZones);
 
             bool changed = false;
@@ -774,7 +779,7 @@ namespace Nyangrak
 
             if (_objectiveAccentBar != null)
             {
-                _objectiveAccentBar.color = ObjectiveAccentForZone(currentZone);
+                _objectiveAccentBar.color = ObjectiveAccentForZone(currentZone, totalZones);
             }
 
             UpdateObjectivePips(currentZone, totalZones);
@@ -791,10 +796,11 @@ namespace Nyangrak
             }
         }
 
-        private static Color ObjectiveAccentForZone(int zone)
+        private static Color ObjectiveAccentForZone(int zone, int totalZones)
         {
-            if (zone >= 5) return NyangrakUIKit.AlleyCrimson;
-            if (zone == 2 || zone == 4) return NyangrakUIKit.NeonCyan;
+            if (totalZones < 1) totalZones = NyangrakGameplayRules.DefaultTotalZones;
+            if (zone >= totalZones) return NyangrakUIKit.AlleyCrimson;
+            if (zone == 2 || zone == totalZones - 1) return NyangrakUIKit.NeonCyan;
             return NyangrakUIKit.StreetOrange;
         }
 
@@ -873,7 +879,7 @@ namespace Nyangrak
             // Comic portrait badge, tilted like a sticker slapped on the plate.
             Image portrait;
             RectTransform portraitRoot = NyangrakUIKit.CreatePortraitFrame(
-                plate, "NabiPortrait", 104f, "portrait_nabi", NyangrakUIKit.StreetOrange, out portrait);
+                plate, "NabiPortrait", 104f, NyangrakResourcePaths.PortraitNabi, NyangrakUIKit.StreetOrange, out portrait);
             portraitRoot.anchorMin = new Vector2(0f, 1f);
             portraitRoot.anchorMax = new Vector2(0f, 1f);
             portraitRoot.pivot = new Vector2(0f, 1f);
@@ -1001,7 +1007,7 @@ namespace Nyangrak
             PlaceComic(badge, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(textLeft, -6f));
 
             _objectiveZoneText = NyangrakUIKit.CreateComicText(
-                badge, "ZoneLabel", "ZONE 1 / 5", 11, FontStyle.Bold,
+                badge, "ZoneLabel", $"ZONE 1 / {NyangrakGameplayRules.DefaultTotalZones}", 11, FontStyle.Bold,
                 NyangrakUIKit.InkBlack, TextAnchor.MiddleCenter, false, false);
             NyangrakUIKit.StretchFull(_objectiveZoneText.rectTransform, 4f, 0f, 4f, 0f);
             TextSkew(_objectiveZoneText, -0.18f);
@@ -1079,13 +1085,15 @@ namespace Nyangrak
 
             // Boss portrait protrudes off the left edge.
             RectTransform portraitRoot = NyangrakUIKit.CreatePortraitFrame(
-                plate, "BossPortrait", 88f, "portrait_boss_dtungho", NyangrakUIKit.AlleyCrimson, out _);
+                plate, "BossPortrait", 88f, NyangrakResourcePaths.PortraitBossDtungho, NyangrakUIKit.AlleyCrimson,
+                out Image bossPortrait);
             portraitRoot.anchorMin = new Vector2(0f, 1f);
             portraitRoot.anchorMax = new Vector2(0f, 1f);
             portraitRoot.pivot = new Vector2(0f, 0.5f);
             portraitRoot.anchoredPosition = new Vector2(-34f, -56f);
             portraitRoot.localRotation = Quaternion.Euler(0f, 0f, 2f);
             _bossPortraitRoot = portraitRoot;
+            _bossPortraitImage = bossPortrait;
 
             bossNameText = NyangrakUIKit.CreateComicText(
                 plate, "BossNameText", "BOSS", 22, FontStyle.Bold,
@@ -2088,26 +2096,29 @@ namespace Nyangrak
 
                 if (counterBuff)
                 {
-                    _comboRankText.text = "⚡ 카운터 강타 1.5배!";
+                    _comboRankText.text = $"⚡ 카운터 강타 {NyangrakGameplayRules.CounterCriticalMultiplier:0.#}배!";
                     float pulse = (Mathf.Sin(Time.unscaledTime * 8f) + 1f) * 0.5f;
                     rankColor = Color.Lerp(NyangrakUIKit.HazardYellow, NyangrakUIKit.PaperCream, pulse);
                     rankBg = new Color(1f, 0.83f, 0.17f, Mathf.Lerp(0.22f, 0.42f, pulse));
                 }
                 else if (combo >= 15)
                 {
-                    _comboRankText.text = "전설의 냥락!! +25%";
+                    int bonusPct = NyangrakGameplayRules.GetComboBonusPercent(combo);
+                    _comboRankText.text = $"전설의 냥락!! +{bonusPct}%";
                     rankColor = new Color(1f, 0.45f, 0.32f, 1f);
                     rankBg = new Color(0.98f, 0.19f, 0.30f, 0.30f);
                 }
                 else if (combo >= 10)
                 {
-                    _comboRankText.text = "골목 주먹왕! +15%";
+                    int bonusPct = NyangrakGameplayRules.GetComboBonusPercent(combo);
+                    _comboRankText.text = $"골목 주먹왕! +{bonusPct}%";
                     rankColor = new Color(1f, 0.66f, 0.28f, 1f);
                     rankBg = new Color(1f, 0.43f, 0.10f, 0.28f);
                 }
                 else if (combo >= 5)
                 {
-                    _comboRankText.text = "거친 고양이! +5%";
+                    int bonusPct = NyangrakGameplayRules.GetComboBonusPercent(combo);
+                    _comboRankText.text = $"거친 고양이! +{bonusPct}%";
                     rankColor = NyangrakUIKit.StreetOrange;
                     rankBg = new Color(1f, 0.43f, 0.10f, 0.22f);
                 }
@@ -2458,6 +2469,8 @@ namespace Nyangrak
                 bossNameText.text = string.IsNullOrEmpty(bossName) ? "BOSS" : bossName;
             }
 
+            UpdateBossPortrait();
+
             ApplyBossPhase(isPhase2);
 
             if (bossHpFill != null)
@@ -2477,6 +2490,37 @@ namespace Nyangrak
             {
                 _bossBarTarget.Set(true);
             }
+        }
+
+        /// <summary>
+        /// 활성 보스가 바뀔 때 보스 초상화를 갱신한다.
+        /// BossAI.portraitResourceName을 우선 로드하며, 비어 있거나 에셋이 없으면 해골 아이콘으로 대체한다.
+        /// </summary>
+        private void UpdateBossPortrait()
+        {
+            if (_bossPortraitImage == null) return;
+
+            BossAI boss = _gm != null ? _gm.ActiveBoss : null;
+            string portraitKey = boss != null
+                ? boss.portraitResourceName
+                : NyangrakResourcePaths.PortraitBossDtungho;
+            if (boss != null && boss.isFinalBoss && string.IsNullOrEmpty(portraitKey))
+            {
+                portraitKey = NyangrakResourcePaths.PortraitBossDtungho;
+            }
+
+            if (_activeBossPortraitKey == portraitKey) return;
+            _activeBossPortraitKey = portraitKey;
+
+            Sprite sprite = !string.IsNullOrEmpty(portraitKey)
+                ? NyangrakUIKit.LoadPortrait(portraitKey)
+                : null;
+            if (sprite == null)
+            {
+                // 전용 초상화가 없는 보스: 해골 아이콘으로 깔끔하게 대체한다.
+                sprite = NyangrakUIKit.LoadIcon("icon_skull");
+            }
+            if (sprite != null) _bossPortraitImage.sprite = sprite;
         }
 
         private void ApplyBossPhase(bool isPhase2)

@@ -18,10 +18,16 @@ namespace Nyangrak
         public float magnetRadius = 3.5f;
         [Tooltip("이 거리 안으로 들어오면 즉시 획득 처리한다.")]
         public float collectRadius = 1.0f;
-        public float magnetSpeed = 11f;
+        public float magnetSpeed = 10.5f;
         public float spinSpeed = 200f;
         public float bobHeight = 0.12f;
         public float bobSpeed = 2.2f;
+        [Tooltip("자석에 붙은 뒤 초당 가속되는 끌림 속도.")]
+        [SerializeField] private float magnetAcceleration = 8f;
+        [Tooltip("플레이어 발 기준 수직 획득 판정 허용 오차.")]
+        [SerializeField] private float collectVerticalTolerance = 1.8f;
+        [Tooltip("자석 목표 지점이 되는 플레이어 가슴 높이 오프셋.")]
+        [SerializeField] private float targetChestHeight = 0.9f;
 
         private Vector3 _basePosition;
         private float _bobPhase;
@@ -124,15 +130,16 @@ namespace Nyangrak
             _magnetTime += Time.deltaTime;
 
             // 끌려오는 속도가 점점 붙어서 손에 빨려 들어오는 느낌을 준다.
-            Vector3 target = player.position + Vector3.up * 0.9f;
-            float speed = Mathf.Max(magnetSpeed, 10.5f) + _magnetTime * 8f;
+            Vector3 target = player.position + Vector3.up * targetChestHeight;
+            float speed = magnetSpeed + _magnetTime * magnetAcceleration;
             transform.position = Vector3.MoveTowards(transform.position, target, speed * Time.deltaTime);
 
             // 3D 거리(Y 포함)로 판정해야 발밑을 스쳐 지나가거나 머리 위에서 줍는 일이 없다.
-            Vector3 toChest = player.position + Vector3.up * 0.9f - transform.position;
+            Vector3 toChest = player.position + Vector3.up * targetChestHeight - transform.position;
             Vector3 toFeet = player.position - transform.position;
             float vertical = Mathf.Abs(toFeet.y);
-            if (vertical <= 1.8f && (toChest.magnitude <= collectRadius || toFeet.magnitude <= collectRadius))
+            if (vertical <= collectVerticalTolerance &&
+                (toChest.magnitude <= collectRadius || toFeet.magnitude <= collectRadius))
             {
                 Collect();
             }

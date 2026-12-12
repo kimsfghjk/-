@@ -13,7 +13,7 @@ namespace Nyangrak
         [Header("Basic Attack (냥냥펀치)")]
         [SerializeField] private float basePunchDamage = 18f;
         [SerializeField] private float basePunchRange = 2.2f;
-        [SerializeField] private float pollockDamageMult = 1.5f;
+        [SerializeField] private float pollockDamageMult = NyangrakGameplayRules.DefaultPollockDamageMultiplier;
         [SerializeField] private float pollockRangeBonus = 0.85f;
         [SerializeField] private float attackCooldown = 0.32f;
         [SerializeField] private float comboResetTime = 1.0f;
@@ -30,6 +30,29 @@ namespace Nyangrak
         [SerializeField] private float heavyKickCooldown = 0.75f;
         [SerializeField] private float parryCooldown = 4.5f;
         [SerializeField] private float hurricaneCooldown = 7.0f;
+
+        [Header("스킬 밸런스")]
+        [Tooltip("천강/벽차기 급강하 기본 데미지")]
+        [SerializeField] private float diveKickDamage = 30f;
+        [Tooltip("벽 달리기 중 급강하 데미지 배율")]
+        [SerializeField] private float wallDiveBonusMult = 1.3f;
+        [SerializeField] private float craneKickDamage = 28f;
+        [SerializeField] private float sweepKickDamage = 24f;
+        [SerializeField] private float parryCounterDamage = 42f;
+        [SerializeField] private float parryPulseDamage = 14f;
+        [SerializeField] private float hurricaneFinisherDamage = 26f;
+        [SerializeField] private float hurricaneTickDamage = 15f;
+        [SerializeField] private float flurryHitDamage = 12f;
+        [Tooltip("북어포 장착 시 냥냥난무 타당 데미지")]
+        [SerializeField] private float flurryPollockHitDamage = 16f;
+        [SerializeField] private float bellySlamDamage = 35f;
+        [Tooltip("배치기 기절 시간(초)")]
+        [SerializeField] private float bellySlamStunDuration = 1.5f;
+        [SerializeField] private float laserTickInterval = 0.15f;
+        [SerializeField] private float laserRange = 14f;
+        [SerializeField] private float laserDamagePerTick = 11f;
+        [Tooltip("북어포 장착 시 스킬 데미지 배율 (펀치는 pollockDamageMult 사용)")]
+        [SerializeField] private float pollockSkillDamageMult = 1.25f;
 
         [Header("Combo & Buffs")]
         [SerializeField] private float comboDecayDuration = 3.6f;
@@ -50,8 +73,8 @@ namespace Nyangrak
         public float HurricaneCooldown => hurricaneCooldown;
         public float HurricaneRemaining { get; private set; }
         public float FGauge { get; private set; }
-        public float MaxFGauge => 100f;
-        public bool IsFReady => FGauge >= 100f;
+        public float MaxFGauge => NyangrakGameplayRules.MaxFGauge;
+        public bool IsFReady => FGauge >= MaxFGauge;
         public bool HasPollockWeapon { get; private set; }
 
         // ---- HUD가 읽는 실시간 콤보/버프 상태 ----
@@ -141,7 +164,7 @@ namespace Nyangrak
             {
                 StopCoroutine(_hitStopCoroutine);
                 _hitStopCoroutine = null;
-                if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("HitStop");
+                if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.HitStop);
                 else Time.timeScale = 1f;
             }
         }
@@ -226,8 +249,13 @@ namespace Nyangrak
         private void SetupLaserRenderer()
         {
             // 고해상도 트레이스 텍스처로 빔을 스트리킹 에너지처럼 보이게 한다.
-            Texture2D beamTexture = Resources.Load<Texture2D>("VFX/Kenney/trace_01");
-            Texture2D coreTexture = Resources.Load<Texture2D>("VFX/Kenney/light_03");
+            Texture2D beamTexture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxLaserBeamTex);
+            Texture2D coreTexture = Resources.Load<Texture2D>(NyangrakResourcePaths.VfxLaserCoreTex);
+            // 리소스 누락 시 무음 저하를 막기 위해 경고를 남긴다.
+            if (beamTexture == null)
+                Debug.LogWarning($"[PlayerCombat] 레이저 빔 텍스처 로드 실패: Resources/{NyangrakResourcePaths.VfxLaserBeamTex}");
+            if (coreTexture == null)
+                Debug.LogWarning($"[PlayerCombat] 레이저 코어 텍스처 로드 실패: Resources/{NyangrakResourcePaths.VfxLaserCoreTex}");
 
             GameObject laserObj = new GameObject("LaserHissBeam");
             laserObj.transform.SetParent(transform, false);
@@ -497,12 +525,12 @@ namespace Nyangrak
 
         private IEnumerator HitStopRoutine(float durationSeconds)
         {
-            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale("HitStop", 0.08f);
+            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, 0.08f);
             else Time.timeScale = 0.08f;
 
             yield return new WaitForSecondsRealtime(durationSeconds);
 
-            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale("HitStop");
+            if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.HitStop);
             else Time.timeScale = 1f;
             _hitStopCoroutine = null;
         }
@@ -518,10 +546,10 @@ namespace Nyangrak
         {
             if (amount <= 0f) return;
             bool wasReady = IsFReady;
-            FGauge = Mathf.Clamp(FGauge + amount, 0f, 100f);
+            FGauge = Mathf.Clamp(FGauge + amount, 0f, MaxFGauge);
             if (!wasReady && IsFReady)
             {
-                GameManager.Instance?.ShowBanner("필살기 충전 완료!! [F] 냥떼 습격 발동 가능!", 2.5f);
+                GameManager.Instance?.ShowBanner($"필살기 충전 완료!! [{NyangrakGameplayRules.KeyLabelUltimate}] 냥떼 습격 발동 가능!", 2.5f);
                 SoundManager.Instance?.PlayPickup();
             }
         }
@@ -530,7 +558,7 @@ namespace Nyangrak
         {
             EnsureWallRunStopped();
             TryFaceNearestEnemy();
-            _comboIndex = (_comboIndex % 4) + 1;
+            _comboIndex = (_comboIndex % NyangrakGameplayRules.ComboStepCount) + 1;
             int step = _comboIndex;
             _comboResetTimer = comboResetTime;
 
@@ -558,7 +586,7 @@ namespace Nyangrak
             if (step == 4)
             {
                 // 발경장 기 모으기: 손바닥에 황금 기운이 모여든다.
-                VFXHelper.SpawnSkillCastBurst(transform.position, new Color(1f, 0.82f, 0.24f), 2.2f);
+                VFXHelper.SpawnSkillCastBurst(transform.position, NyangrakColors.KungFuGold, 2.2f);
                 SoundManager.Instance?.PlaySkillCast();
             }
             yield return new WaitForSeconds(windup);
@@ -605,12 +633,12 @@ namespace Nyangrak
                 // 손바닥 앞 + 치파 끝자락 두 판정을 하나의 HashSet으로 합쳐 같은 적을 두 번 때리지 않는다.
                 Vector3 palmCenter = transform.position + Vector3.up * 1.15f + transform.forward * 1.65f;
 
-                VFXHelper.SpawnChiWave(palmCenter, transform.forward, new Color(1f, 0.82f, 0.24f), 4.6f);
+                VFXHelper.SpawnChiWave(palmCenter, transform.forward, NyangrakColors.KungFuGold, 4.6f);
                 VFXHelper.SpawnShockwaveRing(transform.position + transform.forward * 1.3f, new Color(1f, 0.78f, 0.22f), 2.9f);
                 VFXHelper.SpawnDustPuff(transform.position + transform.forward * 1.35f);
-                VFXHelper.SpawnSlashArc(palmCenter, transform.rotation, new Color(1f, 0.82f, 0.24f), 1.45f, 0f, 2);
-                VFXHelper.SpawnImpactCraterFlash(palmCenter, new Color(1f, 0.82f, 0.24f), 3.4f);
-                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, new Color(1f, 0.82f, 0.24f), 10);
+                VFXHelper.SpawnSlashArc(palmCenter, transform.rotation, NyangrakColors.KungFuGold, 1.45f, 0f, 2);
+                VFXHelper.SpawnImpactCraterFlash(palmCenter, NyangrakColors.KungFuGold, 3.4f);
+                VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.9f, transform.forward, NyangrakColors.KungFuGold, 10);
 
                 int palmHits = HitEnemiesInTwoSpheres(palmCenter, 2.05f, palmCenter + transform.forward * 1.35f, 1.7f,
                     dmg, transform.forward * 9.5f, 0.6f, true, 20f);
@@ -619,8 +647,8 @@ namespace Nyangrak
                 {
                     TriggerHitStop(0.065f);
                     SoundManager.Instance?.PlayHeavyImpact();
-                    VFXHelper.SpawnHitBurstDirectional(palmCenter, transform.forward, new Color(1f, 0.82f, 0.24f), 14);
-                    VFXHelper.SpawnHitRing(palmCenter, new Color(1f, 0.82f, 0.24f), 2.7f);
+                    VFXHelper.SpawnHitBurstDirectional(palmCenter, transform.forward, NyangrakColors.KungFuGold, 14);
+                    VFXHelper.SpawnHitRing(palmCenter, NyangrakColors.KungFuGold, 2.7f);
                     GameManager.Instance?.cameraController?.PulseFov(-6f, 0.26f);
                     GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.30f);
                     GameManager.Instance?.cameraController?.Shake(0.24f, 0.26f);
@@ -762,10 +790,10 @@ namespace Nyangrak
             VFXHelper.SpawnDustPuff(impactPos);
             VFXHelper.SpawnSlashArc(impactPos + Vector3.up * 0.5f, transform.rotation, diveColor, 1.8f, 88f, 2);
 
-            // 벽차기 급강하는 1.3배 피해(39)에 판정/게이지 회수까지 커진다.
-            float diveDamage = fromWallRun ? 30f * 1.3f : 30f;
+            // 벽차기 급강하는 wallDiveBonusMult배 피해에 판정/게이지 회수까지 커진다.
+            float diveDamage = fromWallRun ? diveKickDamage * wallDiveBonusMult : diveKickDamage;
             int hits = HitEnemiesInSphere(impactPos + Vector3.up * 0.75f, impactRadius,
-                diveDamage * (HasPollockWeapon ? 1.25f : 1f),
+                diveDamage * (HasPollockWeapon ? pollockSkillDamageMult : 1f),
                 transform.forward * (fromWallRun ? 9.5f : 7.5f), 0.75f, true, fromWallRun ? 24f : 18f);
 
             GameManager.Instance?.cameraController?.Shake(fromWallRun ? 0.30f : 0.22f, fromWallRun ? 0.30f : 0.24f);
@@ -810,7 +838,7 @@ namespace Nyangrak
 
             // 도약 중 매 프레임 판정을 훑어 적을 지나쳐 버리는 일이 없게 한다.
             bool counterCrit = HasCounterBuff;
-            float finalDamage = 28f * (HasPollockWeapon ? 1.25f : 1f) * CurrentComboMultiplier * (counterCrit ? 1.5f : 1f);
+            float finalDamage = craneKickDamage * (HasPollockWeapon ? pollockSkillDamageMult : 1f) * CurrentComboMultiplier * (counterCrit ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
             Vector3 counterPos = transform.position;
             HashSet<IDamageable> hitTargets = new HashSet<IDamageable>();
             bool kickVfxPlayed = false;
@@ -911,7 +939,7 @@ namespace Nyangrak
             VFXHelper.SpawnSlashArc(transform.position + Vector3.up * 0.35f, transform.rotation, new Color(1f, 0.85f, 0.3f), 2.0f, 0f, 2);
             VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.80f, 0.25f), 2.8f);
 
-            int hits = HitEnemiesInSphere(transform.position + Vector3.up * 0.55f, 3.1f, 24f * (HasPollockWeapon ? 1.2f : 1f),
+            int hits = HitEnemiesInSphere(transform.position + Vector3.up * 0.55f, 3.1f, sweepKickDamage * (HasPollockWeapon ? pollockSkillDamageMult : 1f),
                 transform.forward * 5.0f, 0.95f, true, 16f);
 
             if (hits > 0)
@@ -944,8 +972,8 @@ namespace Nyangrak
             _player.ApplyActionLock(PlayerState.Skill, stanceDuration, false);
             _player.StartParryWindow(stanceDuration);
             _animator?.SetLoopAction(CatAnimationAction.KungFuParryStance);
-            VFXHelper.SpawnParryAura(transform.position, new Color(0.28f, 1f, 0.82f), stanceDuration);
-            VFXHelper.SpawnSkillCastBurst(transform.position, new Color(0.28f, 1f, 0.82f), 2.2f);
+            VFXHelper.SpawnParryAura(transform.position, NyangrakColors.TaichiTeal, stanceDuration);
+            VFXHelper.SpawnSkillCastBurst(transform.position, NyangrakColors.TaichiTeal, 2.2f);
             SoundManager.Instance?.PlaySkillCast();
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, "태극 반격 자세!", new Color(0.35f, 1f, 0.85f));
 
@@ -976,8 +1004,8 @@ namespace Nyangrak
             if (!_parryCounterTriggered && _player.IsAlive)
             {
                 SoundManager.Instance?.PlayKungFuPalm();
-                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.12f, new Color(0.28f, 1f, 0.82f), 3.0f);
-                int pulseHits = HitEnemiesInSphere(transform.position + Vector3.up * 0.9f, 3.0f, 14f,
+                VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.12f, NyangrakColors.TaichiTeal, 3.0f);
+                int pulseHits = HitEnemiesInSphere(transform.position + Vector3.up * 0.9f, 3.0f, parryPulseDamage,
                     transform.forward * 5.0f, 0.35f, true, 14f);
 
                 if (pulseHits > 0)
@@ -1032,7 +1060,7 @@ namespace Nyangrak
                 VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.5f, "천근추 반격장!!", new Color(1f, 0.90f, 0.30f), 1.45f);
 
                 int hits = HitEnemiesInSphere(transform.position + Vector3.up * 1.0f + transform.forward * 1.2f, 3.8f,
-                    42f, transform.forward * 11f, 1.8f, true, 18f);
+                    parryCounterDamage, transform.forward * 11f, 1.8f, true, 18f);
 
                 if (hits > 0)
                 {
@@ -1092,7 +1120,7 @@ namespace Nyangrak
                     VFXHelper.SpawnAfterimage(transform.position, spinRot, new Color(0.32f, 1f, 0.82f, 0.5f));
                 }
 
-                float dmg = (isFinal ? 26f : 15f) * (HasPollockWeapon ? 1.2f : 1f);
+                float dmg = (isFinal ? hurricaneFinisherDamage : hurricaneTickDamage) * (HasPollockWeapon ? pollockSkillDamageMult : 1f);
                 Vector3 kb = isFinal ? transform.forward * 9.5f : transform.forward * 0.35f;
                 int count = HitEnemiesInSphere(transform.position + Vector3.up * 1.0f, 3.2f, dmg, kb,
                     isFinal ? 0.85f : 0f, true, isFinal ? 16f : 8f);
@@ -1110,7 +1138,7 @@ namespace Nyangrak
                     if (isFinal)
                     {
                         TriggerHitStop(0.055f);
-                        VFXHelper.SpawnChiWave(transform.position + Vector3.up * 1.0f, transform.forward, new Color(1f, 0.82f, 0.24f), 4.2f);
+                        VFXHelper.SpawnChiWave(transform.position + Vector3.up * 1.0f, transform.forward, NyangrakColors.KungFuGold, 4.2f);
                         GameManager.Instance?.cameraController?.PulseFov(-5f, 0.24f);
                     }
                 }
@@ -1142,7 +1170,7 @@ namespace Nyangrak
 
             int flurryHits = 5;
             float interval = duration / flurryHits;
-            float perHitDamage = HasPollockWeapon ? 16f : 12f;
+            float perHitDamage = HasPollockWeapon ? flurryPollockHitDamage : flurryHitDamage;
 
             for (int i = 0; i < flurryHits; i++)
             {
@@ -1219,9 +1247,6 @@ namespace Nyangrak
             if (_laserCoreLine != null) _laserCoreLine.enabled = true;
             float elapsed = 0f;
             float tickTimer = 0f;
-            const float tickInterval = 0.15f;
-            const float laserRange = 14f;
-            const float damagePerTick = 11f;
 
             while (elapsed < duration && _player.IsAlive)
             {
@@ -1269,7 +1294,7 @@ namespace Nyangrak
                     _laserCoreLine.SetPosition(1, endPoint);
                 }
 
-                if (tickTimer >= tickInterval)
+                if (tickTimer >= laserTickInterval)
                 {
                     tickTimer = 0f;
                     float beamDist = Vector3.Distance(origin, endPoint);
@@ -1277,7 +1302,7 @@ namespace Nyangrak
                     _laserHitSet.Clear();
                     HashSet<IDamageable> damaged = _laserHitSet;
                     bool counterCrit = HasCounterBuff;
-                    float tickDamage = damagePerTick * CurrentComboMultiplier * (counterCrit ? 1.5f : 1f);
+                    float tickDamage = laserDamagePerTick * CurrentComboMultiplier * (counterCrit ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
                     Vector3 counterPos = endPoint;
                     bool hasCounterPos = false;
                     foreach (var hit in hits)
@@ -1379,14 +1404,14 @@ namespace Nyangrak
                         Vector3 kb = (target.Transform.position - transform.position).normalized;
                         kb.y = 0f;
                         if (kb.sqrMagnitude < 0.01f) kb = dashDir;
-                        float slamDamage = 35f * CurrentComboMultiplier * (slamCounterCrit ? 1.5f : 1f);
+                        float slamDamage = bellySlamDamage * CurrentComboMultiplier * (slamCounterCrit ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
                         Vector3 hitPoint = SafeClosestPoint(col, center);
-                        target.TakeDamage(slamDamage, hitPoint, kb * 13f, 1.5f, true);
+                        target.TakeDamage(slamDamage, hitPoint, kb * 13f, bellySlamStunDuration, true);
                         VFXHelper.SpawnShockwaveRing(target.Transform.position + Vector3.up * 0.15f, new Color(0.35f, 0.85f, 1f), 3.0f);
                         VFXHelper.SpawnImpactCraterFlash(target.Transform.position, new Color(0.35f, 0.88f, 1f), 3.2f);
                         VFXHelper.SpawnHitBurstDirectional(hitPoint, kb, new Color(0.35f, 0.88f, 1f), 14);
                         SoundManager.Instance?.PlayHeavyImpact();
-                        VFXHelper.SpawnFloatingText(target.Transform.position + Vector3.up * 2.4f, "기절 1.5초!", Color.yellow);
+                        VFXHelper.SpawnFloatingText(target.Transform.position + Vector3.up * 2.4f, $"기절 {bellySlamStunDuration:0.#}초!", Color.yellow);
                         GameManager.Instance?.cameraController?.Shake(0.28f, 0.30f);
                         TriggerHitStop(0.06f);
                         AddFGauge(18f);
@@ -1444,6 +1469,7 @@ namespace Nyangrak
                 spawnPos = ResolveSafeAllySpawn(spawnPos);
 
                 GameObject allyObj = null;
+                AllyCatAI allyCat = null;
                 if (GameManager.Instance != null && GameManager.Instance.allyCatTemplate != null)
                 {
                     allyObj = Instantiate(GameManager.Instance.allyCatTemplate, spawnPos, transform.rotation);
@@ -1455,15 +1481,17 @@ namespace Nyangrak
                     allyObj = GameObject.CreatePrimitive(PrimitiveType.Capsule);
                     allyObj.name = $"AllyBoxCat_{i + 1}";
                     allyObj.transform.position = spawnPos + Vector3.up * 0.8f;
-                    allyObj.AddComponent<AllyCatAI>();
+                    // 폴백 원시 프리미티브 아군도 수명을 부여하지 않으면 씬에 영원히 남으므로
+                    // AddComponent 결과를 잡아 두어 반드시 Initialize 되게 한다.
+                    allyCat = allyObj.AddComponent<AllyCatAI>();
                 }
 
                 VFXHelper.SpawnSummonCircle(spawnPos, new Color(1f, 0.78f, 0.2f), 1.7f, 0.6f);
                 VFXHelper.SpawnDustPuff(spawnPos + Vector3.up * 0.4f);
-                AllyCatAI ally = allyObj.GetComponent<AllyCatAI>();
-                if (ally != null)
+                if (allyCat == null && allyObj != null) allyCat = allyObj.GetComponent<AllyCatAI>();
+                if (allyCat != null)
                 {
-                    ally.Initialize(allyDuration);
+                    allyCat.Initialize(allyDuration);
                 }
             }
         }
@@ -1528,7 +1556,7 @@ namespace Nyangrak
             _comboDecayTimer = comboDecayDuration;
         }
 
-        private float CurrentComboMultiplier => 1f + Mathf.Min(0.25f, (ComboCount / 5) * 0.05f);
+        private float CurrentComboMultiplier => NyangrakGameplayRules.GetComboMultiplier(ComboCount);
 
         /// <summary>카운터 크리티컬 소모 연출: 황금 링 + 대형 텍스트 + 강한 히트스톱.</summary>
         private void TryConsumeCounterCritical(Vector3 worldPos)
@@ -1597,7 +1625,7 @@ namespace Nyangrak
             HashSet<IDamageable> hitSet = _tempHitSet;
 
             bool counterCritical = HasCounterBuff;
-            float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? 1.5f : 1f);
+            float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
             Vector3 counterPos = center;
 
             int colCount = Physics.OverlapSphereNonAlloc(center, radius, _overlapBuffer, ~0, QueryTriggerInteraction.Collide);
@@ -1638,7 +1666,7 @@ namespace Nyangrak
             _tempHitSet.Clear();
             HashSet<IDamageable> hitSet = _tempHitSet;
             bool counterCritical = HasCounterBuff;
-            float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? 1.5f : 1f);
+            float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
             Vector3 counterPos = centerA;
 
             HitEnemiesInSphereCollect(centerA, radiusA, finalDamage, knockback, stunDuration, isStagger, fGaugePerHit, hitSet, ref counterPos);

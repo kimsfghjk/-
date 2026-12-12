@@ -12,7 +12,7 @@ namespace Nyangrak
         private static Font _cachedFont;
 
         /// <summary>Bundled Korean TrueType font shipped in Resources/Fonts.</summary>
-        private const string BundledKoreanFontPath = "Fonts/NyangrakKorean";
+        private static readonly string BundledKoreanFontPath = NyangrakResourcePaths.KoreanFontPath;
 
         private static readonly string[] KoreanFontCandidates =
         {

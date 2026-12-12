@@ -232,6 +232,14 @@ namespace Nyangrak
         // 네오서울 타이틀 / 엔딩 빌드
         // ──────────────────────────────────────────────
 
+        /// <summary>구간 수 단일 진실원: GameManager가 있으면 실제 값을, 없으면 설정 기본값을 쓴다.</summary>
+        private static int GetTotalZones()
+        {
+            return GameManager.Instance != null
+                ? GameManager.Instance.TotalZones
+                : NyangrakGameplayRules.DefaultTotalZones;
+        }
+
         private void BuildNeoSeoulScreens()
         {
             if (_styled) return;
@@ -310,7 +318,7 @@ namespace Nyangrak
             RectTransform badgeRow = CreateTopRow(content, "BadgeRow", 122f, 94f);
 
             RectTransform sticker = NyangrakUIKit.CreatePortraitFrame(
-                badgeRow, "NabiSticker", 122f, "portrait_nabi", NyangrakUIKit.StreetOrange, out _);
+                badgeRow, "NabiSticker", 122f, NyangrakResourcePaths.PortraitNabi, NyangrakUIKit.StreetOrange, out _);
             sticker.anchorMin = new Vector2(0f, 0.5f);
             sticker.anchorMax = new Vector2(0f, 0.5f);
             sticker.pivot = new Vector2(0.5f, 0.5f);
@@ -331,7 +339,7 @@ namespace Nyangrak
             NyangrakUIKit.StretchFull(genreText.rectTransform, 14f, 2f, 14f, 2f);
 
             Text genreSub = NyangrakUIKit.CreateComicText(
-                badgeRow, "GenreSub", "3D 뒷골목 5구간 쿵푸 액션 · 2단 점프 & 벽달리기",
+                badgeRow, "GenreSub", $"3D 뒷골목 {GetTotalZones()}구간 쿵푸 액션 · 2단 점프 & 벽달리기",
                 14, FontStyle.Normal, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, true);
             SetLeftTop(genreSub.rectTransform, 146f, -62f, 500f, 26f);
 
@@ -405,7 +413,7 @@ namespace Nyangrak
             SetLeftTop(tip, 0f, -808f, 646f, 56f);
             Text tipText = NyangrakUIKit.CreateComicText(
                 tip, "Label",
-                "<color=#FFD42B>TIP</color> // 2단 점프와 벽 달리기로 실외기 위 황금 병뚜껑을 챙기고, 5구간 뚱호까지 돌파하라!",
+                $"<color=#FFD42B>TIP</color> // 2단 점프와 벽 달리기로 실외기 위 황금 병뚜껑을 챙기고, {GetTotalZones()}구간 뚱호까지 돌파하라!",
                 15, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, false);
             NyangrakUIKit.StretchFull(tipText.rectTransform, 18f, 4f, 18f, 4f);
             tipText.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -426,10 +434,10 @@ namespace Nyangrak
             {
                 "좌클릭 : 냥권 4연타 (선풍각→촌경)",
                 "우클릭 : 학권 비각 / 연계 쓸기",
-                "Space : 2단 점프 · 벽 달리기 · 벽 점프",
-                "Shift : 저스트 회피 (슬로우 반격)",
-                "Q·E·R : 난무 · 레이저 · 배치기",
-                "C·V·F : 태극반격 · 용권각 · 냥떼습격"
+                $"{NyangrakGameplayRules.KeyLabelJump} : 2단 점프 · 벽 달리기 · 벽 점프",
+                $"{NyangrakGameplayRules.KeyLabelDodge} : 저스트 회피 (슬로우 반격)",
+                $"{NyangrakGameplayRules.KeyLabelFlurry}·{NyangrakGameplayRules.KeyLabelLaser}·{NyangrakGameplayRules.KeyLabelSlam} : 난무 · 레이저 · 배치기",
+                $"{NyangrakGameplayRules.KeyLabelParry}·{NyangrakGameplayRules.KeyLabelHurricane}·{NyangrakGameplayRules.KeyLabelUltimate} : 태극반격 · 용권각 · 냥떼습격"
             };
 
             for (int i = 0; i < labels.Length; i++)
@@ -496,7 +504,7 @@ namespace Nyangrak
             AddTapeOverlay(splash, "TapeBottom", false, false, 1460f);
 
             RectTransform stamp = NyangrakUIKit.CreatePortraitFrame(
-                splash, "WinnerStamp", 150f, "portrait_nabi", NyangrakUIKit.HazardYellow, out _);
+                splash, "WinnerStamp", 150f, NyangrakResourcePaths.PortraitNabi, NyangrakUIKit.HazardYellow, out _);
             stamp.anchorMin = new Vector2(0f, 0.5f);
             stamp.anchorMax = new Vector2(0f, 0.5f);
             stamp.pivot = new Vector2(0.5f, 0.5f);

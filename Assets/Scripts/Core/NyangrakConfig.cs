@@ -1,0 +1,230 @@
+using UnityEngine;
+
+namespace Nyangrak
+{
+    /// <summary>
+    /// 셰이더 이름·키워드·프로퍼티 ID 및 캐릭터 스케일 계약의 단일 진실원(Single Source of Truth).
+    /// 런타임 스크립트와 에디터 빌더가 동일한 상수를 참조하여 문자열/수치 불일치를 방지한다.
+    /// </summary>
+    public static class NyangrakShaders
+    {
+        public const string CatFurShaderName = "StrayGodHand/CatFur";
+        public const string UrpLitShaderName = "Universal Render Pipeline/Lit";
+        public const string UrpSimpleLitShaderName = "Universal Render Pipeline/Simple Lit";
+        public const string UrpUnlitShaderName = "Universal Render Pipeline/Unlit";
+        public const string UrpParticlesUnlitShaderName = "Universal Render Pipeline/Particles/Unlit";
+        public const string StandardShaderName = "Standard";
+        public const string SkyboxProceduralShaderName = "Skybox/Procedural";
+        public const string InternalErrorShaderName = "Hidden/InternalErrorShader";
+
+        public const string FurShellKeyword = "_FURSHELL";
+
+        /// <summary>CatFur.shader의 clip(0.3 - (_Char * 1.5 + ...)) 셸 소멸 임계값.</summary>
+        public const float FurShellClipCharLimit = 0.20f;
+
+        /// <summary>퓨리(Phase 2) 시 셸 클리핑을 유발하지 않는 안전 최대 스코치 값.</summary>
+        public const float FuryScorchSafeMax = 0.16f;
+
+        /// <summary>바이페달 바디(1.0m) 대비 Kitty_001 FBX 헤드 바인드 공간 스케일 비율.</summary>
+        public const float BodyToKittyHeadScale = 3.55f;
+
+        public static readonly int PropBaseColor = Shader.PropertyToID("_BaseColor");
+        public static readonly int PropColor = Shader.PropertyToID("_Color");
+        public static readonly int PropTintColor = Shader.PropertyToID("_TintColor");
+        public static readonly int PropBaseMap = Shader.PropertyToID("_BaseMap");
+        public static readonly int PropMainTex = Shader.PropertyToID("_MainTex");
+        public static readonly int PropEyeOpen = Shader.PropertyToID("_EyeOpen");
+        public static readonly int PropPupil = Shader.PropertyToID("_Pupil");
+        public static readonly int PropEmber = Shader.PropertyToID("_Ember");
+        public static readonly int PropChar = Shader.PropertyToID("_Char");
+        public static readonly int PropShellCount = Shader.PropertyToID("_ShellCount");
+        public static readonly int PropFurLength = Shader.PropertyToID("_FurLength");
+    }
+
+    /// <summary>
+    /// 고양이 FBX 리그 본 이름, 주요 하위 오브젝트 이름, 털 스타일 키의 단일 진실원.
+    /// </summary>
+    public static class NyangrakRigNames
+    {
+        public const string HeadMeshRoot = "Mesh_KittyHead";
+
+        public const string BoneSkull = "scull";
+        public const string BoneJaw = "jaw";
+        public const string BoneEarLeft = "ear.L";
+        public const string BoneEarRight = "ear.R";
+        public const string BoneNeck = "spine.008";
+
+        public const string FurStyleTabbyOrange = "tabby_orange";
+        public const string FurStyleCalico = "calico";
+        public const string FurStyleBlackScar = "black_scar";
+        public const string FurStyleTuxedo = "tuxedo";
+        public const string FurStyleGreyTabby = "grey_tabby";
+        public const string FurStyleBossTiger = "boss_tiger";
+        public const string FurStylePollockScales = "pollock_scales";
+
+        public static readonly string[] AllFurStyles =
+        {
+            FurStyleTabbyOrange,
+            FurStyleCalico,
+            FurStyleBlackScar,
+            FurStyleTuxedo,
+            FurStyleGreyTabby,
+            FurStyleBossTiger,
+            FurStylePollockScales
+        };
+    }
+
+    /// <summary>
+    /// Resources 로드 경로, 초상화/아이콘 키, 번들 폰트 경로의 단일 진실원.
+    /// </summary>
+    public static class NyangrakResourcePaths
+    {
+        public const string SfxPrefix = "SFX/";
+        public const string VfxKenneyPrefix = "VFX/Kenney/";
+        public const string UiIconsPrefix = "UI/Icons/";
+        public const string UiPortraitsPrefix = "UI/Portraits/";
+        public const string KoreanFontPath = "Fonts/NyangrakKorean";
+
+        public const string VfxLaserBeamTex = "VFX/Kenney/trace_01";
+        public const string VfxLaserCoreTex = "VFX/Kenney/light_03";
+
+        public const string PortraitNabi = "portrait_nabi";
+        public const string PortraitBossDtungho = "portrait_boss_dtungho";
+        public const string PortraitShopYangmal = "portrait_shop_yangmal";
+    }
+
+    /// <summary>
+    /// GameManager.RequestTimeScale / ReleaseTimeScale 키 문자열 단일 진실원.
+    /// </summary>
+    public static class NyangrakTimeScaleKeys
+    {
+        public const string HitStop = "HitStop";
+        public const string BulletTime = "BulletTime";
+        public const string Victory = "Victory";
+    }
+
+    /// <summary>
+    /// 전투/VFX 전반에서 재사용되는 공통 테마 색상 팔레트.
+    /// </summary>
+    public static class NyangrakColors
+    {
+        public static readonly Color WallRunCyan = new Color(0.42f, 0.95f, 1f);
+        public static readonly Color KungFuGold = new Color(1f, 0.82f, 0.24f);
+        public static readonly Color TaichiTeal = new Color(0.28f, 1f, 0.82f);
+        public static readonly Color HitRed = new Color(1f, 0.30f, 0.20f);
+        public static readonly Color HealGreen = new Color(0.30f, 1f, 0.42f);
+        public static readonly Color DustBeige = new Color(0.72f, 0.66f, 0.55f);
+    }
+
+    /// <summary>
+    /// 상점 가격·효과, 콤보 공식, 단축키 표시 라벨의 단일 진실원.
+    /// 로직과 UI가 동일한 상수/공식을 참조해 표기 불일치를 원천 차단한다.
+    /// </summary>
+    public static class NyangrakGameplayRules
+    {
+        public const int DefaultTotalZones = 5;
+
+        // 상점 기본 가격 및 효과
+        public const int DefaultPollockPrice = 10;
+        public const int DefaultAllyPrice = 15;
+        public const int DefaultTunaPrice = 5;
+        public const float DefaultPollockDamageMultiplier = 1.5f;
+        public const int DefaultPollockDamageBonusPercent = 50;
+        public const float DefaultTunaHealRatio = 0.5f;
+        public const int DefaultTunaHealPercent = 50;
+
+        // 전투/게이지/콤보 규칙
+        public const float MaxFGauge = 100f;
+        public const int ComboStepCount = 4;
+        public const float CounterCriticalMultiplier = 1.5f;
+        public const int ComboTierStep = 5;
+        public const float ComboBonusPerTier = 0.05f;
+        public const float MaxComboBonus = 0.25f;
+
+        // 단축키 표시 라벨 (UI 안내와 실제 입력 동기화용)
+        public const string KeyLabelShop = "G";
+        public const string KeyLabelTuna = "1";
+        public const string KeyLabelUltimate = "F";
+        public const string KeyLabelFlurry = "Q";
+        public const string KeyLabelLaser = "E";
+        public const string KeyLabelSlam = "R";
+        public const string KeyLabelParry = "C";
+        public const string KeyLabelHurricane = "V";
+        public const string KeyLabelDodge = "Shift";
+        public const string KeyLabelJump = "Space";
+
+        /// <summary>
+        /// 현재 콤보 수에 따른 데미지 배율. PlayerCombat과 HUDController가 함께 사용한다.
+        /// </summary>
+        public static float GetComboMultiplier(int comboCount)
+        {
+            if (comboCount <= 0) return 1f;
+            float bonus = Mathf.Min(MaxComboBonus, (comboCount / ComboTierStep) * ComboBonusPerTier);
+            return 1f + bonus;
+        }
+
+        /// <summary>
+        /// 현재 콤보 보너스를 정수 퍼센트(예: 5, 10, 15, 20, 25)로 반환한다.
+        /// </summary>
+        public static int GetComboBonusPercent(int comboCount)
+        {
+            return Mathf.RoundToInt((GetComboMultiplier(comboCount) - 1f) * 100f);
+        }
+    }
+
+    /// <summary>
+    /// 카메라·벽달리기·AI 벽 충돌 판정에서 동적 캐릭터/픽업 콜라이더를 일관되게 제외하는 공용 필터.
+    /// </summary>
+    public static class NyangrakCollisionFilter
+    {
+        public const string IgnoreRaycastLayerName = "Ignore Raycast";
+
+        public static bool IsDynamicActorCollider(Collider col)
+        {
+            if (col == null) return false;
+            if (col.GetComponentInParent<IDamageable>() != null) return true;
+            if (col.GetComponentInParent<AllyCatAI>() != null) return true;
+            if (col.GetComponentInParent<ShopNPC>() != null) return true;
+            if (col.GetComponentInParent<BottleCapPickup>() != null) return true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// EnemyAI와 BossAI가 공유하는 피격 데미지 티어(플로팅 텍스트 색·크기·스파크 수) 계산 유틸리티.
+    /// </summary>
+    public static class NyangrakDamageFeedback
+    {
+        public const float HeavyHitThreshold = 38f;
+        public const float MediumHitThreshold = 24f;
+        public const float SparkBoostThreshold = 25f;
+
+        public static void GetDamageVisuals(
+            float damageAmount,
+            out Color textColor,
+            out float textScale,
+            out int sparkCount,
+            out bool isHeavyHit)
+        {
+            isHeavyHit = damageAmount >= HeavyHitThreshold;
+
+            if (isHeavyHit)
+            {
+                textColor = new Color(1f, 0.38f, 0.18f);
+                textScale = 1.42f;
+            }
+            else if (damageAmount >= MediumHitThreshold)
+            {
+                textColor = new Color(1f, 0.78f, 0.22f);
+                textScale = 1.20f;
+            }
+            else
+            {
+                textColor = new Color(1f, 0.96f, 0.85f);
+                textScale = 1.0f;
+            }
+
+            sparkCount = damageAmount >= SparkBoostThreshold ? 14 : 8;
+        }
+    }
+}

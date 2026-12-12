@@ -11,13 +11,8 @@ namespace Nyangrak
     {
         private const float MissingPlayerSearchInterval = 0.5f;
 
-        // SimpleShopUI의 기본 가격과 맞춘 값 (폴록 무기 10 / 부하 고양이 15 / 참치캔 5).
-        private const int PollockPrice = 10;
-        private const int AllyPrice = 15;
-        private const int TunaPrice = 5;
-
         public float interactRange = 3.6f;
-        public string interactMessage = "[G] 양말이 간이 암시장 열기";
+        public string interactMessage = $"[{NyangrakGameplayRules.KeyLabelShop}] 양말이 간이 암시장 열기";
         public float turnSpeed = 6f;
 
         [Header("참조")]
@@ -35,6 +30,24 @@ namespace Nyangrak
         private string _cachedPromptText;
         private int _cachedCaps = int.MinValue;
         private int _cachedMinPrice = int.MinValue;
+
+        // 가격은 SimpleShopUI의 Inspector 값을 그대로 따라간다(씬에 없으면 기본 가격 폴백).
+        // 상수 복사본을 두지 않아 상점 UI 가격 변경이 "거래 가능!" 프롬프트와 항상 동기화된다.
+        private SimpleShopUI _shopUI;
+        private bool _shopUIResolved;
+
+        private int PollockPrice => ResolveShopUI() != null ? _shopUI.pollockPrice : NyangrakGameplayRules.DefaultPollockPrice;
+        private int AllyPrice => ResolveShopUI() != null ? _shopUI.allyPrice : NyangrakGameplayRules.DefaultAllyPrice;
+        private int TunaPrice => ResolveShopUI() != null ? _shopUI.tunaPrice : NyangrakGameplayRules.DefaultTunaPrice;
+
+        /// <summary>SimpleShopUI를 한 번만 찾아 캐시한다(비활성 상점 UI도 포함).</summary>
+        private SimpleShopUI ResolveShopUI()
+        {
+            if (_shopUIResolved) return _shopUI;
+            _shopUIResolved = true;
+            _shopUI = FindAnyObjectByType<SimpleShopUI>(FindObjectsInactive.Include);
+            return _shopUI;
+        }
 
         private void Awake()
         {
@@ -157,14 +170,15 @@ namespace Nyangrak
 
             _cachedCaps = caps;
             _cachedMinPrice = minPrice;
+            string keyLabel = NyangrakGameplayRules.KeyLabelShop;
             _cachedPromptText = caps >= minPrice
-                ? $"[G] 양말이 암시장 열기 · 병뚜껑 {caps}개 (거래 가능!)"
-                : $"[G] 양말이 암시장 열기 · 병뚜껑 {caps}개";
+                ? $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개 (거래 가능!)"
+                : $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개";
             return _cachedPromptText;
         }
 
         /// <summary>지금 재고가 있는 아이템 중 가장 싼 가격.</summary>
-        private static int MinAvailablePrice(GameManager gm)
+        private int MinAvailablePrice(GameManager gm)
         {
             int min = TunaPrice;
             if (!gm.HasPollockWeapon && PollockPrice < min) min = PollockPrice;

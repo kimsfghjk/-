@@ -90,12 +90,13 @@ namespace Nyangrak.Editor
             {
                 if (bones[i] == null) continue;
                 string bn = bones[i].name;
-                if (bn == "scull" || bn == "jaw" || bn == "ear.L" || bn == "ear.R")
+                if (bn == NyangrakRigNames.BoneSkull || bn == NyangrakRigNames.BoneJaw ||
+                    bn == NyangrakRigNames.BoneEarLeft || bn == NyangrakRigNames.BoneEarRight)
                 {
                     headBoneIndices.Add(i);
-                    if (bn == "scull" && skullBoneIndex < 0) skullBoneIndex = i;
+                    if (bn == NyangrakRigNames.BoneSkull && skullBoneIndex < 0) skullBoneIndex = i;
                 }
-                else if (bn == "spine.008")
+                else if (bn == NyangrakRigNames.BoneNeck)
                     neckBoneIndex = i;
             }
 
