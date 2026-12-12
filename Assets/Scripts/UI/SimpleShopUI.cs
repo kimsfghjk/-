@@ -15,19 +15,15 @@ namespace Nyangrak
         [Header("Panel")]
         public GameObject shopPanel;
 
-        [Header("Balance")]
-        public Text bottleCapBalanceText;
-
-        [Header("Products")]
-        public Button pollockButton;
-        public Text pollockButtonText;
-        public Button allyButton;
-        public Text allyButtonText;
-        public Button tunaButton;
-        public Text tunaButtonText;
-
-        [Header("Close")]
-        public Button closeButton;
+        // ── Runtime-built Neo-Seoul shop widget bindings ──
+        [HideInInspector] public Text bottleCapBalanceText;
+        [HideInInspector] public Button pollockButton;
+        [HideInInspector] public Text pollockButtonText;
+        [HideInInspector] public Button allyButton;
+        [HideInInspector] public Text allyButtonText;
+        [HideInInspector] public Button tunaButton;
+        [HideInInspector] public Text tunaButtonText;
+        [HideInInspector] public Button closeButton;
 
         [Header("Data Asset (단일 진실원)")]
         /// <summary>상점 메타·가격·아이콘·임계값을 담은 데이터 에셋. null이면 ShopCatalogAsset.Load()로 자동 로드한다.</summary>
@@ -581,8 +577,6 @@ namespace Nyangrak
             if (_styled) return;
             _styled = true;
             if (shopPanel == null) return;
-
-            HideLegacyChildren(shopPanel);
 
             _panelRt = shopPanel.transform as RectTransform;
             if (_panelRt == null) return;
@@ -1295,17 +1289,6 @@ namespace Nyangrak
                 toast, "ToastText", "",
                 15, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, false, true);
             NyangrakUIKit.StretchFull(_toastText.rectTransform, 44f, 2f, 18f, 2f);
-        }
-
-        private static void HideLegacyChildren(GameObject panel)
-        {
-            if (panel == null) return;
-            Transform t = panel.transform;
-            for (int i = 0; i < t.childCount; i++)
-            {
-                GameObject child = t.GetChild(i).gameObject;
-                if (child != null && child.activeSelf) child.SetActive(false);
-            }
         }
 
         private static void SetLeftTop(RectTransform rt, float x, float y, float width, float height)

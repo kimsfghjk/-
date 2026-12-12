@@ -40,6 +40,8 @@ namespace Nyangrak
         [Header("Wall Run")]
         [SerializeField] private float wallRunSpeed = 9.4f;
         [SerializeField] private float maxWallRunDuration = 1.65f;
+        [SerializeField] private float wallRunStaminaCostPerSecond = 28f;
+        [SerializeField] private float wallRunMinStartStamina = 10f;
         [SerializeField] private float wallCheckDistance = 0.88f;
         [SerializeField] private float wallJumpUpForce = 8.4f;
         [SerializeField] private float wallJumpAwaySpeed = 7.0f;
@@ -189,7 +191,11 @@ namespace Nyangrak
             if (_invulnTimer > 0f) _invulnTimer -= dt;
             if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - dt);
             if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= dt;
-            if (_staminaDelayTimer > 0f) _staminaDelayTimer -= dt;
+            if (IsWallRunning)
+            {
+                _staminaDelayTimer = staminaRegenDelay;
+            }
+            else if (_staminaDelayTimer > 0f) _staminaDelayTimer -= dt;
             else if (CurrentStamina < maxStamina)
             {
                 CurrentStamina = Mathf.Min(maxStamina, CurrentStamina + staminaRegenRate * dt);
@@ -375,6 +381,7 @@ namespace Nyangrak
 
             // ---- Wall run attach ----
             if (allowJump && !grounded && _wallRunAttachCooldown <= 0f && moveDir.sqrMagnitude > 0.05f
+                && CurrentStamina >= wallRunMinStartStamina
                 && TryDetectRunnableWall(out RaycastHit wallHit, out int wallSide))
             {
                 // Don't latch when the player is actively steering away from the wall.
@@ -577,12 +584,15 @@ namespace Nyangrak
             Vector3 runRight = Vector3.Cross(Vector3.up, wallForward);
             side = Vector3.Dot(runRight, -wallHit.normal) >= 0f ? 1 : -1;
 
+            if (CurrentStamina < wallRunMinStartStamina) return;
+
             IsWallRunning = true;
             WallRunSide = side;
             WallNormal = wallHit.normal;
             _wallRunDir = wallForward;
             _wallRunTimer = maxWallRunDuration;
-            WallRunStaminaRatio = 1f;
+            _staminaDelayTimer = staminaRegenDelay;
+            WallRunStaminaRatio = Mathf.Clamp01(CurrentStamina / Mathf.Max(1f, maxStamina));
             _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
             _wallLostGrace = 0f;
             _wallInputReleaseTimer = 0f;
@@ -751,12 +761,17 @@ namespace Nyangrak
                 _wallInputReleaseTimer = 0f;
             }
 
-            // Duration & stamina ratio.
+            // Duration & SP drain.
             _wallRunTimer -= dt;
-            WallRunStaminaRatio = Mathf.Clamp01(_wallRunTimer / Mathf.Max(0.01f, maxWallRunDuration));
-            if (_wallRunTimer <= 0f)
+            CurrentStamina = Mathf.Max(0f, CurrentStamina - wallRunStaminaCostPerSecond * dt);
+            _staminaDelayTimer = staminaRegenDelay;
+
+            float timeRatio = Mathf.Clamp01(_wallRunTimer / Mathf.Max(0.01f, maxWallRunDuration));
+            float staminaRatio = Mathf.Clamp01(CurrentStamina / Mathf.Max(1f, maxStamina));
+            WallRunStaminaRatio = Mathf.Min(timeRatio, staminaRatio);
+            if (_wallRunTimer <= 0f || CurrentStamina <= 0f)
             {
-                // Time's up: peel off the wall with a small outward push.
+                // Time or SP exhausted: peel off the wall with a small outward push.
                 _lastWallNormal = WallNormal;
                 _sameWallBlockTimer = 0.18f;
                 _wallRunAttachCooldown = 0.15f;
@@ -1006,7 +1021,6 @@ namespace Nyangrak
             _airJumpsRemaining = Mathf.Max(0, maxAirJumps);
             _doubleJumpCooldown = 0.12f;
 
-            RestoreStamina(10f);
             Animator?.PlayAction(CatAnimationAction.WallJump, 0.42f);
             SoundManager.Instance?.PlayWallJump();
 

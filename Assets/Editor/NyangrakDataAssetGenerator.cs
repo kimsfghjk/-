@@ -27,6 +27,7 @@ namespace Nyangrak.EditorTools
         private static readonly string DataFolder = ResourcesRoot + "/Data";
         private static readonly string SfxFolder = ResourcesRoot + "/" + NyangrakResourcePaths.SfxPrefix.TrimEnd('/');
         private static readonly string VfxKenneyFolder = ResourcesRoot + "/" + NyangrakResourcePaths.VfxKenneyPrefix.TrimEnd('/');
+        private static readonly string VfxMaterialsFolder = DataFolder + "/VfxMaterials";
         private static readonly Regex TrailingIndexSuffix = new Regex(@"_[0-9]+$", RegexOptions.Compiled);
 
         [MenuItem("Nyangrak/Generate Data Assets")]
@@ -433,6 +434,18 @@ namespace Nyangrak.EditorTools
             catalog.urpParticlesUnlitShader = FindShaderOrWarn(NyangrakShaders.UrpParticlesUnlitShaderName);
             catalog.catFurShader = FindShaderOrWarn(NyangrakShaders.CatFurShaderName);
 
+            // 빌드에서 _SURFACE_TYPE_TRANSPARENT 프래그먼트 배리언트가 스트리핑되지 않도록
+            // 키워드를 켠 상태로 베이크된 실제 .mat 템플릿 4종을 보증한다.
+            EnsureVfxMaterialsFolder();
+            catalog.particleAdditiveTemplate = EnsureTransparentTemplateMaterial(
+                VfxMaterialsFolder + "/Mat_VfxParticle_Additive.mat", catalog.urpParticlesUnlitShader, true);
+            catalog.particleAlphaTemplate = EnsureTransparentTemplateMaterial(
+                VfxMaterialsFolder + "/Mat_VfxParticle_Alpha.mat", catalog.urpParticlesUnlitShader, false);
+            catalog.unlitAdditiveTemplate = EnsureTransparentTemplateMaterial(
+                VfxMaterialsFolder + "/Mat_VfxUnlit_Additive.mat", catalog.urpUnlitShader, true);
+            catalog.unlitAlphaTemplate = EnsureTransparentTemplateMaterial(
+                VfxMaterialsFolder + "/Mat_VfxUnlit_Alpha.mat", catalog.urpUnlitShader, false);
+
             if (!AssetDatabase.IsValidFolder(VfxKenneyFolder))
             {
                 Debug.LogWarning("[NyangrakDataAssetGenerator] VFX 텍스처 폴더를 찾지 못했습니다: " + VfxKenneyFolder);
@@ -461,7 +474,57 @@ namespace Nyangrak.EditorTools
             catalog.textures = entries.ToArray();
             catalog.InvalidateLookup();
             EditorUtility.SetDirty(catalog);
-            Debug.Log($"[NyangrakDataAssetGenerator] VfxTextureCatalog.asset 재구성 완료: {entries.Count}개 텍스처.");
+            Debug.Log($"[NyangrakDataAssetGenerator] VfxTextureCatalog.asset 재구성 완료: {entries.Count}개 텍스처, " +
+                $"투명 템플릿 머티리얼 4종({VfxMaterialsFolder}) 설정 완료 — 빌드 _SURFACE_TYPE_TRANSPARENT 배리언트 보존.");
+        }
+
+        private static void EnsureVfxMaterialsFolder()
+        {
+            if (!AssetDatabase.IsValidFolder(DataFolder))
+            {
+                AssetDatabase.CreateFolder(ResourcesRoot, "Data");
+            }
+            if (!AssetDatabase.IsValidFolder(VfxMaterialsFolder))
+            {
+                AssetDatabase.CreateFolder(DataFolder, "VfxMaterials");
+            }
+        }
+
+        /// <summary>
+        /// URP 17.6 투명 상태로 베이크된 .mat 템플릿 에셋을 생성/갱신한다.
+        /// _SURFACE_TYPE_TRANSPARENT 키워드가 켜진 .mat이 프로젝트에 존재해야
+        /// 빌드 파이프라인이 해당 프래그먼트 배리언트를 스트리핑하지 않는다.
+        /// </summary>
+        private static Material EnsureTransparentTemplateMaterial(string assetPath, Shader shader, bool additive)
+        {
+            if (shader == null)
+            {
+                Debug.LogWarning("[NyangrakDataAssetGenerator] 투명 머티리얼 템플릿용 셰이더를 찾지 못해 스킵합니다: " + assetPath);
+                return null;
+            }
+
+            Material mat = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+            if (mat == null)
+            {
+                mat = new Material(shader);
+                AssetDatabase.CreateAsset(mat, assetPath);
+                Debug.Log("[NyangrakDataAssetGenerator] 투명 VFX 머티리얼 템플릿 생성: " + assetPath);
+            }
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
+            }
+
+            if (mat.HasProperty(NyangrakShaders.PropBaseColor))
+                mat.SetColor(NyangrakShaders.PropBaseColor, Color.white);
+            if (mat.HasProperty(NyangrakShaders.PropColor))
+                mat.SetColor(NyangrakShaders.PropColor, Color.white);
+
+            // 블렌드/표면 상태는 런타임 VFXHelper와 동일한 공용 헬퍼로 적용해 불일치를 원천 차단한다.
+            VFXHelper.ConfigureTransparentMaterialState(mat, additive);
+
+            EditorUtility.SetDirty(mat);
+            return mat;
         }
 
         private static Shader FindShaderOrWarn(string shaderName)

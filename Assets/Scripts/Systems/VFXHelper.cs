@@ -52,6 +52,7 @@ namespace Nyangrak
         // 중복 경고 방지 캐시: 누락 Kenney 텍스처와 에러 셰이더 폴백은 세션당 한 번만 알린다.
         private static readonly HashSet<string> _warnedMissingTextures = new HashSet<string>();
         private static bool _warnedErrorShaderFallback;
+        private static bool _warnedMissingTransparentTemplate;
 
         /// <summary>Domain Reload 비활성화 환경에서도 모든 정적 캐시를 초기 상태로 되돌린다.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -63,6 +64,7 @@ namespace Nyangrak
             _activeFlashLights.Clear();
             _warnedMissingTextures.Clear();
             _warnedErrorShaderFallback = false;
+            _warnedMissingTransparentTemplate = false;
 
             _floatingFont = null;
             _softCircleTexture = null;
@@ -251,6 +253,51 @@ namespace Nyangrak
             return material;
         }
 
+        /// <summary>
+        /// 레이저 빔·보스 경고 표시 등에 쓰는 URP/Unlit 반투명 머티리얼.
+        /// 빌드에 베이크된 투명 템플릿 .mat을 우선 인스턴스화해 컴파일된
+        /// _SURFACE_TYPE_TRANSPARENT 배리언트를 그대로 물려받는다.
+        /// 템플릿이 없으면 세션당 한 번 경고 후 런타임 셰이더로 폴백한다.
+        /// </summary>
+        public static Material CreateUrpUnlitTransparentMaterial(Color tint, bool additive,
+            Texture2D texture = null)
+        {
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            Material template = catalog != null
+                ? (additive ? catalog.unlitAdditiveTemplate : catalog.unlitAlphaTemplate)
+                : null;
+
+            Material material;
+            if (template != null)
+            {
+                material = new Material(template)
+                {
+                    name = "Nyangrak_UrpUnlit_Transparent"
+                };
+            }
+            else
+            {
+                if (!_warnedMissingTransparentTemplate)
+                {
+                    _warnedMissingTransparentTemplate = true;
+                    Debug.LogWarning("[VFXHelper] URP/Unlit 투명 머티리얼 템플릿이 없어 런타임 생성으로 폴백합니다. " +
+                        "Nyangrak/Generate Data Assets 메뉴 실행으로 빌드 배리언트 보존을 복원하세요.");
+                }
+
+                Shader shader = GetUnlitShader();
+                if (shader == null) return null;
+
+                material = new Material(shader)
+                {
+                    name = "Nyangrak_UrpUnlit_Transparent"
+                };
+            }
+
+            ApplyTintAndTexture(material, tint, texture);
+            ConfigureTransparentMaterialState(material, additive);
+            return material;
+        }
+
         // ------------------------------------------------------------------
         // Kenney web VFX texture + shared material cache
         // ------------------------------------------------------------------
@@ -412,8 +459,10 @@ namespace Nyangrak
             main.duration = 0.25f;
             main.loop = false;
             main.playOnAwake = false;
+            // HitStop(타임 스케일 0) 중에도 불티가 즉시, 굼뜨지 않게 터진다.
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(3.4f, 8.8f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(4.0f, 9.8f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.05f, 0.15f);
             main.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
             main.startColor = new ParticleSystem.MinMaxGradient(
@@ -446,7 +495,7 @@ namespace Nyangrak
             sizeOverLifetime.size = new ParticleSystem.MinMaxCurve(1f, GetShrinkCurve());
 
             // Stretched streaks read as motion-blurred sparks instead of round dots.
-            ConfigureSparkRenderer(go, true, 0.08f, 1.6f, "spark_05");
+            ConfigureSparkRenderer(go, true, 0.09f, 1.8f, "spark_05");
 
             // Crisp anime star flash: hot-white star art plus a soft flare halo.
             SpawnTexturedQuad(go.transform, "StarFlash", "star_08", true, Color.white,
@@ -862,6 +911,43 @@ namespace Nyangrak
 
             SpawnWorldTexturedQuad("ImpactFlare", "flare_01", true, Color.white,
                 pos, Quaternion.identity, 0.18f, maxRadius * 1.25f, 0.16f, 0.01f, 0f, 0f, true);
+        }
+
+        // ------------------------------------------------------------------
+        // Impact flash cross (타격 접점 십자 섬광)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 타격 접점에 폭발하는 초크런치 만화식 십자 섬광. 모든 레이어는 0.09~0.12s의 초단수명이며,
+        /// VfxTexturedQuadRunner가 unscaledDeltaTime으로 구동되므로 HitStop(타임 스케일 0) 중에도
+        /// 얼어붙지 않고 날카롭게 번쩍인다.
+        /// </summary>
+        /// <param name="pos">타격 접점 월드 좌표.</param>
+        /// <param name="color">타격 테마 색상(플레어·슬래시 레이어에 블렌딩).</param>
+        /// <param name="scale">전체 섬광 크기 배율.</param>
+        public static void SpawnImpactFlashCross(Vector3 pos, Color color, float scale = 1.2f)
+        {
+            float s = Mathf.Clamp(scale, 0.2f, 12f);
+            if (color.a <= 0.01f) color.a = 1f;
+
+            // 레이어 1 — 백열 화이트 플래시 스타: 접점을 즉시 찢는 임팩트 코어.
+            SpawnWorldTexturedQuad("ImpactFlashStar", "star_08", true, Color.white,
+                pos, Quaternion.identity,
+                0.38f * s, 1.45f * s, 0.095f, 0.005f, 280f, 0f, true);
+
+            // 레이어 2 — 타격 색조가 감도는 비비드 플레어 버스트.
+            SpawnWorldTexturedQuad("ImpactFlashFlare", "flare_01", true,
+                Color.Lerp(color, Color.white, 0.35f), pos, Quaternion.identity,
+                0.25f * s, 1.15f * s, 0.12f, 0.005f, 0f, 0f, true);
+
+            // 레이어 3 — 대각선 크로스 슬래시 스파크: 빌보드 회전에 실어 화면 좌표 ±45°로 고정.
+            Color slashTint = Color.Lerp(color, Color.white, 0.55f);
+            SpawnWorldTexturedQuad("ImpactFlashSlashA", "slash_01", true, slashTint,
+                pos, Quaternion.identity,
+                0.55f * s, 1.05f * s, 0.10f, 0.005f, 0f, 45f, true);
+            SpawnWorldTexturedQuad("ImpactFlashSlashB", "slash_01", true, slashTint,
+                pos, Quaternion.identity,
+                0.55f * s, 1.05f * s, 0.10f, 0.005f, 0f, -45f, true);
         }
 
         // ------------------------------------------------------------------
@@ -1835,6 +1921,8 @@ namespace Nyangrak
             main.duration = 0.2f;
             main.loop = false;
             main.playOnAwake = false;
+            // HitStop 중에도 방향성 불티가 즉시 뿜어져 나온다.
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.12f, 0.30f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(4f, 11f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.04f, 0.13f);
@@ -1883,6 +1971,8 @@ namespace Nyangrak
             emberMain.duration = 0.2f;
             emberMain.loop = false;
             emberMain.playOnAwake = false;
+            // 본체와 마찬가지로 HitStop 중에도 불티가 멈추지 않는다.
+            emberMain.useUnscaledTime = true;
             emberMain.startLifetime = new ParticleSystem.MinMaxCurve(0.20f, 0.42f);
             emberMain.startSpeed = new ParticleSystem.MinMaxCurve(1.2f, 4.2f);
             emberMain.startSize = new ParticleSystem.MinMaxCurve(0.07f, 0.20f);
@@ -2339,6 +2429,8 @@ namespace Nyangrak
             main.duration = 0.12f;
             main.loop = false;
             main.playOnAwake = false;
+            // HitStop 중에도 백열 코어가 즉시 터져 타격이 확실히 읽힌다.
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.05f, 0.11f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.2f, 1.2f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.16f, 0.34f);
@@ -2544,41 +2636,98 @@ namespace Nyangrak
             return _alphaParticleMaterial;
         }
 
-        private static Material CreateTransparentMaterial(Color tint, bool additive, Texture2D texture)
+        /// <summary>
+        /// URP 17.6 투명 표면 상태를 머티리얼에 적용하는 공용 헬퍼.
+        /// 빌드에서 살아남은 _SURFACE_TYPE_TRANSPARENT 배리언트가 실제로 알파를
+        /// 출력하려면 런타임 인스턴스도 동일한 블렌드 상태(_SrcBlendAlpha/_DstBlendAlpha 포함)를
+        /// 유지해야 하며, 깊이/그림자 패스는 반투명 VFX에 불필요하므로 꺼 둔다.
+        /// 에디터 템플릿 베이크(NyangrakDataAssetGenerator)도 이 메서드 하나를 재사용한다.
+        /// </summary>
+        public static void ConfigureTransparentMaterialState(Material material, bool additive)
         {
-            Shader shader = GetParticlesUnlitShader();
-            if (shader == null) return null;
+            if (material == null) return;
 
-            Material material = new Material(shader)
-            {
-                name = "Nyangrak_VFX_Transparent"
-            };
+            if (material.HasProperty(NyangrakShaders.PropSurface))
+                material.SetFloat(NyangrakShaders.PropSurface, 1f);
+            if (material.HasProperty(NyangrakShaders.PropBlend))
+                material.SetFloat(NyangrakShaders.PropBlend, additive ? 2f : 0f);
+            if (material.HasProperty(NyangrakShaders.PropSrcBlend))
+                material.SetFloat(NyangrakShaders.PropSrcBlend, (float)BlendMode.SrcAlpha);
+            if (material.HasProperty(NyangrakShaders.PropDstBlend))
+                material.SetFloat(NyangrakShaders.PropDstBlend,
+                    additive ? (float)BlendMode.One : (float)BlendMode.OneMinusSrcAlpha);
+            if (material.HasProperty(NyangrakShaders.PropSrcBlendAlpha))
+                material.SetFloat(NyangrakShaders.PropSrcBlendAlpha,
+                    additive ? (float)BlendMode.Zero : (float)BlendMode.One);
+            if (material.HasProperty(NyangrakShaders.PropDstBlendAlpha))
+                material.SetFloat(NyangrakShaders.PropDstBlendAlpha,
+                    additive ? (float)BlendMode.One : (float)BlendMode.OneMinusSrcAlpha);
+            if (material.HasProperty(NyangrakShaders.PropZWrite))
+                material.SetFloat(NyangrakShaders.PropZWrite, 0f);
+            if (material.HasProperty(NyangrakShaders.PropCull))
+                material.SetFloat(NyangrakShaders.PropCull, (float)CullMode.Off);
+            if (material.HasProperty(NyangrakShaders.PropAlphaClip))
+                material.SetFloat(NyangrakShaders.PropAlphaClip, 0f);
 
-            SetMaterialColor(material, tint);
-
-            if (texture != null)
-            {
-                if (material.HasProperty(NyangrakShaders.PropBaseMap))
-                    material.SetTexture(NyangrakShaders.PropBaseMap, texture);
-                if (material.HasProperty(NyangrakShaders.PropMainTex))
-                    material.SetTexture(NyangrakShaders.PropMainTex, texture);
-            }
-
-            if (material.HasProperty("_Surface")) material.SetFloat("_Surface", 1f);
-            if (material.HasProperty("_Blend")) material.SetFloat("_Blend", additive ? 2f : 0f);
-            if (material.HasProperty("_SrcBlend"))
-                material.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-            if (material.HasProperty("_DstBlend"))
-                material.SetFloat("_DstBlend", additive ? (float)BlendMode.One : (float)BlendMode.OneMinusSrcAlpha);
-            if (material.HasProperty("_ZWrite")) material.SetFloat("_ZWrite", 0f);
-            if (material.HasProperty("_Cull")) material.SetFloat("_Cull", (float)CullMode.Off);
-            if (material.HasProperty("_AlphaClip")) material.SetFloat("_AlphaClip", 0f);
-
-            material.DisableKeyword("_ALPHATEST_ON");
-            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.DisableKeyword(NyangrakShaders.AlphaTestKeyword);
+            material.EnableKeyword(NyangrakShaders.SurfaceTransparentKeyword);
             material.SetOverrideTag("RenderType", "Transparent");
             material.renderQueue = (int)RenderQueue.Transparent;
 
+            material.SetShaderPassEnabled("DepthOnly", false);
+            material.SetShaderPassEnabled("ShadowCaster", false);
+        }
+
+        /// <summary>_BaseColor/_Color/_TintColor 틴트와 _BaseMap/_MainTex 텍스처를 채운다.</summary>
+        private static void ApplyTintAndTexture(Material material, Color tint, Texture2D texture)
+        {
+            SetMaterialColor(material, tint);
+
+            if (texture == null) return;
+            if (material.HasProperty(NyangrakShaders.PropBaseMap))
+                material.SetTexture(NyangrakShaders.PropBaseMap, texture);
+            if (material.HasProperty(NyangrakShaders.PropMainTex))
+                material.SetTexture(NyangrakShaders.PropMainTex, texture);
+        }
+
+        private static Material CreateTransparentMaterial(Color tint, bool additive, Texture2D texture)
+        {
+            // 빌드에 베이크된 투명 배리언트를 가진 .mat 템플릿을 우선 인스턴스화한다.
+            // new Material(shader)만으로 만들면 키워드가 베이크되지 않아 빌드에서
+            // _SURFACE_TYPE_TRANSPARENT 배리언트가 스트리핑되어 검은 사각형이 된다.
+            VfxTextureCatalogAsset catalog = GetVfxCatalog();
+            Material template = catalog != null
+                ? (additive ? catalog.particleAdditiveTemplate : catalog.particleAlphaTemplate)
+                : null;
+
+            Material material;
+            if (template != null)
+            {
+                material = new Material(template)
+                {
+                    name = "Nyangrak_VFX_Transparent"
+                };
+            }
+            else
+            {
+                if (!_warnedMissingTransparentTemplate)
+                {
+                    _warnedMissingTransparentTemplate = true;
+                    Debug.LogWarning("[VFXHelper] 파티클 투명 머티리얼 템플릿이 없어 런타임 생성으로 폴백합니다. " +
+                        "Nyangrak/Generate Data Assets 메뉴 실행으로 빌드 배리언트 보존을 복원하세요.");
+                }
+
+                Shader shader = GetParticlesUnlitShader();
+                if (shader == null) return null;
+
+                material = new Material(shader)
+                {
+                    name = "Nyangrak_VFX_Transparent"
+                };
+            }
+
+            ApplyTintAndTexture(material, tint, texture);
+            ConfigureTransparentMaterialState(material, additive);
             return material;
         }
 
@@ -2773,6 +2922,17 @@ namespace Nyangrak
     /// <summary>Rises, pops, fades and billboards floating combat text.</summary>
     public sealed class VfxFloatingTextAnimator : MonoBehaviour
     {
+        // 스냅 있는 오버슈트 팝인 곡선: 처음 0.07s 동안 0.55 → 1.36으로 튀어 오르고,
+        // 이어지는 0.09s 동안 탄성 감쇠로 1.0에 가라앉는다.
+        private const float PopInDuration = 0.07f;
+        private const float PopStartScale = 0.55f;
+        private const float PopPeakScale = 1.36f;
+        private const float PopSettleDuration = 0.09f;
+        private const float PopSettleOscillation = Mathf.PI * 1.5f;
+
+        // 연속 타격 시 데미지 숫자가 같은 지점에 포개지지 않도록 벌어지는 가로 드리프트 폭.
+        private const float LateralDriftRange = 0.09f;
+
         private TextMesh _text;
         private TextMesh _shadow;
         private Color _color = Color.white;
@@ -2780,6 +2940,7 @@ namespace Nyangrak
         private float _lifetime = 0.9f;
         private float _riseHeight = 0.9f;
         private float _baseScale = 1f;
+        private float _lateralDrift;
         private float _age;
         private Camera _camera;
 
@@ -2793,11 +2954,12 @@ namespace Nyangrak
             _lifetime = Mathf.Max(0.15f, lifetime);
             _riseHeight = riseHeight;
             _baseScale = Mathf.Max(0.01f, baseScale);
+            _lateralDrift = Random.Range(-LateralDriftRange, LateralDriftRange);
             _age = 0f;
             _camera = Camera.main;
 
             transform.position = startPosition;
-            ApplyVisuals(0f);
+            ApplyVisuals(0f, _camera);
         }
 
         private void LateUpdate()
@@ -2808,11 +2970,12 @@ namespace Nyangrak
                 return;
             }
 
+            Camera camera = _camera != null ? _camera : (_camera = Camera.main);
+
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _lifetime);
-            ApplyVisuals(progress);
+            ApplyVisuals(progress, camera);
 
-            Camera camera = _camera != null ? _camera : (_camera = Camera.main);
             if (camera != null)
             {
                 transform.rotation = camera.transform.rotation;
@@ -2824,13 +2987,32 @@ namespace Nyangrak
             }
         }
 
-        private void ApplyVisuals(float progress)
+        private void ApplyVisuals(float progress, Camera camera)
         {
             float rise = _riseHeight * (1f - Mathf.Pow(1f - progress, 3f));
-            transform.position = _startPosition + Vector3.up * rise;
 
-            float pop = Mathf.Clamp01(_age / 0.12f);
-            float popScale = Mathf.Lerp(0.5f, 1f, 1f - Mathf.Pow(1f - pop, 3f));
+            // 카메라 기준 가로 방향으로 살짝 흩어져 연속 타격 숫자가 포개지지 않게 한다.
+            Vector3 lateral = camera != null ? camera.transform.right : Vector3.right;
+            transform.position = _startPosition + Vector3.up * rise + lateral * _lateralDrift;
+
+            // 팝인: 짧게 0.55 → 1.36으로 튀어 오른 뒤, 탄성 감쇠로 1.0에 가라앉는다.
+            float popScale;
+            if (_age < PopInDuration)
+            {
+                float t = Mathf.Clamp01(_age / PopInDuration);
+                popScale = Mathf.Lerp(PopStartScale, PopPeakScale, 1f - Mathf.Pow(1f - t, 3f));
+            }
+            else if (_age < PopInDuration + PopSettleDuration)
+            {
+                float t = Mathf.Clamp01((_age - PopInDuration) / PopSettleDuration);
+                float dampened = (1f - t) * (1f - t) * Mathf.Cos(t * PopSettleOscillation);
+                popScale = 1f + (PopPeakScale - 1f) * dampened;
+            }
+            else
+            {
+                popScale = 1f;
+            }
+
             float endShrink = Mathf.Lerp(1f, 0.9f, Mathf.Clamp01((progress - 0.7f) / 0.3f));
             transform.localScale = Vector3.one * (popScale * endShrink * _baseScale);
 

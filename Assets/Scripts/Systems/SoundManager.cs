@@ -26,6 +26,18 @@ namespace Nyangrak
         [Range(0f, 1f)] public float masterVolume = 0.85f;
         [Range(0f, 1f)] public float sfxVolume = 1f;
 
+        [Header("Hit Impact Feel")]
+        [Tooltip("콤보 단계마다 올려 붙이는 타격음 피치 보너스.")]
+        [SerializeField] private float comboPitchStep = 0.016f;
+        [Tooltip("콤보 피치 보너스의 상한.")]
+        [SerializeField] private float maxComboPitchBonus = 0.22f;
+        [Tooltip("이 강도 이상이면 묵직한 펀치 바디 레이어가 얹힌다.")]
+        [SerializeField] private float mediumHitIntensity = 0.75f;
+        [Tooltip("이 강도 이상이면 헤비 크런치 + 서브 베이스 레이어가 얹힌다.")]
+        [SerializeField] private float heavyHitIntensity = 1.05f;
+        [Tooltip("헤비/처형 타격 전용 재트리거 가드(초). 라이트 히트 쿨다운보다 짧아야 헤비 타격이 삼켜지지 않는다.")]
+        [SerializeField] private float heavyHitThrottle = 0.018f;
+
         /// <summary>
         /// 모든 SFX AudioClip을 직접 참조로 보관하는 오디오 라이브러리 카탈로그.
         /// 비워 두면 Resources.Load(NyangrakResourcePaths.AudioLibraryAssetPath)로 자동 로드하고,
@@ -52,6 +64,8 @@ namespace Nyangrak
         private float _lastUiHoverTime = -999f;
         private float _lastUiDenyTime = -999f;
         private float _lastCatMeowTime = -999f;
+        // 헤비/처형 타격은 라이트 히트보다 짧은 전용 가드로 스치지 않고 반드시 울린다.
+        private float _lastHeavyHitTime = -999f;
 
         // 큐 계열별 그룹: Resources에서 로드한 실제 변형 클립들, 재생 반 커서,
         // 그리고 변형 전체 로드에 실패했을 때만 합성되는 절차 폴백 클립.
@@ -130,6 +144,7 @@ namespace Nyangrak
             BuildSourcePool();
 
             BuildClipBank();
+            GameSettings.ApplyAudio();
 
 #if UNITY_EDITOR
             if (UnityEditor.EditorUtility.audioMasterMute)
@@ -294,10 +309,66 @@ namespace Nyangrak
             if (lift != null && !ReferenceEquals(lift, open)) PlayWithPitch(lift, 0.74f, 1.08f);
         }
 
+        /// <summary>
+        /// 강도·콤보·처형 여부에 따라 레이어가 늘어나는 타격 임팩트 큐.
+        /// 일반 타격은 날카로운 스냅 한 층, 미디엄 이상은 펀치 바디, 헤비는 크런치+서브 베이스,
+        /// 처형은 "KO" 크런치 팝까지 얹어 무게가 단계적으로 느껴진다.
+        /// </summary>
+        /// <param name="intensity">타격 강도(0.35~2.0으로 클램프). 0.6 전후 일반, 1.0 이상 헤비.</param>
+        /// <param name="comboCount">현재 콤보 수. 1단계마다 피치가 위로 lift된다.</param>
+        /// <param name="isKill">처형 블로우 여부. 전용 KO 크런치 레이어가 추가된다.</param>
+        public void PlayHitImpact(float intensity, int comboCount = 0, bool isKill = false)
+        {
+            float power = Mathf.Clamp(intensity, 0.35f, 2.0f);
+            bool isPriority = isKill || power >= heavyHitIntensity;
+
+            if (isPriority)
+            {
+                // 헤비/처형은 라이트 히트의 35ms 가드에 삼켜지지 않도록 짧은 전용 가드를 쓴다.
+                float now = Time.unscaledTime;
+                if (now - _lastHeavyHitTime < heavyHitThrottle) return;
+                _lastHeavyHitTime = now;
+                _lastHitTime = now;
+            }
+            else if (!TryThrottle(ref _lastHitTime))
+            {
+                return;
+            }
+
+            // 콤보가 이어질수록 타격음이 조금씩 위로 올라가며 점점 날카로워진다.
+            float comboLift = Mathf.Min(maxComboPitchBonus, Mathf.Max(0, comboCount - 1) * comboPitchStep);
+
+            // 레이어 1 — 모든 타격이 공유하는 날카로운 타격 스냅.
+            PlayWithPitch(Pick(_hit),
+                Mathf.Lerp(0.74f, 0.92f, Mathf.Clamp01((power - 0.4f) / 1.0f)),
+                Random.Range(0.95f, 1.03f) + comboLift);
+
+            // 레이어 2 — 미디엄 이상 타격에 얹히는 묵직한 펀치 바디.
+            if (power >= mediumHitIntensity)
+            {
+                PlayWithPitch(Pick(_punch),
+                    Mathf.Lerp(0.42f, 0.72f, Mathf.Clamp01((power - mediumHitIntensity) / 0.7f)),
+                    Random.Range(0.88f, 0.98f) + comboLift * 0.45f);
+            }
+
+            // 레이어 3 — 헤비 타격의 뼈 빠지는 크런치 + 서브 베이스 쿵.
+            if (power >= heavyHitIntensity)
+            {
+                PlayWithPitch(Pick(_heavyCrunch), 0.70f, Random.Range(0.92f, 1.04f) + comboLift * 0.35f);
+                PlayWithPitch(Pick(_heavyBoom), 0.50f, Random.Range(0.86f, 0.96f));
+            }
+
+            // 레이어 4 — 처형 블로우 전용 "KO" 크런치 팝.
+            if (isKill)
+            {
+                PlayWithPitch(Pick(_heavyCrunch), 0.82f, Random.Range(1.06f, 1.16f));
+                PlayWithPitch(Pick(_punchHeavy), 0.76f, Random.Range(0.92f, 1.02f));
+            }
+        }
+
         public void PlayHit()
         {
-            if (!TryThrottle(ref _lastHitTime)) return;
-            PlayWithPitch(Pick(_hit), 0.78f, Random.Range(0.94f, 1.06f));
+            PlayHitImpact(0.6f, 0, false);
         }
 
         public void PlayPickup() => PlayWithPitch(Pick(_pickup), 0.78f, Random.Range(0.96f, 1.08f));

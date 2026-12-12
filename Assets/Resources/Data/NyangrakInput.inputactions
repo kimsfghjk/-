@@ -18,7 +18,8 @@
                 { "name": "SkillParry", "type": "Button", "id": "a1110002-0000-4000-8000-000000000011", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "SkillHurricane", "type": "Button", "id": "a1110002-0000-4000-8000-000000000012", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "SkillUltimate", "type": "Button", "id": "a1110002-0000-4000-8000-000000000013", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
-                { "name": "Interact", "type": "Button", "id": "a1110002-0000-4000-8000-000000000014", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
+                { "name": "Interact", "type": "Button", "id": "a1110002-0000-4000-8000-000000000014", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Pause", "type": "Button", "id": "a1110002-0000-4000-8000-000000000015", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
             ],
             "bindings": [
                 { "name": "", "id": "b1110001-0000-4000-8000-000000000001", "path": "<Gamepad>/leftStick", "interactions": "", "processors": "", "groups": ";Gamepad", "action": "Move", "isComposite": false, "isPartOfComposite": false },
@@ -57,7 +58,9 @@
                 { "name": "", "id": "b1110001-0000-4000-8000-000000000034", "path": "<Keyboard>/f", "interactions": "", "processors": "", "groups": ";Keyboard&Mouse", "action": "SkillUltimate", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1110001-0000-4000-8000-000000000035", "path": "<Gamepad>/select", "interactions": "", "processors": "", "groups": ";Gamepad", "action": "SkillUltimate", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1110001-0000-4000-8000-000000000036", "path": "<Keyboard>/g", "interactions": "", "processors": "", "groups": ";Keyboard&Mouse", "action": "Interact", "isComposite": false, "isPartOfComposite": false },
-                { "name": "", "id": "b1110001-0000-4000-8000-000000000037", "path": "<Gamepad>/dpad/down", "interactions": "", "processors": "", "groups": ";Gamepad", "action": "Interact", "isComposite": false, "isPartOfComposite": false }
+                { "name": "", "id": "b1110001-0000-4000-8000-000000000037", "path": "<Gamepad>/dpad/down", "interactions": "", "processors": "", "groups": ";Gamepad", "action": "Interact", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1110001-0000-4000-8000-000000000038", "path": "<Keyboard>/escape", "interactions": "", "processors": "", "groups": ";Keyboard&Mouse", "action": "Pause", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1110001-0000-4000-8000-000000000039", "path": "<Gamepad>/start", "interactions": "", "processors": "", "groups": ";Gamepad", "action": "Pause", "isComposite": false, "isPartOfComposite": false }
             ]
         },
         {

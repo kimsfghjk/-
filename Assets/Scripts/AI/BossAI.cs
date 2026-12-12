@@ -65,6 +65,14 @@ namespace Nyangrak
         public CatProceduralAnimator animator;
         public Component worldHealthBar;
 
+        [Header("피격 반응 (Hit Feel)")]
+        [Tooltip("패턴 시전(슈퍼아머) 중 피격 임팩트 배율. 밀리지는 않지만 흔들림과 백열 플래시로 맞는 느낌은 확실히 준다.")]
+        [SerializeField] private float superArmorHitIntensityScale = 0.72f;
+        [Tooltip("강타(isHeavyHit) 시 십자 임팩트 플래시 스케일.")]
+        [SerializeField] private float heavyHitFlashCrossScale = 1.35f;
+        [Tooltip("처치 순간 십자 임팩트 플래시 스케일.")]
+        [SerializeField] private float killFlashCrossScale = 1.8f;
+
         [Header("경고 표시 색상")]
         public Color dangerColor = new Color(1f, 0.15f, 0.1f, 0.55f);
 
@@ -623,8 +631,29 @@ namespace Nyangrak
 
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
 
-            animator?.FlashHit();
-            SoundManager.Instance?.PlayHit();
+            // 타격 방향: 넉백 방향 → 맞은 지점 반대 방향 → 정면 순으로 폴백한다.
+            Vector3 impactDir = knockbackForce;
+            impactDir.y = 0f;
+            if (impactDir.sqrMagnitude < 0.0001f)
+            {
+                impactDir = transform.position - hitPoint;
+                impactDir.y = 0f;
+            }
+            impactDir = impactDir.sqrMagnitude > 0.0001f ? impactDir.normalized : -transform.forward;
+
+            bool isKill = CurrentHP <= 0f;
+            float hitIntensity = Mathf.Clamp(amount / NyangrakDamageFeedback.HeavyHitThreshold, 0.55f, 1.65f);
+            // 패턴 시전(슈퍼아머) 중에도 흔들림/백열 플래시가 확실히 읽히게 한다(처치 순간은 예외).
+            if (_isAttackPatternActive && !isKill) hitIntensity *= superArmorHitIntensityScale;
+            if (isKill) hitIntensity = Mathf.Max(hitIntensity, 1.85f);
+
+            // 2단계 플래시 + HitStop 진동 + 스퀘시 + 방향성 리코일을 한 번에 시작한다.
+            animator?.TriggerHitImpact(impactDir, hitIntensity);
+
+            int comboCount = GameManager.Instance != null && GameManager.Instance.playerCombat != null
+                ? GameManager.Instance.playerCombat.ComboCount
+                : 0;
+            SoundManager.Instance?.PlayHitImpact(hitIntensity, comboCount, isKill);
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.35f, 0.2f), 12);
 
             // 데미지 크기에 따른 플로팅 텍스트 티어(색·크기·스파크 수)는 공용 유틸리티로 계산한다.
@@ -637,6 +666,15 @@ namespace Nyangrak
                 out bool isHeavyHit);
             string damageLabel = isHeavyHit ? $"-{shownDamage}!" : $"-{shownDamage}";
             VFXHelper.SpawnFloatingText(hitPoint + Vector3.up, damageLabel, damageColor, damageScale);
+
+            // 강타/처치 순간에는 십자 임팩트 플래시로 타격 프레임을 강조한다(처치 시 골드).
+            if (isHeavyHit || isKill)
+            {
+                VFXHelper.SpawnImpactFlashCross(
+                    hitPoint,
+                    isKill ? NyangrakColors.KungFuGold : damageColor,
+                    isKill ? killFlashCrossScale : heavyHitFlashCrossScale);
+            }
 
             // 넉백 방향으로 스파크를 튕겨 맞은 방향을 눈으로 읽게 한다.
             if (knockbackForce.sqrMagnitude > 0.01f)
@@ -1014,28 +1052,9 @@ namespace Nyangrak
 
         private Material CreateDangerMaterial()
         {
-            Material mat = VFXHelper.CreateUrpUnlitMaterial(dangerColor);
-            if (mat == null) return null;
-
-            try
-            {
-                if (mat.HasProperty("_Surface"))
-                {
-                    mat.SetFloat("_Surface", 1f); // Transparent
-                    mat.SetFloat("_Blend", 0f);   // Alpha
-                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                    mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
-                }
-                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", dangerColor);
-                if (mat.HasProperty("_Color")) mat.SetColor("_Color", dangerColor);
-                if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            }
-            catch
-            {
-                // 셰이더 속성이 없으면 기본 불투명 머티리얼로도 충분히 경고 역할을 한다.
-            }
-
-            return mat;
+            // URP/Unlit 투명 템플릿(빌드 보존 배리언트)으로 알파 블렌드 상태까지 완전히 구성한다.
+            // 이전 구현은 _SrcBlend/_DstBlend를 설정하지 않아 빌드에서 검은 사각형으로 보였다.
+            return VFXHelper.CreateUrpUnlitTransparentMaterial(dangerColor, false);
         }
 
         private void ShowChargeLine(Vector3 dir)

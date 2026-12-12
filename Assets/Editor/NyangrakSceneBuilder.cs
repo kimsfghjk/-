@@ -42,14 +42,7 @@ namespace Nyangrak.EditorTools
             }
         }
 
-        /// <summary>UI 표시용 단축키 라벨: 현재 바인딩 표시 문자열 → GameplayRules 상수 폴백.</summary>
-        private static string KeyLabel(string actionName, string fallback)
-        {
-            return NyangrakInput.GetDisplayLabel(actionName, fallback);
-        }
-
         private static readonly Dictionary<string, Material> MatCache = new Dictionary<string, Material>();
-        private static Sprite _whiteSprite;
         private static Mesh _kittyHeadMesh;
         private static Mesh _bipedalBackHeadCapMesh;
         private static Mesh _bipedalTorsoMesh;
@@ -64,7 +57,6 @@ namespace Nyangrak.EditorTools
         {
             MatCache.Clear();
             EnsureDirectories();
-            _whiteSprite = EnsureWhiteSprite();
 
             // 0. 데이터 에셋(ShopCatalog / CampaignBalance / AudioLibrary / VfxTextureCatalog)을 먼저 보증한다.
             NyangrakDataAssetGenerator.EnsureAllDataAssets(false);
@@ -165,6 +157,12 @@ namespace Nyangrak.EditorTools
             gm.playerCombat = playerObj.GetComponent<PlayerCombat>();
             tpc.target = playerObj.transform;
 
+            // 에디트 모드 Game 뷰에서도 나비 등 뒤 정상 3인칭 구도로 보이도록 초기 카메라 위치/각도 정렬
+            Vector3 initialPivot = playerObj.transform.position + tpc.targetOffset;
+            Quaternion initialCamRot = Quaternion.Euler(18f, playerObj.transform.eulerAngles.y, 0f);
+            camObj.transform.position = initialPivot - initialCamRot * Vector3.forward * tpc.distance;
+            camObj.transform.rotation = initialCamRot;
+
             // 7. Zone 1, 3, 4 Enemies, Elite Captain, Mid-Boss & ZoneEncounters (CampaignBalance.asset 구동)
             GameObject encountersRoot = new GameObject("--- ENCOUNTERS ---");
             BuildCampaignEncounters(encountersRoot.transform, charsRoot.transform, campaignBalance,
@@ -250,8 +248,8 @@ namespace Nyangrak.EditorTools
             gm.boss = finalBoss;
             BuildBossArenaTrigger(envRoot.transform, finalBoss);
 
-            // 10. Complete UI Canvas (Title, HUD, Shop, Boss Bar, Victory, Game Over)
-            BuildUICanvas(finalBoss.maxHP);
+            // 10. Clean UI Canvas Containers (Neo-Seoul UI is built at runtime by HUDController / SimpleShopUI / TitleAndEndingUI)
+            BuildUICanvas();
 
             // 10.5 Save scene to disk BEFORE baking NavMesh so Unity never opens
             // the modal "The untitled scene needs saving" dialog, then save again with NavMesh linked.
@@ -286,32 +284,6 @@ namespace Nyangrak.EditorTools
             if (!Directory.Exists("Assets/Scenes")) Directory.CreateDirectory("Assets/Scenes");
             if (!Directory.Exists(MatFolder)) Directory.CreateDirectory(MatFolder);
             if (!Directory.Exists(ArtFolder)) Directory.CreateDirectory(ArtFolder);
-        }
-
-        private static Sprite EnsureWhiteSprite()
-        {
-            string texPath = ArtFolder + "/WhiteSquare.png";
-            if (!File.Exists(texPath))
-            {
-                Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false);
-                Color[] pixels = new Color[16];
-                for (int i = 0; i < pixels.Length; i++) pixels[i] = Color.white;
-                tex.SetPixels(pixels);
-                tex.Apply();
-                File.WriteAllBytes(texPath, tex.EncodeToPNG());
-                AssetDatabase.ImportAsset(texPath, ImportAssetOptions.ForceUpdate);
-            }
-
-            TextureImporter importer = AssetImporter.GetAtPath(texPath) as TextureImporter;
-            if (importer != null && importer.textureType != TextureImporterType.Sprite)
-            {
-                importer.textureType = TextureImporterType.Sprite;
-                importer.spritePixelsPerUnit = 4f;
-                importer.filterMode = FilterMode.Point;
-                importer.SaveAndReimport();
-            }
-
-            return AssetDatabase.LoadAssetAtPath<Sprite>(texPath);
         }
 
         private static Material GetMat(
@@ -2426,7 +2398,7 @@ namespace Nyangrak.EditorTools
         }
 
         // ==================== UI BUILDER ====================
-        private static void BuildUICanvas(float finalBossMaxHP)
+        private static void BuildUICanvas()
         {
             GameObject esObj = new GameObject("EventSystem");
             esObj.AddComponent<EventSystem>();
@@ -2442,77 +2414,21 @@ namespace Nyangrak.EditorTools
             scaler.matchWidthOrHeight = 0.5f;
             canvasObj.AddComponent<GraphicRaycaster>();
 
-            Font krFont = FontHelper.GetKoreanFont();
-
             HUDController hud = canvasObj.AddComponent<HUDController>();
             SimpleShopUI shopUI = canvasObj.AddComponent<SimpleShopUI>();
             TitleAndEndingUI titleEndingUI = canvasObj.AddComponent<TitleAndEndingUI>();
+            OptionsMenuUI optionsUI = canvasObj.AddComponent<OptionsMenuUI>();
 
-            // 1. IN-GAME HUD ROOT
+            // 1. IN-GAME HUD CONTAINER (Neo-Seoul HUD는 Awake에서 동적 구축)
             GameObject hudRoot = CreateUIObject("HUD_Root", canvasObj.transform);
             StretchFull(hudRoot.GetComponent<RectTransform>());
             hud.hudRoot = hudRoot;
 
-            GameObject statusBox = CreatePanel(hudRoot.transform, "StatusPanel", new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -24f), new Vector2(420f, 168f), new Color(0.08f, 0.08f, 0.12f, 0.78f));
-            CreateLabel(statusBox.transform, "CharTitle", "나비 (골목 도전자)", krFont, 22, FontStyle.Bold, new Color(1f, 0.85f, 0.4f), TextAnchor.MiddleLeft, new Vector2(18f, -14f), new Vector2(360f, 30f));
-
-            hud.hpFill = CreateBar(statusBox.transform, "HPBar", new Vector2(18f, -52f), new Vector2(380f, 28f), new Color(0.92f, 0.24f, 0.24f), out hud.hpText, krFont, "HP 100 / 100");
-            hud.staminaFill = CreateBar(statusBox.transform, "StaminaBar", new Vector2(18f, -88f), new Vector2(380f, 22f), new Color(0.24f, 0.78f, 0.96f), out hud.staminaText, krFont, "SP 100 / 100");
-            hud.bottleCapText = CreateLabel(statusBox.transform, "BottleCapText", "병뚜껑: 0개", krFont, 22, FontStyle.Bold, new Color(1f, 0.88f, 0.25f), TextAnchor.MiddleLeft, new Vector2(18f, -124f), new Vector2(380f, 32f));
-
-            GameObject skillBar = CreatePanel(hudRoot.transform, "SkillBar", new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-28f, 24f), new Vector2(610f, 128f), new Color(0.08f, 0.08f, 0.12f, 0.78f));
-
-            CreateSkillSlot(skillBar.transform, "Skill_Q", KeyLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry), "냥냥난무", new Color(0.95f, 0.55f, 0.15f), new Vector2(18f, 16f), krFont, out hud.qCooldownOverlay, out hud.qCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_E", KeyLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser), "레이저", new Color(0.92f, 0.2f, 0.25f), new Vector2(130f, 16f), krFont, out hud.eCooldownOverlay, out hud.eCooldownText);
-            CreateSkillSlot(skillBar.transform, "Skill_R", KeyLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam), "배치기", new Color(0.2f, 0.65f, 0.95f), new Vector2(242f, 16f), krFont, out hud.rCooldownOverlay, out hud.rCooldownText);
-
-            GameObject fSlot = CreatePanel(skillBar.transform, "Skill_F", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(354f, 16f), new Vector2(124f, 96f), new Color(0.18f, 0.12f, 0.24f, 0.95f));
-            GameObject fGlowObj = CreateUIObject("FReadyGlow", fSlot.transform);
-            StretchFull(fGlowObj.GetComponent<RectTransform>());
-            hud.fReadyGlow = fGlowObj.AddComponent<Image>();
-            hud.fReadyGlow.sprite = _whiteSprite;
-            hud.fReadyGlow.color = new Color(1f, 0.85f, 0.15f, 0.35f);
-            hud.fReadyGlow.enabled = false;
-
-            GameObject fFillObj = CreateUIObject("FGaugeFill", fSlot.transform);
-            StretchFull(fFillObj.GetComponent<RectTransform>());
-            hud.fGaugeFill = fFillObj.AddComponent<Image>();
-            hud.fGaugeFill.sprite = _whiteSprite;
-            hud.fGaugeFill.type = Image.Type.Filled;
-            hud.fGaugeFill.fillMethod = Image.FillMethod.Vertical;
-            hud.fGaugeFill.fillOrigin = (int)Image.OriginVertical.Bottom;
-            hud.fGaugeFill.fillAmount = 0f;
-            hud.fGaugeFill.color = new Color(1f, 0.55f, 0.1f, 0.85f);
-
-            hud.fGaugeText = CreateCenteredText(fSlot.transform, "FGaugeText", $"[{KeyLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate)}] 냥떼습격\n0%", krFont, 18, FontStyle.Bold, Color.white);
-
-            GameObject tunaSlot = CreatePanel(skillBar.transform, "Item_Tuna", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(490f, 16f), new Vector2(104f, 96f), new Color(0.12f, 0.32f, 0.45f, 0.92f));
-            hud.tunaCanText = CreateCenteredText(tunaSlot.transform, "TunaText", $"[{KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna)}] 참치캔\nx1", krFont, 18, FontStyle.Bold, new Color(0.75f, 1f, 0.85f));
-
-            GameObject bossRoot = CreatePanel(hudRoot.transform, "BossHPBar", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(760f, 92f), new Color(0.14f, 0.05f, 0.08f, 0.88f));
-            hud.bossBarRoot = bossRoot;
-            hud.bossNameText = CreateLabel(bossRoot.transform, "BossName", "최종 보스 '뚱호'", krFont, 24, FontStyle.Bold, new Color(1f, 0.78f, 0.32f), TextAnchor.MiddleLeft, new Vector2(20f, -8f), new Vector2(360f, 34f));
-            hud.bossPhaseText = CreateLabel(bossRoot.transform, "BossPhase", "", krFont, 20, FontStyle.Bold, new Color(1f, 0.25f, 0.2f), TextAnchor.MiddleRight, new Vector2(380f, -8f), new Vector2(360f, 34f));
-            int bossMaxHpText = Mathf.Max(1, Mathf.RoundToInt(finalBossMaxHP));
-            hud.bossHpFill = CreateBar(bossRoot.transform, "BossFill", new Vector2(20f, -48f), new Vector2(720f, 30f), new Color(0.92f, 0.16f, 0.16f), out hud.bossHpText, krFont, $"{bossMaxHpText} / {bossMaxHpText}");
-            bossRoot.SetActive(false);
-
-            GameObject bannerRoot = CreatePanel(hudRoot.transform, "BannerPanel", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -132f), new Vector2(920f, 58f), new Color(0.06f, 0.06f, 0.10f, 0.84f));
-            hud.bannerRoot = bannerRoot;
-            hud.bannerText = CreateCenteredText(bannerRoot.transform, "BannerText", "", krFont, 24, FontStyle.Bold, new Color(1f, 0.92f, 0.45f));
-            bannerRoot.SetActive(false);
-
-            GameObject interactRoot = CreatePanel(hudRoot.transform, "InteractPrompt", new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 165f), new Vector2(460f, 54f), new Color(0.08f, 0.12f, 0.18f, 0.88f));
-            hud.interactPromptRoot = interactRoot;
-            hud.interactPromptText = CreateCenteredText(interactRoot.transform, "InteractText", $"[{KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop)}] 양말이 간이 암시장 열기", krFont, 22, FontStyle.Bold, new Color(0.45f, 1f, 0.85f));
-            interactRoot.SetActive(false);
-
-            // 레거시 평면 패널들은 이름 문자열 탐색 대신 직접 참조로 숨긴다.
-            hud.SetLegacyPanelRoots(new[] { statusBox, skillBar, bossRoot, bannerRoot, interactRoot });
-
-            // 2. SIMPLE SHOP POPUP UI
-            GameObject shopPanel = CreatePanel(canvasObj.transform, "ShopPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(680f, 540f), new Color(0.10f, 0.09f, 0.14f, 0.95f));
+            // 2. SHOP PANEL CONTAINER (Neo-Seoul 상점 대시보드는 Awake에서 동적 구축)
+            GameObject shopPanel = CreateUIObject("ShopPanel", canvasObj.transform);
+            StretchFull(shopPanel.GetComponent<RectTransform>());
             shopUI.shopPanel = shopPanel;
+            shopPanel.SetActive(false);
 
             // 상점 UI에 ShopCatalog.asset을 직렬화 참조로 주입한다. (런타임 자동 로드의 보조 안전장치)
             ShopCatalogAsset shopCatalog = AssetDatabase.LoadAssetAtPath<ShopCatalogAsset>(ShopCatalogAssetPath);
@@ -2531,69 +2447,26 @@ namespace Nyangrak.EditorTools
                 Debug.LogWarning("[NyangrakSceneBuilder] ShopCatalog.asset을 찾지 못했습니다. 상점 UI는 런타임 기본값으로 동작합니다.");
             }
 
-            CreateLabel(shopPanel.transform, "ShopTitle", "양말이의 간이 암시장", krFont, 34, FontStyle.Bold, new Color(1f, 0.78f, 0.25f), TextAnchor.MiddleCenter, new Vector2(20f, -24f), new Vector2(640f, 48f));
-            shopUI.bottleCapBalanceText = CreateLabel(shopPanel.transform, "ShopCaps", "보유 병뚜껑: 0개", krFont, 24, FontStyle.Bold, new Color(1f, 0.9f, 0.4f), TextAnchor.MiddleCenter, new Vector2(20f, -80f), new Vector2(640f, 36f));
-
-            shopUI.pollockButton = CreateButton(shopPanel.transform, "Btn_Pollock", new Vector2(0f, 92f), new Vector2(580f, 88f), new Color(0.75f, 0.45f, 0.15f), krFont,
-                $"북어포 몽둥이 장착 (병뚜껑 {NyangrakGameplayRules.DefaultPollockPrice}개)\n평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가", 21, out shopUI.pollockButtonText);
-            shopUI.allyButton = CreateButton(shopPanel.transform, "Btn_Ally", new Vector2(0f, -12f), new Vector2(580f, 88f), new Color(0.25f, 0.52f, 0.78f), krFont,
-                $"부하 고양이 영입 (병뚜껑 {NyangrakGameplayRules.DefaultAllyPrice}개)\n냥떼 습격 소환 수 +1 (현재 2/{GameManager.MaxAllyCount})", 21, out shopUI.allyButtonText);
-            shopUI.tunaButton = CreateButton(shopPanel.transform, "Btn_Tuna", new Vector2(0f, -116f), new Vector2(580f, 88f), new Color(0.20f, 0.65f, 0.42f), krFont,
-                $"참치캔 구매 (병뚜껑 {NyangrakGameplayRules.DefaultTunaPrice}개)\n[{KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna)}]키 사용 시 체력 {NyangrakGameplayRules.DefaultTunaHealPercent}% 즉시 회복", 21, out shopUI.tunaButtonText);
-            shopUI.closeButton = CreateButton(shopPanel.transform, "Btn_CloseShop", new Vector2(0f, -212f), new Vector2(260f, 54f), new Color(0.42f, 0.22f, 0.26f), krFont,
-                $"닫기 [{KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop)} / ESC]", 20, out _);
-            shopPanel.SetActive(false);
-
-            // 3. TITLE SCREEN PANEL
-            GameObject titlePanel = CreatePanel(canvasObj.transform, "TitlePanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.06f, 0.04f, 0.09f, 0.62f));
+            // 3. TITLE / VICTORY / GAME OVER CONTAINERS (Neo-Seoul 화면은 Awake에서 동적 구축)
+            GameObject titlePanel = CreateUIObject("TitlePanel", canvasObj.transform);
             StretchFull(titlePanel.GetComponent<RectTransform>());
             titleEndingUI.titlePanel = titlePanel;
 
-            GameObject titleCard = CreatePanel(titlePanel.transform, "TitleCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(860f, 640f), new Color(0.11f, 0.08f, 0.14f, 0.90f));
-            CreateLabel(titleCard.transform, "GameTitle", "냥락 (Nyangrak)", krFont, 64, FontStyle.Bold, new Color(1f, 0.72f, 0.2f), TextAnchor.MiddleCenter, new Vector2(30f, -45f), new Vector2(800f, 82f));
-            CreateLabel(titleCard.transform, "SubTitle", "실외기 뒷골목 — 골목대장 쟁탈전", krFont, 28, FontStyle.Bold, new Color(1f, 0.92f, 0.8f), TextAnchor.MiddleCenter, new Vector2(30f, -130f), new Vector2(800f, 44f));
-
-            string jumpLabel = KeyLabel("Jump", NyangrakGameplayRules.KeyLabelJump);
-            string dodgeLabel = KeyLabel("Dodge", NyangrakGameplayRules.KeyLabelDodge);
-            string flurryLabel = KeyLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry);
-            string laserLabel = KeyLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser);
-            string slamLabel = KeyLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam);
-            string ultimateLabel = KeyLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
-            string shopLabel = KeyLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
-            string tunaLabel = KeyLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna);
-
-            string controlsGuide =
-                "조작 안내\n" +
-                "WASD : 이동  |  마우스 : 시점 회전  |  " + jumpLabel + " : 점프  |  " + dodgeLabel + " : 회피\n" +
-                "좌클릭 : 냥냥펀치 (4연타 쿵푸)  |  " + shopLabel + " : 양말이 암시장  |  " + tunaLabel + " : 참치캔 회복\n" +
-                flurryLabel + " : 냥냥난무 (5연타)  |  " + laserLabel + " : 레이저 하악질  |  " + slamLabel + " : 배치기 (넉백+기절)\n" +
-                ultimateLabel + " : 필살기 '냥떼 습격' (타격으로 " + NyangrakGameplayRules.MaxFGauge + "% 충전 시 부하 고양이 돌격!)";
-            CreateLabel(titleCard.transform, "ControlsInfo", controlsGuide, krFont, 21, FontStyle.Normal, new Color(0.86f, 0.90f, 0.96f), TextAnchor.MiddleCenter, new Vector2(40f, -210f), new Vector2(780f, 200f));
-
-            titleEndingUI.startButton = CreateButton(titleCard.transform, "Btn_StartGame", new Vector2(0f, -195f), new Vector2(360f, 84f), new Color(0.95f, 0.48f, 0.12f), krFont, "게임 시작!", 32, out _);
-
-            // 4. VICTORY SCREEN PANEL
-            GameObject victoryPanel = CreatePanel(canvasObj.transform, "VictoryPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.08f, 0.05f, 0.03f, 0.78f));
+            GameObject victoryPanel = CreateUIObject("VictoryPanel", canvasObj.transform);
             StretchFull(victoryPanel.GetComponent<RectTransform>());
             titleEndingUI.victoryPanel = victoryPanel;
-
-            GameObject victoryCard = CreatePanel(victoryPanel.transform, "VictoryCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(780f, 480f), new Color(0.14f, 0.10f, 0.06f, 0.95f));
-            CreateLabel(victoryCard.transform, "VictoryTitle", "새로운 골목대장 등극!", krFont, 50, FontStyle.Bold, new Color(1f, 0.84f, 0.2f), TextAnchor.MiddleCenter, new Vector2(20f, -55f), new Vector2(740f, 72f));
-            CreateLabel(victoryCard.transform, "VictorySub", "뚱호가 백기를 들고 항복했습니다! 실외기 뒷골목은 이제 나비의 것!", krFont, 22, FontStyle.Normal, Color.white, TextAnchor.MiddleCenter, new Vector2(20f, -140f), new Vector2(740f, 48f));
-            titleEndingUI.victoryStatsText = CreateLabel(victoryCard.transform, "VictoryStats", "", krFont, 22, FontStyle.Bold, new Color(0.8f, 0.96f, 0.85f), TextAnchor.MiddleCenter, new Vector2(20f, -210f), new Vector2(740f, 95f));
-            titleEndingUI.victoryRestartButton = CreateButton(victoryCard.transform, "Btn_VictoryRestart", new Vector2(0f, -155f), new Vector2(300f, 74f), new Color(0.95f, 0.52f, 0.14f), krFont, "다시 플레이", 28, out _);
             victoryPanel.SetActive(false);
 
-            // 5. GAME OVER SCREEN PANEL
-            GameObject gameOverPanel = CreatePanel(canvasObj.transform, "GameOverPanel", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1920f, 1080f), new Color(0.10f, 0.02f, 0.03f, 0.82f));
+            GameObject gameOverPanel = CreateUIObject("GameOverPanel", canvasObj.transform);
             StretchFull(gameOverPanel.GetComponent<RectTransform>());
             titleEndingUI.gameOverPanel = gameOverPanel;
-
-            GameObject goCard = CreatePanel(gameOverPanel.transform, "GameOverCard", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(720f, 420f), new Color(0.15f, 0.06f, 0.08f, 0.95f));
-            CreateLabel(goCard.transform, "GameOverTitle", "골목에서 쫓겨났다...", krFont, 48, FontStyle.Bold, new Color(1f, 0.32f, 0.28f), TextAnchor.MiddleCenter, new Vector2(20f, -65f), new Vector2(680f, 68f));
-            CreateLabel(goCard.transform, "GameOverSub", "양말이 암시장에서 북어포와 참치캔을 챙겨 다시 도전해보자!", krFont, 22, FontStyle.Normal, new Color(0.92f, 0.85f, 0.85f), TextAnchor.MiddleCenter, new Vector2(20f, -155f), new Vector2(680f, 52f));
-            titleEndingUI.gameOverRestartButton = CreateButton(goCard.transform, "Btn_GameOverRestart", new Vector2(0f, -125f), new Vector2(300f, 74f), new Color(0.85f, 0.22f, 0.24f), krFont, "다시 도전", 28, out _);
             gameOverPanel.SetActive(false);
+
+            // 4. PAUSE / OPTIONS MENU CONTAINER (항상 최상위 렌더링, Awake에서 동적 구축)
+            GameObject optionsPanel = CreateUIObject("OptionsPanel", canvasObj.transform);
+            StretchFull(optionsPanel.GetComponent<RectTransform>());
+            optionsUI.optionsPanel = optionsPanel;
+            optionsPanel.SetActive(false);
         }
 
         private static GameObject CreateUIObject(string name, Transform parent)
@@ -2609,110 +2482,6 @@ namespace Nyangrak.EditorTools
             rt.anchorMax = Vector2.one;
             rt.offsetMin = Vector2.zero;
             rt.offsetMax = Vector2.zero;
-        }
-
-        private static GameObject CreatePanel(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 anchoredPos, Vector2 size, Color bgColor)
-        {
-            GameObject go = CreateUIObject(name, parent);
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.anchorMin = anchorMin;
-            rt.anchorMax = anchorMax;
-            rt.pivot = pivot;
-            rt.anchoredPosition = anchoredPos;
-            rt.sizeDelta = size;
-            Image img = go.AddComponent<Image>();
-            img.sprite = _whiteSprite;
-            img.color = bgColor;
-            return go;
-        }
-
-        private static Text CreateLabel(Transform parent, string name, string text, Font font, int fontSize, FontStyle style, Color color, TextAnchor align, Vector2 topLeftPos, Vector2 size)
-        {
-            GameObject go = CreateUIObject(name, parent);
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0f, 1f);
-            rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = topLeftPos;
-            rt.sizeDelta = size;
-            Text t = go.AddComponent<Text>();
-            t.font = font;
-            t.text = text;
-            t.fontSize = fontSize;
-            t.fontStyle = style;
-            t.color = color;
-            t.alignment = align;
-            t.horizontalOverflow = HorizontalWrapMode.Wrap;
-            t.verticalOverflow = VerticalWrapMode.Overflow;
-            // Labels are display-only; never let a wide stats block swallow button clicks.
-            t.raycastTarget = false;
-            return t;
-        }
-
-        private static Text CreateCenteredText(Transform parent, string name, string text, Font font, int fontSize, FontStyle style, Color color)
-        {
-            GameObject go = CreateUIObject(name, parent);
-            StretchFull(go.GetComponent<RectTransform>());
-            Text t = go.AddComponent<Text>();
-            t.font = font;
-            t.text = text;
-            t.fontSize = fontSize;
-            t.fontStyle = style;
-            t.color = color;
-            t.alignment = TextAnchor.MiddleCenter;
-            t.horizontalOverflow = HorizontalWrapMode.Wrap;
-            t.verticalOverflow = VerticalWrapMode.Overflow;
-            return t;
-        }
-
-        private static Image CreateBar(Transform parent, string name, Vector2 topLeftPos, Vector2 size, Color fillColor, out Text valueText, Font font, string initialText)
-        {
-            GameObject bg = CreatePanel(parent, name, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size, new Color(0.18f, 0.18f, 0.22f, 0.95f));
-            GameObject fillObj = CreateUIObject("Fill", bg.transform);
-            StretchFull(fillObj.GetComponent<RectTransform>());
-            Image fill = fillObj.AddComponent<Image>();
-            fill.sprite = _whiteSprite;
-            fill.type = Image.Type.Filled;
-            fill.fillMethod = Image.FillMethod.Horizontal;
-            fill.fillOrigin = (int)Image.OriginHorizontal.Left;
-            fill.fillAmount = 1f;
-            fill.color = fillColor;
-
-            valueText = CreateCenteredText(bg.transform, "ValueText", initialText, font, 16, FontStyle.Bold, Color.white);
-            return fill;
-        }
-
-        private static void CreateSkillSlot(Transform parent, string name, string keyLabel, string skillName, Color accent, Vector2 bottomLeftPos, Font font, out Image cdOverlay, out Text cdText)
-        {
-            GameObject slot = CreatePanel(parent, name, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), bottomLeftPos, new Vector2(98f, 96f), accent * 0.65f + new Color(0f, 0f, 0f, 0.92f));
-            CreateCenteredText(slot.transform, "Label", $"[{keyLabel}]\n{skillName}", font, 18, FontStyle.Bold, Color.white);
-
-            GameObject overlayObj = CreateUIObject("CooldownOverlay", slot.transform);
-            StretchFull(overlayObj.GetComponent<RectTransform>());
-            cdOverlay = overlayObj.AddComponent<Image>();
-            cdOverlay.sprite = _whiteSprite;
-            cdOverlay.type = Image.Type.Filled;
-            cdOverlay.fillMethod = Image.FillMethod.Vertical;
-            cdOverlay.fillOrigin = (int)Image.OriginVertical.Bottom;
-            cdOverlay.fillAmount = 0f;
-            cdOverlay.color = new Color(0f, 0f, 0f, 0.72f);
-
-            cdText = CreateCenteredText(slot.transform, "CooldownText", "", font, 24, FontStyle.Bold, new Color(1f, 0.95f, 0.4f));
-        }
-
-        private static Button CreateButton(Transform parent, string name, Vector2 centerPos, Vector2 size, Color color, Font font, string label, int fontSize, out Text labelText)
-        {
-            GameObject go = CreatePanel(parent, name, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), centerPos, size, color);
-            Button btn = go.AddComponent<Button>();
-            ColorBlock cb = btn.colors;
-            cb.normalColor = Color.white;
-            cb.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
-            cb.pressedColor = new Color(0.82f, 0.82f, 0.82f, 1f);
-            cb.disabledColor = new Color(0.45f, 0.45f, 0.45f, 0.75f);
-            btn.colors = cb;
-
-            labelText = CreateCenteredText(go.transform, "Text", label, font, fontSize, FontStyle.Bold, Color.white);
-            return btn;
         }
 
         private static void RegisterSceneInBuildSettings(string scenePath)

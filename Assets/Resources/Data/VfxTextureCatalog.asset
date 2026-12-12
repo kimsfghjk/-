@@ -16,6 +16,10 @@ MonoBehaviour:
   urpUnlitShader: {fileID: 4800000, guid: 650dd9526735d5b46b79224bc6e94025, type: 3}
   urpParticlesUnlitShader: {fileID: 4800000, guid: 0406db5a14f94604a8c57ccfbc9f3b46, type: 3}
   catFurShader: {fileID: 4800000, guid: ad387c9fed9cde7498223c9092a05132, type: 3}
+  particleAdditiveTemplate: {fileID: 2100000, guid: c6961d1c26a6edd4693b884254359ba3, type: 2}
+  particleAlphaTemplate: {fileID: 2100000, guid: 14aed5d37019f57449696a9aaadd7029, type: 2}
+  unlitAdditiveTemplate: {fileID: 2100000, guid: 965a69097b5513c48b9731195eb39330, type: 2}
+  unlitAlphaTemplate: {fileID: 2100000, guid: c515f8a524e99cd41b6dc048e3aa3164, type: 2}
   textures:
   - key: circle_02
     texture: {fileID: 2800000, guid: a05c8fa59a3e322409bddbcce89125f1, type: 3}

@@ -59,6 +59,109 @@ namespace Nyangrak
         [SerializeField] private float skillInputBufferWindow = 0.18f;
         [SerializeField] private float counterBuffDuration = 2.8f;
 
+        [Header("타격감 (Hit Feel)")]
+        [Tooltip("히트스톱 기준 스케일. 1에 가까울수록 느리고, 0에 가까울수록 타격이 '붙는다'. (Base hitstop time scale)")]
+        [SerializeField] private float hitStopTimeScale = 0.025f;
+        [Tooltip("히트스톱 해제 후 1배속으로 탄성 복귀하는 램프 시간(초). (Elastic ramp-out duration)")]
+        [SerializeField] private float hitStopRampDuration = 0.032f;
+        [Tooltip("1·2타 정권/호권 히트스톱(초). (Light punch hitstop)")]
+        [SerializeField] private float lightPunchHitStop = 0.042f;
+        [Tooltip("3타 선풍각 히트스톱(초). (Spin kick hitstop)")]
+        [SerializeField] private float spinKickHitStop = 0.062f;
+        [Tooltip("4타 발경장 피니셔 히트스톱(초). (Palm finisher hitstop)")]
+        [SerializeField] private float finisherHitStop = 0.095f;
+        [Tooltip("냥냥난무 1~4타 틱 히트스톱(초). (Flurry tick hitstop)")]
+        [SerializeField] private float flurryTickHitStop = 0.018f;
+        [Tooltip("냥냥난무 5타 피니셔 히트스톱(초). (Flurry finisher hitstop)")]
+        [SerializeField] private float flurryFinisherHitStop = 0.068f;
+        [Tooltip("중형 스킬(급강하/학권/지당/반격장/용권/배치기) 히트스톱(초). (Heavy skill hitstop)")]
+        [SerializeField] private float heavySkillHitStop = 0.072f;
+        [Tooltip("벽차기 급강하 히트스톱 배율(heavySkillHitStop에 곱함). (Wall dive hitstop multiplier)")]
+        [SerializeField] private float wallDiveHitStopMult = 1.25f;
+        [Tooltip("카운터 강타 히트스톱(초). (Counter critical hitstop)")]
+        [SerializeField] private float counterCritHitStop = 0.082f;
+        [Tooltip("막타(적 처치) 추가 히트스톱(초). (Kill blow bonus hitstop)")]
+        [SerializeField] private float killBonusHitStop = 0.050f;
+
+        [Tooltip("1·2타 FOV 펀치(도). (Light punch FOV delta)")]
+        [SerializeField] private float lightPunchFovDelta = -2.0f;
+        [Tooltip("1·2타 FOV 복귀 시간(초). (Light punch FOV duration)")]
+        [SerializeField] private float lightPunchFovDuration = 0.12f;
+        [Tooltip("3타 FOV 펀치(도). (Spin kick FOV delta)")]
+        [SerializeField] private float spinKickFovDelta = -3.8f;
+        [Tooltip("3타 FOV 복귀 시간(초). (Spin kick FOV duration)")]
+        [SerializeField] private float spinKickFovDuration = 0.18f;
+        [Tooltip("4타 FOV 펀치(도). (Palm finisher FOV delta)")]
+        [SerializeField] private float finisherFovDelta = -6.8f;
+        [Tooltip("4타 FOV 복귀 시간(초). (Palm finisher FOV duration)")]
+        [SerializeField] private float finisherFovDuration = 0.26f;
+        [Tooltip("막타 FOV 펀치(도). (Kill blow FOV delta)")]
+        [SerializeField] private float killFovDelta = -5.2f;
+        [Tooltip("막타 FOV 복귀 시간(초). (Kill blow FOV duration)")]
+        [SerializeField] private float killFovDuration = 0.22f;
+
+        [Tooltip("1·2타 히트 롤(도, 좌우 교차). (Light punch hit roll degrees)")]
+        [SerializeField] private float lightPunchRollDeg = 1.35f;
+        [Tooltip("3타 히트 롤(도). (Spin kick hit roll degrees)")]
+        [SerializeField] private float spinKickRollDeg = 2.4f;
+        [Tooltip("4타 히트 롤(도). (Palm finisher hit roll degrees)")]
+        [SerializeField] private float finisherRollDeg = 3.2f;
+        [Tooltip("냥냥난무 틱 롤 배율(lightPunchRollDeg에 곱함). (Flurry tick roll multiplier)")]
+        [SerializeField] private float flurryTickRollMult = 0.65f;
+
+        [Tooltip("중형 스킬 카메라 킥 거리(미터). (Heavy skill kick distance)")]
+        [SerializeField] private float heavySkillKickDistance = 0.26f;
+        [Tooltip("중형 스킬 FOV 펀치(도). (Heavy skill FOV delta)")]
+        [SerializeField] private float heavySkillFovDelta = -4.5f;
+        [Tooltip("중형 스킬 FOV 복귀 시간(초). (Heavy skill FOV duration)")]
+        [SerializeField] private float heavySkillFovDuration = 0.20f;
+        [Tooltip("중형 스킬 히트 롤(도). (Heavy skill hit roll degrees)")]
+        [SerializeField] private float heavySkillRollDeg = 1.8f;
+        [Tooltip("중형 스킬 셰이크 지속(초). (Heavy skill shake duration)")]
+        [SerializeField] private float heavySkillShakeDuration = 0.22f;
+        [Tooltip("중형 스킬 셰이크 강도. (Heavy skill shake magnitude)")]
+        [SerializeField] private float heavySkillShakeMagnitude = 0.24f;
+        [Tooltip("중형 스킬 임팩트 플래시 스케일. (Heavy skill impact flash scale)")]
+        [SerializeField] private float heavySkillFlashScale = 1.4f;
+
+        [Tooltip("1·2타 카메라 킥 거리(미터). (Light punch kick distance)")]
+        [SerializeField] private float lightPunchKickDistance = 0.16f;
+        [Tooltip("1·2타 셰이크 지속(초). (Light punch shake duration)")]
+        [SerializeField] private float lightPunchShakeDuration = 0.10f;
+        [Tooltip("1·2타 셰이크 강도. (Light punch shake magnitude)")]
+        [SerializeField] private float lightPunchShakeMagnitude = 0.09f;
+        [Tooltip("3타 카메라 킥 거리(미터). (Spin kick kick distance)")]
+        [SerializeField] private float spinKickKickDistance = 0.22f;
+        [Tooltip("3타 셰이크 지속(초). (Spin kick shake duration)")]
+        [SerializeField] private float spinKickShakeDuration = 0.18f;
+        [Tooltip("3타 셰이크 강도. (Spin kick shake magnitude)")]
+        [SerializeField] private float spinKickShakeMagnitude = 0.20f;
+        [Tooltip("4타 카메라 킥 거리(미터). (Palm finisher kick distance)")]
+        [SerializeField] private float finisherKickDistance = 0.30f;
+        [Tooltip("4타 셰이크 지속(초). (Palm finisher shake duration)")]
+        [SerializeField] private float finisherShakeDuration = 0.24f;
+        [Tooltip("4타 셰이크 강도. (Palm finisher shake magnitude)")]
+        [SerializeField] private float finisherShakeMagnitude = 0.26f;
+        [Tooltip("냥냥난무 셰이크 지속(초). (Flurry shake duration)")]
+        [SerializeField] private float flurryShakeDuration = 0.08f;
+        [Tooltip("냥냥난무 셰이크 강도. (Flurry shake magnitude)")]
+        [SerializeField] private float flurryShakeMagnitude = 0.11f;
+        [Tooltip("냥냥난무 5타 FOV 펀치(도). (Flurry finisher FOV delta)")]
+        [SerializeField] private float flurryFinisherFovDelta = -4f;
+        [Tooltip("냥냥난무 5타 FOV 복귀 시간(초). (Flurry finisher FOV duration)")]
+        [SerializeField] private float flurryFinisherFovDuration = 0.20f;
+
+        [Tooltip("막타 카메라 킥 거리(미터). (Kill blow kick distance)")]
+        [SerializeField] private float killKickDistance = 0.24f;
+        [Tooltip("막타 셰이크 지속(초). (Kill blow shake duration)")]
+        [SerializeField] private float killShakeDuration = 0.20f;
+        [Tooltip("막타 셰이크 강도. (Kill blow shake magnitude)")]
+        [SerializeField] private float killShakeMagnitude = 0.22f;
+        [Tooltip("막타 임팩트 플래시 스케일. (Kill blow impact flash scale)")]
+        [SerializeField] private float killFlashScale = 1.55f;
+        [Tooltip("막타 히트 링 스케일. (Kill blow hit ring scale)")]
+        [SerializeField] private float killRingScale = 2.4f;
+
         public float QCooldown => qCooldown;
         public float QRemaining { get; private set; }
         public float ECooldown => eCooldown;
@@ -109,6 +212,16 @@ namespace Nyangrak
         private bool _isExecutingSkill;
         private Coroutine _hitStopCoroutine;
 
+        // ---- 히트스톱 업그레이드 상태: 진행 중 히트스톱을 끊지 않고 강한 타격이 이어 올린다 ----
+        private float _hitStopEndRealtime;
+        private float _hitStopTargetScale = 1f;
+        private bool _isHitStopActive;
+
+        // ---- 접촉점/막타(적 처치) 추적: 실제 적 히트 포인트에서 VFX·카메라 피드백을 재생한다 ----
+        private Vector3 _lastHitContactPoint;
+        private Vector3 _lastKillContactPoint;
+        private bool _lastHitAnyKilled;
+
         private float _comboDecayTimer;
         private float _bufferedPunchTimer;
         private float _counterBuffTimer;
@@ -158,7 +271,7 @@ namespace Nyangrak
 
         private void OnDisable()
         {
-            // HitStop 도중 오브젝트가 꺼지면 Time.timeScale이 0.08로 굳어버리므로 회수한다.
+            // HitStop 도중 오브젝트가 꺼지면 Time.timeScale이 얼어버리므로 상태와 키를 모두 회수한다.
             if (_hitStopCoroutine != null)
             {
                 StopCoroutine(_hitStopCoroutine);
@@ -166,6 +279,9 @@ namespace Nyangrak
                 if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.HitStop);
                 else Time.timeScale = 1f;
             }
+            _isHitStopActive = false;
+            _hitStopEndRealtime = 0f;
+            _hitStopTargetScale = 1f;
         }
 
         /// <summary>
@@ -303,32 +419,13 @@ namespace Nyangrak
 
         /// <summary>
         /// 레이저 빔용 가산(additive) 반투명 URP 머티리얼.
-        /// 텍스처의 알파를 살려야 빔 테두리가 딱딱한 사각형으로 보이지 않는다.
+        /// 빌드에 베이크된 URP/Unlit 투명 템플릿 배리언트를 쓰므로 텍스처 알파가 살아
+        /// 빔 테두리가 딱딱한 검은 사각형으로 보이지 않는다. 상태 설정은
+        /// VFXHelper 공용 헬퍼가 단일 진실원으로 담당한다.
         /// </summary>
         private static Material CreateBeamMaterial(Color tint, Texture2D texture)
         {
-            Material material = VFXHelper.CreateUrpUnlitMaterial(tint);
-
-            if (texture != null)
-            {
-                if (material.HasProperty("_BaseMap")) material.SetTexture("_BaseMap", texture);
-                if (material.HasProperty("_MainTex")) material.SetTexture("_MainTex", texture);
-            }
-
-            if (material.HasProperty("_Surface")) material.SetFloat("_Surface", 1f);
-            if (material.HasProperty("_Blend")) material.SetFloat("_Blend", 2f);
-            if (material.HasProperty("_SrcBlend"))
-                material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            if (material.HasProperty("_DstBlend"))
-                material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
-            if (material.HasProperty("_ZWrite")) material.SetFloat("_ZWrite", 0f);
-            if (material.HasProperty("_AlphaClip")) material.SetFloat("_AlphaClip", 0f);
-
-            material.DisableKeyword("_ALPHATEST_ON");
-            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            material.SetOverrideTag("RenderType", "Transparent");
-            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
-            return material;
+            return VFXHelper.CreateUrpUnlitTransparentMaterial(tint, true, texture);
         }
 
         private void Update()
@@ -524,23 +621,140 @@ namespace Nyangrak
             if (_player != null && _player.IsWallRunning) _player.StopWallRun(true);
         }
 
-        private void TriggerHitStop(float durationSeconds)
+        /// <summary>
+        /// 히트스톱 요청. 진행 중인 히트스톱이 있으면 끊지 않고 <see cref="NyangrakTimeScaleKeys.HitStop"/>을
+        /// 연장·강화한다(더 낮은 스케일 우선). 승리 슬로모/불릿타임 등 외부 타임스케일은 존중한다.
+        /// </summary>
+        /// <param name="durationSeconds">히트스톱 지속 시간(실시간 초).</param>
+        /// <param name="targetScale">목표 스케일. 0 미만이면 <see cref="hitStopTimeScale"/>을 사용한다.</param>
+        private void TriggerHitStop(float durationSeconds, float targetScale = -1f)
         {
-            if (Time.timeScale < 0.5f) return; // Don't interfere with victory slow-mo
+            if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing) return;
+            // 진행 중이 아닐 때는 승리 슬로모/불릿타임을 방해하지 않는다.
+            if (!_isHitStopActive && Time.timeScale < 0.5f) return;
+
+            float requestedScale = targetScale >= 0f
+                ? Mathf.Clamp(targetScale, 0.01f, 0.5f)
+                : Mathf.Clamp(hitStopTimeScale, 0.01f, 0.5f);
+            float newEnd = Time.unscaledTime + Mathf.Max(0.005f, durationSeconds);
+
+            if (_isHitStopActive)
+            {
+                // 강한 타격(카운터 크리티컬·막타 등)은 진행 중 히트스톱을 끊지 않고 이어 올린다.
+                _hitStopEndRealtime = Mathf.Max(_hitStopEndRealtime, newEnd);
+                _hitStopTargetScale = Mathf.Min(_hitStopTargetScale, requestedScale);
+                return;
+            }
+
             if (_hitStopCoroutine != null) StopCoroutine(_hitStopCoroutine);
-            _hitStopCoroutine = StartCoroutine(HitStopRoutine(durationSeconds));
+            _hitStopCoroutine = StartCoroutine(HitStopRoutine(newEnd, requestedScale));
         }
 
-        private IEnumerator HitStopRoutine(float durationSeconds)
+        /// <summary>
+        /// 히트스톱 코루틴. [강한 홀드] → [2차 이즈아웃 램프] → [해제] 순서로 동작하며,
+        /// 홀드/램프 중이라도 더 강한 타격이 들어오거나 게임 상태가 바뀌면 즉시 반응한다.
+        /// </summary>
+        private IEnumerator HitStopRoutine(float endRealtime, float targetScale)
         {
-            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, 0.08f);
-            else Time.timeScale = 0.08f;
+            _isHitStopActive = true;
+            _hitStopEndRealtime = endRealtime;
+            _hitStopTargetScale = targetScale;
+            float appliedScale = _hitStopTargetScale;
+            float rampElapsed = 0f;
 
-            yield return new WaitForSecondsRealtime(durationSeconds);
+            if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, appliedScale);
+            else Time.timeScale = appliedScale;
+
+            while (true)
+            {
+                if (Time.unscaledTime < _hitStopEndRealtime)
+                {
+                    // 홀드 구간: 얼어 있는 스케일을 유지하되, 더 강한 타격이 오면 즉시 강화한다.
+                    if (_hitStopTargetScale < appliedScale)
+                    {
+                        appliedScale = _hitStopTargetScale;
+                        if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, appliedScale);
+                        else Time.timeScale = appliedScale;
+                    }
+                }
+                else
+                {
+                    // 탄성 램프아웃: 2차 이즈아웃으로 목표 스케일에서 1배속까지 부드럽게 복귀한다.
+                    rampElapsed += Time.unscaledDeltaTime;
+                    float u = Mathf.Clamp01(rampElapsed / Mathf.Max(0.001f, hitStopRampDuration));
+                    float eased = 1f - (1f - u) * (1f - u);
+                    float rampScale = Mathf.Lerp(appliedScale, 1f, eased);
+                    if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, rampScale);
+                    else Time.timeScale = rampScale;
+
+                    // 램프 도중 다시 강한 타격이 들어와 연장되면 홀드 단계로 되돌리고 타임스케일을 즉시 재고정한다.
+                    if (Time.unscaledTime < _hitStopEndRealtime)
+                    {
+                        rampElapsed = 0f;
+                        appliedScale = _hitStopTargetScale;
+                        if (GameManager.Instance != null) GameManager.Instance.RequestTimeScale(NyangrakTimeScaleKeys.HitStop, appliedScale);
+                        else Time.timeScale = appliedScale;
+                        continue;
+                    }
+                    if (u >= 1f) break;
+                }
+
+                // 일시정지/승리/게임오버 등으로 상태가 바뀌면 즉시 정리한다.
+                if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing) break;
+                yield return null;
+            }
 
             if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.HitStop);
             else Time.timeScale = 1f;
+            _isHitStopActive = false;
+            _hitStopEndRealtime = 0f;
+            _hitStopTargetScale = 1f;
             _hitStopCoroutine = null;
+        }
+
+        // ==================== 접촉점 · 막타(적 처치) 추적 ====================
+
+        /// <summary>판정 시작 시 추적 상태를 초기화한다. 폴백 접촉점은 판정 중심(공기 허공)이다.</summary>
+        private void BeginHitTracking(Vector3 fallbackContact)
+        {
+            _lastHitContactPoint = fallbackContact;
+            _lastKillContactPoint = fallbackContact;
+            _lastHitAnyKilled = false;
+        }
+
+        /// <summary>개별 대상에게 데미지를 적용하고 실제 접촉점과 막타 여부를 기록한다.</summary>
+        private void ApplyDamageToTarget(IDamageable target, float damage, Vector3 contactPoint, Vector3 knockback,
+            float stunDuration, bool isStagger)
+        {
+            bool wasAlive = target.IsAlive;
+            target.TakeDamage(damage, contactPoint, knockback, stunDuration, isStagger);
+            _lastHitContactPoint = contactPoint;
+            if (wasAlive && !target.IsAlive)
+            {
+                _lastHitAnyKilled = true;
+                _lastKillContactPoint = contactPoint;
+            }
+        }
+
+        /// <summary>이번 판정에서 막타가 있었으면 킬블로우 피드백을 재생하고 기록을 비운다.</summary>
+        private void PlayKillBlowFeedbackIfAny()
+        {
+            if (!_lastHitAnyKilled) return;
+            _lastHitAnyKilled = false;
+            ApplyKillBlowFeedback(_lastKillContactPoint);
+        }
+
+        /// <summary>
+        /// 막타 연출: 추가 히트스톱 + 황금 임팩트 플래시/링 + 카메라 펀치로 적을 쓰러뜨린 타격의 무게를 강조한다.
+        /// </summary>
+        private void ApplyKillBlowFeedback(Vector3 contactPos)
+        {
+            TriggerHitStop(killBonusHitStop, Mathf.Max(0.015f, hitStopTimeScale * 0.7f));
+            VFXHelper.SpawnImpactFlashCross(contactPos, NyangrakColors.KungFuGold, killFlashScale);
+            VFXHelper.SpawnHitRing(contactPos, NyangrakColors.KungFuGold, killRingScale);
+            float killRoll = (Random.value < 0.5f ? -1f : 1f) * finisherRollDeg * 0.85f;
+            GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * killKickDistance,
+                killFovDelta, killFovDuration, killRoll, killShakeDuration, killShakeMagnitude);
         }
 
         public void EquipPollockWeapon()
@@ -622,12 +836,14 @@ namespace Nyangrak
 
                 if (spinHits > 0)
                 {
-                    TriggerHitStop(0.035f);
-                    VFXHelper.SpawnHitBurstDirectional(spinCenter, transform.forward, new Color(0.32f, 1f, 0.80f), 10);
-                    VFXHelper.SpawnHitRing(spinCenter, new Color(0.32f, 1f, 0.80f), 2.3f);
+                    Vector3 contactPos = _lastHitContactPoint;
+                    TriggerHitStop(spinKickHitStop);
+                    VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, new Color(0.32f, 1f, 0.80f), 10);
+                    VFXHelper.SpawnHitRing(contactPos, new Color(0.32f, 1f, 0.80f), 2.3f);
+                    VFXHelper.SpawnImpactFlashCross(contactPos, new Color(0.32f, 1f, 0.80f), 1.25f);
                     VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.2f, HasPollockWeapon ? "북어 선풍각!" : "선풍각!", new Color(0.4f, 1f, 0.82f), 1.2f);
-                    GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.22f);
-                    GameManager.Instance?.cameraController?.Shake(0.18f, 0.20f);
+                    GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * spinKickKickDistance,
+                        spinKickFovDelta, spinKickFovDuration, spinKickRollDeg, spinKickShakeDuration, spinKickShakeMagnitude);
                 }
 
                 yield break;
@@ -654,14 +870,15 @@ namespace Nyangrak
 
                 if (palmHits > 0)
                 {
-                    TriggerHitStop(0.065f);
+                    Vector3 contactPos = _lastHitContactPoint;
+                    TriggerHitStop(finisherHitStop);
                     SoundManager.Instance?.PlayHeavyImpact();
-                    VFXHelper.SpawnHitBurstDirectional(palmCenter, transform.forward, NyangrakColors.KungFuGold, 14);
-                    VFXHelper.SpawnHitRing(palmCenter, NyangrakColors.KungFuGold, 2.7f);
-                    GameManager.Instance?.cameraController?.PulseFov(-6f, 0.26f);
-                    GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.30f);
-                    GameManager.Instance?.cameraController?.Shake(0.24f, 0.26f);
-                    VFXHelper.SpawnFloatingText(palmCenter + Vector3.up * 1.3f, "촌경 발경!!", new Color(1f, 0.85f, 0.28f), 1.35f);
+                    VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, NyangrakColors.KungFuGold, 14);
+                    VFXHelper.SpawnHitRing(contactPos, NyangrakColors.KungFuGold, 2.7f);
+                    VFXHelper.SpawnImpactFlashCross(contactPos, NyangrakColors.KungFuGold, 1.65f);
+                    GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * finisherKickDistance,
+                        finisherFovDelta, finisherFovDuration, finisherRollDeg, finisherShakeDuration, finisherShakeMagnitude);
+                    VFXHelper.SpawnFloatingText(contactPos + Vector3.up * 1.3f, "촌경 발경!!", new Color(1f, 0.85f, 0.28f), 1.35f);
                 }
 
                 yield break;
@@ -692,15 +909,18 @@ namespace Nyangrak
 
             if (hits > 0)
             {
-                TriggerHitStop(0.022f);
-                VFXHelper.SpawnHitBurstDirectional(hitCenter, transform.forward, slashColor, 10);
-                VFXHelper.SpawnHitRing(hitCenter, HasPollockWeapon ? new Color(1f, 0.88f, 0.4f) : new Color(1f, 0.92f, 0.7f), 1.5f);
-                GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.16f);
-                GameManager.Instance?.cameraController?.Shake(0.10f, 0.09f);
+                Vector3 contactPos = _lastHitContactPoint;
+                TriggerHitStop(lightPunchHitStop);
+                VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, slashColor, 10);
+                VFXHelper.SpawnHitRing(contactPos, HasPollockWeapon ? new Color(1f, 0.88f, 0.4f) : new Color(1f, 0.92f, 0.7f), 1.5f);
+                VFXHelper.SpawnImpactFlashCross(contactPos, slashColor, HasPollockWeapon ? 1.15f : 0.92f);
+                float punchRoll = step == 1 ? -lightPunchRollDeg : lightPunchRollDeg;
+                GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * lightPunchKickDistance,
+                    lightPunchFovDelta, lightPunchFovDuration, punchRoll, lightPunchShakeDuration, lightPunchShakeMagnitude);
 
                 if (HasPollockWeapon)
                 {
-                    VFXHelper.SpawnFloatingText(hitCenter + Vector3.up * 0.7f, "북어 퍽!", new Color(1f, 0.85f, 0.35f));
+                    VFXHelper.SpawnFloatingText(contactPos + Vector3.up * 0.7f, "북어 퍽!", new Color(1f, 0.85f, 0.35f));
                 }
             }
         }
@@ -805,14 +1025,16 @@ namespace Nyangrak
                 diveDamage * (HasPollockWeapon ? pollockSkillDamageMult : 1f),
                 transform.forward * (fromWallRun ? 9.5f : 7.5f), 0.75f, true, fromWallRun ? 24f : 18f);
 
-            GameManager.Instance?.cameraController?.Shake(fromWallRun ? 0.30f : 0.22f, fromWallRun ? 0.30f : 0.24f);
-            GameManager.Instance?.cameraController?.PulseFov(-5f, 0.22f);
+            GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance,
+                heavySkillFovDelta, heavySkillFovDuration, heavySkillRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
 
             if (hits > 0)
             {
-                TriggerHitStop(fromWallRun ? 0.07f : 0.055f);
-                VFXHelper.SpawnHitBurstDirectional(impactPos, transform.forward, diveColor, fromWallRun ? 16 : 12);
-                VFXHelper.SpawnFloatingText(impactPos + Vector3.up * 2.0f,
+                Vector3 contactPos = _lastHitContactPoint;
+                TriggerHitStop(heavySkillHitStop * (fromWallRun ? wallDiveHitStopMult : 1f));
+                VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, diveColor, fromWallRun ? 16 : 12);
+                VFXHelper.SpawnImpactFlashCross(contactPos, diveColor, heavySkillFlashScale);
+                VFXHelper.SpawnFloatingText(contactPos + Vector3.up * 2.0f,
                     fromWallRun ? "벽차기 급강하!!" : "천강 급강하!!",
                     fromWallRun ? new Color(0.62f, 1f, 0.92f) : new Color(1f, 0.85f, 0.28f), 1.35f);
             }
@@ -855,6 +1077,8 @@ namespace Nyangrak
 
             float elapsed = 0f;
             const float sweepDuration = 0.30f;
+            // 스윕 전체에 걸친 판정이므로 접촉점/막타 추적을 루프 밖에서 한 번 초기화한다.
+            BeginHitTracking(transform.position);
             while (elapsed < sweepDuration)
             {
                 if (!_player.IsAlive || _player.CurrentState == PlayerState.Dodge) break;
@@ -876,12 +1100,14 @@ namespace Nyangrak
                     if (!firstHitFeedbackPlayed && hitTargets.Count > 0)
                     {
                         firstHitFeedbackPlayed = true;
-                        TriggerHitStop(0.05f);
+                        Vector3 contactPos = _lastHitContactPoint;
+                        TriggerHitStop(heavySkillHitStop);
                         SoundManager.Instance?.PlayHeavyImpact();
-                        VFXHelper.SpawnHitBurstDirectional(center, transform.forward, new Color(0.35f, 1f, 0.85f), 12);
-                        VFXHelper.SpawnHitRing(center, new Color(0.35f, 1f, 0.85f), 2.3f);
-                        GameManager.Instance?.cameraController?.Shake(0.18f, 0.20f);
-                        GameManager.Instance?.cameraController?.PulseFov(-4f, 0.20f);
+                        VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, new Color(0.35f, 1f, 0.85f), 12);
+                        VFXHelper.SpawnHitRing(contactPos, new Color(0.35f, 1f, 0.85f), 2.3f);
+                        VFXHelper.SpawnImpactFlashCross(contactPos, new Color(0.35f, 1f, 0.85f), heavySkillFlashScale);
+                        GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance,
+                            heavySkillFovDelta, heavySkillFovDuration, heavySkillRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
                     }
                 }
 
@@ -953,9 +1179,12 @@ namespace Nyangrak
 
             if (hits > 0)
             {
-                TriggerHitStop(0.045f);
-                VFXHelper.SpawnHitBurstDirectional(transform.position + Vector3.up * 0.55f, transform.forward, new Color(1f, 0.82f, 0.3f), 10);
-                GameManager.Instance?.cameraController?.Shake(0.16f, 0.18f);
+                Vector3 contactPos = _lastHitContactPoint;
+                TriggerHitStop(heavySkillHitStop);
+                VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, new Color(1f, 0.82f, 0.3f), 10);
+                VFXHelper.SpawnImpactFlashCross(contactPos, new Color(1f, 0.82f, 0.3f), heavySkillFlashScale);
+                GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance,
+                    heavySkillFovDelta, heavySkillFovDuration, heavySkillRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
             }
 
             yield return new WaitForSeconds(0.26f);
@@ -1073,11 +1302,14 @@ namespace Nyangrak
 
                 if (hits > 0)
                 {
-                    TriggerHitStop(0.065f);
+                    Vector3 contactPos = _lastHitContactPoint;
+                    TriggerHitStop(heavySkillHitStop);
                     SoundManager.Instance?.PlayHeavyImpact();
-                    VFXHelper.SpawnImpactCraterFlash(transform.position + transform.forward * 1.2f, new Color(0.3f, 1f, 0.84f), 4.0f);
-                    VFXHelper.SpawnHitBurstDirectional(transform.position + transform.forward * 1.2f, transform.forward, new Color(0.3f, 1f, 0.84f), 16);
-                    GameManager.Instance?.cameraController?.Shake(0.28f, 0.28f);
+                    VFXHelper.SpawnImpactCraterFlash(contactPos, new Color(0.3f, 1f, 0.84f), 4.0f);
+                    VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, new Color(0.3f, 1f, 0.84f), 16);
+                    VFXHelper.SpawnImpactFlashCross(contactPos, new Color(0.3f, 1f, 0.84f), heavySkillFlashScale);
+                    GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance,
+                        heavySkillFovDelta, heavySkillFovDuration, heavySkillRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
                 }
             }
 
@@ -1142,13 +1374,20 @@ namespace Nyangrak
 
                 if (count > 0)
                 {
-                    GameManager.Instance?.cameraController?.Shake(isFinal ? 0.22f : 0.09f, isFinal ? 0.24f : 0.11f);
-
+                    Vector3 contactPos = _lastHitContactPoint;
                     if (isFinal)
                     {
-                        TriggerHitStop(0.055f);
+                        TriggerHitStop(heavySkillHitStop);
                         VFXHelper.SpawnChiWave(transform.position + Vector3.up * 1.0f, transform.forward, NyangrakColors.KungFuGold, 4.2f);
-                        GameManager.Instance?.cameraController?.PulseFov(-5f, 0.24f);
+                        VFXHelper.SpawnImpactFlashCross(contactPos, col, heavySkillFlashScale);
+                        GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance,
+                            heavySkillFovDelta, heavySkillFovDuration, finisherRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
+                    }
+                    else
+                    {
+                        // 틱 타격: 접촉점 플래시 + 가벼운 셰이크로 리듬감만 유지한다.
+                        VFXHelper.SpawnImpactFlashCross(contactPos, col, heavySkillFlashScale * 0.7f);
+                        GameManager.Instance?.cameraController?.Shake(flurryShakeDuration, flurryShakeMagnitude);
                     }
                 }
 
@@ -1212,18 +1451,28 @@ namespace Nyangrak
                 int count = HitEnemiesInSphere(center, 1.85f, hitDamage, transform.forward * 1.8f, 0f, true, 6f);
                 if (count > 0)
                 {
-                    VFXHelper.SpawnHitBurstDirectional(center, transform.forward, new Color(1f, 0.72f, 0.2f), 10);
+                    Vector3 contactPos = _lastHitContactPoint;
+                    VFXHelper.SpawnHitBurstDirectional(contactPos, transform.forward, new Color(1f, 0.72f, 0.2f), 10);
 
                     if (isFinisher)
                     {
-                        VFXHelper.SpawnHitRing(center, new Color(1f, 0.78f, 0.24f), 2.2f);
+                        TriggerHitStop(flurryFinisherHitStop);
+                        VFXHelper.SpawnHitRing(contactPos, new Color(1f, 0.78f, 0.24f), 2.2f);
                         VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.78f, 0.24f), 2.6f);
+                        VFXHelper.SpawnImpactFlashCross(contactPos, new Color(1f, 0.78f, 0.24f), 1.5f);
                         SoundManager.Instance?.PlayHeavyImpact();
-                        TriggerHitStop(0.045f);
-                        GameManager.Instance?.cameraController?.PulseFov(-4f, 0.20f);
+                        GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * lightPunchKickDistance,
+                            flurryFinisherFovDelta, flurryFinisherFovDuration, finisherRollDeg, flurryShakeDuration, flurryShakeMagnitude);
                     }
-
-                    GameManager.Instance?.cameraController?.Shake(0.08f, 0.11f);
+                    else
+                    {
+                        // 틱 타격: 짧은 히트스톱 + 좌우 교차 마이크로 롤로 연타의 타격 리듬을 만든다.
+                        TriggerHitStop(flurryTickHitStop);
+                        VFXHelper.SpawnImpactFlashCross(contactPos, new Color(1f, 0.72f, 0.2f), 0.95f);
+                        float tickRoll = (i % 2 == 0 ? -1f : 1f) * lightPunchRollDeg * flurryTickRollMult;
+                        GameManager.Instance?.cameraController?.AddHitPunch(Vector3.zero, 0f, 0f,
+                            tickRoll, flurryShakeDuration, flurryShakeMagnitude);
+                    }
                 }
                 yield return new WaitForSeconds(interval);
             }
@@ -1314,6 +1563,7 @@ namespace Nyangrak
                     float tickDamage = laserDamagePerTick * CurrentComboMultiplier * (counterCrit ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
                     Vector3 counterPos = endPoint;
                     bool hasCounterPos = false;
+                    BeginHitTracking(endPoint);
                     foreach (var hit in hits)
                     {
                         if (hit.transform.IsChildOf(transform)) continue;
@@ -1321,7 +1571,7 @@ namespace Nyangrak
                         if (dmgTarget != null && dmgTarget.IsAlive && !damaged.Contains(dmgTarget))
                         {
                             damaged.Add(dmgTarget);
-                            dmgTarget.TakeDamage(tickDamage, hit.point, dir * 1.5f, 0f, false);
+                            ApplyDamageToTarget(dmgTarget, tickDamage, hit.point, dir * 1.5f, 0f, false);
                             VFXHelper.SpawnHitSpark(hit.point, new Color(1f, 0.18f, 0.1f), 6);
                             AddFGauge(4.5f);
                             if (!hasCounterPos) { counterPos = hit.point; hasCounterPos = true; }
@@ -1330,6 +1580,7 @@ namespace Nyangrak
 
                     if (damaged.Count > 0)
                     {
+                        PlayKillBlowFeedbackIfAny();
                         RegisterComboHit(damaged.Count);
                         if (counterCrit) TryConsumeCounterCritical(counterPos);
                     }
@@ -1381,6 +1632,7 @@ namespace Nyangrak
             const int maxAfterimages = 3;
             bool slamCounterCrit = HasCounterBuff;
             Vector3 slamCounterPos = transform.position;
+            BeginHitTracking(transform.position);
             while (elapsed < dashDuration && _player.IsAlive)
             {
                 elapsed += Time.deltaTime;
@@ -1415,16 +1667,19 @@ namespace Nyangrak
                         if (kb.sqrMagnitude < 0.01f) kb = dashDir;
                         float slamDamage = bellySlamDamage * CurrentComboMultiplier * (slamCounterCrit ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
                         Vector3 hitPoint = SafeClosestPoint(col, center);
-                        target.TakeDamage(slamDamage, hitPoint, kb * 13f, bellySlamStunDuration, true);
+                        ApplyDamageToTarget(target, slamDamage, hitPoint, kb * 13f, bellySlamStunDuration, true);
                         VFXHelper.SpawnShockwaveRing(target.Transform.position + Vector3.up * 0.15f, new Color(0.35f, 0.85f, 1f), 3.0f);
                         VFXHelper.SpawnImpactCraterFlash(target.Transform.position, new Color(0.35f, 0.88f, 1f), 3.2f);
                         VFXHelper.SpawnHitBurstDirectional(hitPoint, kb, new Color(0.35f, 0.88f, 1f), 14);
+                        VFXHelper.SpawnImpactFlashCross(hitPoint, new Color(0.35f, 0.88f, 1f), heavySkillFlashScale);
                         SoundManager.Instance?.PlayHeavyImpact();
                         VFXHelper.SpawnFloatingText(target.Transform.position + Vector3.up * 2.4f, $"기절 {bellySlamStunDuration:0.#}초!", Color.yellow);
-                        GameManager.Instance?.cameraController?.Shake(0.28f, 0.30f);
-                        TriggerHitStop(0.06f);
+                        GameManager.Instance?.cameraController?.AddHitPunch(-dashDir * heavySkillKickDistance,
+                            heavySkillFovDelta, heavySkillFovDuration, heavySkillRollDeg, heavySkillShakeDuration, heavySkillShakeMagnitude);
+                        TriggerHitStop(heavySkillHitStop);
                         AddFGauge(18f);
                         if (slamCounterCrit) slamCounterPos = target.Transform.position;
+                        PlayKillBlowFeedbackIfAny();
                     }
                 }
                 yield return null;
@@ -1573,9 +1828,10 @@ namespace Nyangrak
             if (_counterBuffTimer <= 0f) return;
             _counterBuffTimer = 0f;
             VFXHelper.SpawnHitRing(worldPos + Vector3.up * 0.3f, new Color(1f, 0.84f, 0.2f), 2.6f);
+            VFXHelper.SpawnImpactFlashCross(worldPos + Vector3.up * 0.3f, NyangrakColors.KungFuGold, heavySkillFlashScale);
             VFXHelper.SpawnFloatingText(worldPos + Vector3.up * 1.5f, "카운터 강타!!", new Color(1f, 0.88f, 0.25f), 1.4f);
-            TriggerHitStop(0.055f);
-            GameManager.Instance?.cameraController?.AddKick(-transform.forward * 0.2f);
+            TriggerHitStop(counterCritHitStop);
+            GameManager.Instance?.cameraController?.AddHitPunch(-transform.forward * heavySkillKickDistance);
         }
 
         /// <summary>
@@ -1632,6 +1888,7 @@ namespace Nyangrak
         {
             _tempHitSet.Clear();
             HashSet<IDamageable> hitSet = _tempHitSet;
+            BeginHitTracking(center);
 
             bool counterCritical = HasCounterBuff;
             float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
@@ -1648,7 +1905,7 @@ namespace Nyangrak
                 {
                     hitSet.Add(target);
                     Vector3 closest = SafeClosestPoint(col, center);
-                    target.TakeDamage(finalDamage, closest, knockback, stunDuration, isStagger);
+                    ApplyDamageToTarget(target, finalDamage, closest, knockback, stunDuration, isStagger);
                     AddFGauge(fGaugePerHit);
                     counterPos = closest;
                 }
@@ -1658,6 +1915,7 @@ namespace Nyangrak
             if (hitCount > 0)
             {
                 RegisterComboHit(hitCount);
+                PlayKillBlowFeedbackIfAny();
                 if (counterCritical) TryConsumeCounterCritical(counterPos);
             }
 
@@ -1674,6 +1932,7 @@ namespace Nyangrak
         {
             _tempHitSet.Clear();
             HashSet<IDamageable> hitSet = _tempHitSet;
+            BeginHitTracking(centerA);
             bool counterCritical = HasCounterBuff;
             float finalDamage = damage * CurrentComboMultiplier * (counterCritical ? NyangrakGameplayRules.CounterCriticalMultiplier : 1f);
             Vector3 counterPos = centerA;
@@ -1706,11 +1965,13 @@ namespace Nyangrak
                 {
                     hitSet.Add(target);
                     Vector3 closest = SafeClosestPoint(col, center);
-                    target.TakeDamage(damage, closest, knockback, stunDuration, isStagger);
+                    ApplyDamageToTarget(target, damage, closest, knockback, stunDuration, isStagger);
                     AddFGauge(fGaugePerHit);
                     counterPos = closest;
                 }
             }
+            // 스윕 판정(학권 도약 등) 중에도 막타 피드백이 즉시 터지도록 여기서 소비한다.
+            PlayKillBlowFeedbackIfAny();
         }
 
         /// <summary>

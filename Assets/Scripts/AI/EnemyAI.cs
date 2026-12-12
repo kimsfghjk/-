@@ -43,6 +43,14 @@ namespace Nyangrak
         [Tooltip("월드 HP바 컴포넌트. 비워두면 자식 오브젝트에서 자동 탐색한다.")]
         public Component worldHealthBar;
 
+        [Header("피격 반응 (Hit Feel)")]
+        [Tooltip("경직/기절로 이어지지 않은 일반 피격(펀치 1-2타 등) 시 AI 이동을 잠깐 멈추는 플린치 정지 시간(초). 맞으면서도 기계적으로 전진하지 않게 한다.")]
+        [SerializeField] private float lightHitPauseDuration = 0.085f;
+        [Tooltip("치명타로 쓰러질 때 넉백 방향으로 미끄러지는 시간(초). 제자리에서 뚝 멈추는 것을 방지한다.")]
+        [SerializeField] private float deathKnockbackSlideDuration = 0.28f;
+        [Tooltip("쓰러짐 미끄러짐에 사용할 넉백 속도 배율.")]
+        [SerializeField] private float deathKnockbackMultiplier = 1.25f;
+
         [Header("움직임 / 연출")]
         public float turnSpeed = 12f;
         public float knockbackDrag = 7f;
@@ -84,6 +92,8 @@ namespace Nyangrak
         private bool _defeatedNotified;
         private ZoneEncounter _encounter;
         private float _eliteStaggerImmunityTimer;
+        private float _lightHitPauseTimer;
+        private float _deathSlideTimer;
 
         public float CurrentHP { get; private set; }
         public float MaxHP => maxHP;
@@ -127,6 +137,8 @@ namespace Nyangrak
         {
             ActiveEnemies.Remove(this);
             _attacking = false;
+            _lightHitPauseTimer = 0f;
+            _deathSlideTimer = 0f;
             StopMoving();
         }
 
@@ -180,7 +192,11 @@ namespace Nyangrak
 
         private void Update()
         {
-            if (_dead) return;
+            if (_dead)
+            {
+                TickDeathSlide();
+                return;
+            }
 
             float dt = Time.deltaTime;
 
@@ -193,6 +209,16 @@ namespace Nyangrak
 
             ApplyKnockback(dt);
             UpdateTimers(dt);
+
+            // 일반 피격 플린치: 넉백은 이미 위에서 적용되므로 이동만 잠깐 멈춘다.
+            // 펀치 1-2타에도 적이 맞는 동안 기계적으로 전진하는 것을 막는다.
+            if (_lightHitPauseTimer > 0f)
+            {
+                _lightHitPauseTimer -= dt;
+                StopMoving();
+                UpdateLocomotionAnim();
+                return;
+            }
 
             if (_stunTimer > 0f || _staggerTimer > 0f)
             {
@@ -246,6 +272,33 @@ namespace Nyangrak
             }
 
             UpdateLocomotionAnim();
+        }
+
+        /// <summary>
+        /// 쓰러진 뒤 짧은 넉백 미끄러짐. NavMeshAgent는 이미 꺼져 있으므로 폴백 이동으로 미끄러지며,
+        /// 벽이 있으면 그 앞에서 안전하게 멈춘다. 시간이 다 되면 넉백 속도를 0으로 정리한다.
+        /// </summary>
+        private void TickDeathSlide()
+        {
+            if (_deathSlideTimer <= 0f) return;
+
+            float dt = Time.deltaTime;
+            _deathSlideTimer -= dt;
+
+            Vector3 slide = _knockbackVelocity * dt;
+            if (slide.sqrMagnitude > 1e-8f && HasWallAhead(slide.normalized, slide.magnitude + 0.2f))
+            {
+                _deathSlideTimer = 0f;
+                _knockbackVelocity = Vector3.zero;
+                return;
+            }
+
+            ApplyKnockback(dt);
+            if (_deathSlideTimer <= 0f)
+            {
+                _deathSlideTimer = 0f;
+                _knockbackVelocity = Vector3.zero;
+            }
         }
 
         #region 이동 / 회전
@@ -462,8 +515,27 @@ namespace Nyangrak
 
             CurrentHP = Mathf.Max(0f, CurrentHP - amount);
 
-            animator?.FlashHit();
-            SoundManager.Instance?.PlayHit();
+            // 타격 방향: 넉백 방향 → 맞은 지점 반대 방향 → 정면 순으로 폴백한다.
+            Vector3 impactDir = knockbackForce;
+            impactDir.y = 0f;
+            if (impactDir.sqrMagnitude < 0.0001f)
+            {
+                impactDir = transform.position - hitPoint;
+                impactDir.y = 0f;
+            }
+            impactDir = impactDir.sqrMagnitude > 0.0001f ? impactDir.normalized : -transform.forward;
+
+            bool isKill = CurrentHP <= 0f;
+            float hitIntensity = Mathf.Clamp(amount / NyangrakDamageFeedback.HeavyHitThreshold, 0.5f, 1.6f);
+            if (isKill) hitIntensity = Mathf.Max(hitIntensity, 1.65f);
+
+            // 2단계 플래시 + HitStop 진동 + 스퀘시 + 방향성 리코일을 한 번에 시작한다.
+            animator?.TriggerHitImpact(impactDir, hitIntensity);
+
+            int comboCount = GameManager.Instance != null && GameManager.Instance.playerCombat != null
+                ? GameManager.Instance.playerCombat.ComboCount
+                : 0;
+            SoundManager.Instance?.PlayHitImpact(hitIntensity, comboCount, isKill);
             VFXHelper.SpawnHitSpark(hitPoint, new Color(1f, 0.4f, 0.28f), 10);
 
             // 데미지 크기에 따른 플로팅 텍스트 티어(색·크기·스파크 수)는 공용 유틸리티로 계산한다.
@@ -521,6 +593,12 @@ namespace Nyangrak
                 }
             }
 
+            // 경직/기절로 이어지지 않은 일반 타격도 잠깐 이동을 멈춰 타격감을 살린다.
+            if (!isKill && stunDuration <= 0f && !isStagger)
+            {
+                _lightHitPauseTimer = Mathf.Max(_lightHitPauseTimer, lightHitPauseDuration);
+            }
+
             RefreshHealthBar();
 
             if (CurrentHP <= 0f) Die();
@@ -552,7 +630,13 @@ namespace Nyangrak
 
             StopAllCoroutines();
             _attacking = false;
-            _knockbackVelocity = Vector3.zero;
+
+            // 쓰러지는 순간 넉백 방향으로 짧게 미끄러진다(제자리 정지 방지).
+            // 콜라이더/NavMeshAgent는 아래에서 즉시 꺼지므로 게임플레이/구간 진행에는 영향이 없다.
+            _knockbackVelocity = Vector3.ClampMagnitude(
+                _knockbackVelocity * deathKnockbackMultiplier,
+                maxKnockbackSpeed);
+            _deathSlideTimer = deathKnockbackSlideDuration;
 
             if (_agent != null)
             {

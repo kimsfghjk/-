@@ -28,6 +28,7 @@ namespace Nyangrak
         private static InputAction _skillHurricane;
         private static InputAction _skillUltimate;
         private static InputAction _interact;
+        private static InputAction _pause;
 
         private static InputAction _shopClose;
         private static InputAction _shopNavigateUp;
@@ -62,6 +63,7 @@ namespace Nyangrak
             _skillHurricane = null;
             _skillUltimate = null;
             _interact = null;
+            _pause = null;
             _shopClose = null;
             _shopNavigateUp = null;
             _shopNavigateDown = null;
@@ -105,6 +107,7 @@ namespace Nyangrak
                 _skillHurricane = _playerMap.FindAction("SkillHurricane", false);
                 _skillUltimate = _playerMap.FindAction("SkillUltimate", false);
                 _interact = _playerMap.FindAction("Interact", false);
+                _pause = _playerMap.FindAction("Pause", false);
             }
 
             if (_shopMap != null)
@@ -142,6 +145,7 @@ namespace Nyangrak
         public static bool HurricanePressed => WasPressed(_skillHurricane);
         public static bool UltimatePressed => WasPressed(_skillUltimate);
         public static bool InteractPressed => WasPressed(_interact);
+        public static bool PausePressed => WasPressed(_pause);
 
         // ── Shop Actions ──
         public static bool ShopClosePressed => WasPressed(_shopClose);
@@ -177,6 +181,8 @@ namespace Nyangrak
             if (display.Equals("Left Shift", System.StringComparison.OrdinalIgnoreCase)) return "Shift";
             if (display.Equals("Left Button", System.StringComparison.OrdinalIgnoreCase)) return "LMB";
             if (display.Equals("Right Button", System.StringComparison.OrdinalIgnoreCase)) return "RMB";
+            if (display.Equals("Escape", System.StringComparison.OrdinalIgnoreCase)
+                || display.Equals("Esc", System.StringComparison.OrdinalIgnoreCase)) return "ESC";
             return display;
         }
 
@@ -247,6 +253,8 @@ namespace Nyangrak
             player.AddAction("SkillHurricane", InputActionType.Button, "<Keyboard>/v");
             player.AddAction("SkillUltimate", InputActionType.Button, "<Keyboard>/f");
             player.AddAction("Interact", InputActionType.Button, "<Keyboard>/g");
+            InputAction pause = player.AddAction("Pause", InputActionType.Button, "<Keyboard>/escape");
+            pause.AddBinding("<Gamepad>/start");
 
             InputActionMap shop = asset.AddActionMap("Shop");
             InputAction close = shop.AddAction("Close", InputActionType.Button, "<Keyboard>/g");

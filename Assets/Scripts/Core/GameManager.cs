@@ -37,6 +37,8 @@ namespace Nyangrak
         [SerializeField] private float tunaHealRatio = NyangrakGameplayRules.DefaultTunaHealRatio;
 
         public GameState CurrentState { get; private set; } = GameState.Title;
+        public GameState StateBeforePause { get; private set; } = GameState.Playing;
+        public int LastShopClosedFrame { get; private set; } = -1;
         public int BottleCaps { get; private set; }
         public int TunaCans { get; private set; }
         public bool HasPollockWeapon { get; private set; }
@@ -96,6 +98,8 @@ namespace Nyangrak
             Instance = this;
 
             IsOutcomeLocked = false;
+            StateBeforePause = GameState.Playing;
+            LastShopClosedFrame = -1;
             ClearTimeScaleOverrides();
 
             TotalEnemiesDefeated = 0;
@@ -178,6 +182,15 @@ namespace Nyangrak
             if (CurrentState == GameState.Playing || CurrentState == GameState.BossIntro)
             {
                 ElapsedPlayTime += Time.deltaTime;
+            }
+
+            if (NyangrakInput.PausePressed && Time.frameCount != LastShopClosedFrame)
+            {
+                if (CurrentState == GameState.Playing || CurrentState == GameState.Title || CurrentState == GameState.Paused)
+                {
+                    ToggleOptions();
+                    return;
+                }
             }
 
             if (CurrentState == GameState.Playing && Cursor.lockState != CursorLockMode.Locked)
@@ -347,6 +360,7 @@ namespace Nyangrak
         public void CloseShop()
         {
             if (CurrentState != GameState.Shop) return;
+            LastShopClosedFrame = Time.frameCount;
             SetState(GameState.Playing);
         }
 
@@ -354,6 +368,48 @@ namespace Nyangrak
         {
             if (CurrentState == GameState.Playing) OpenShop();
             else if (CurrentState == GameState.Shop) CloseShop();
+        }
+
+        public void OpenOptions()
+        {
+            if (CurrentState != GameState.Playing && CurrentState != GameState.Title) return;
+
+            StateBeforePause = CurrentState;
+            if (StateBeforePause == GameState.Playing)
+            {
+                RequestTimeScale(NyangrakTimeScaleKeys.Pause, 0f);
+            }
+            SetInteractPrompt(false);
+            SetState(GameState.Paused);
+            SoundManager.Instance?.PlayShopOpen();
+        }
+
+        public void CloseOptions()
+        {
+            if (CurrentState != GameState.Paused) return;
+
+            ReleaseTimeScale(NyangrakTimeScaleKeys.Pause);
+            GameState restore = StateBeforePause == GameState.Title ? GameState.Title : GameState.Playing;
+            SetState(restore);
+            SoundManager.Instance?.PlayShopClose();
+        }
+
+        public void ToggleOptions()
+        {
+            if (CurrentState == GameState.Paused) CloseOptions();
+            else if (CurrentState == GameState.Playing || CurrentState == GameState.Title) OpenOptions();
+        }
+
+        public void QuitGame()
+        {
+            ClearTimeScaleOverrides();
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         public void AddBottleCaps(int amount)

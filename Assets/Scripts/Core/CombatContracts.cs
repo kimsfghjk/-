@@ -7,6 +7,7 @@ namespace Nyangrak
         Title,
         Playing,
         Shop,
+        Paused,
         BossIntro,
         Victory,
         GameOver

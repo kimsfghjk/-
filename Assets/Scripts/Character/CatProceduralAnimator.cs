@@ -42,8 +42,33 @@ namespace Nyangrak
         public Animator unityAnimator;
         public bool isSkinnedKittyRig = true;
 
-        private const float HitFlashDuration = 0.11f;
         private const float EyeMpbEpsilon = 0.001f;
+
+        [Header("Hit Reaction Feel (피격 연출)")]
+        [Tooltip("피격 플래시 전체 지속시간(초). 타격 강도에 따라 0.85~1.25배로 스케일된다.")]
+        [SerializeField] private float hitFlashDuration = 0.13f;
+        [Tooltip("백열 코어 플래시 지속시간(초). 첫 ~3프레임은 순백 발광, 이후 적열 틴트로 전환된다.")]
+        [SerializeField] private float hitWhiteCoreDuration = 0.045f;
+        [Tooltip("백열 플래시 색상. HDR 값(>1)으로 강한 발광을 낸다.")]
+        [SerializeField] private Color hitWhiteFlashColor = new Color(2.45f, 2.40f, 2.30f, 1f);
+        [Tooltip("적열 플래시 색상. 백열 이후 잔열로 식는 구간의 틴트.")]
+        [SerializeField] private Color hitRedFlashColor = new Color(1.80f, 0.62f, 0.56f, 1f);
+        [Tooltip("백열 구간에서 강제로 올리는 최소 엠버(발광) 값.")]
+        [SerializeField] private float hitWhiteFlashEmber = 0.72f;
+        [Tooltip("히트스톱 중에도 흔들리는 피격 진동 지속시간(초).")]
+        [SerializeField] private float hitVibrationDuration = 0.13f;
+        [Tooltip("피격 진동 진폭(로컬 단위). HitStop 중에도 언스케일드로 떨린다.")]
+        [SerializeField] private float hitVibrationAmplitude = 0.105f;
+        [Tooltip("피격 진동 주파수(Hz). 언스케일드 시간 기준.")]
+        [SerializeField] private float hitVibrationFrequency = 95f;
+        [Tooltip("피격 임팩트 스퀘시(눌림 → 탄성 반동) 전체 지속시간(초).")]
+        [SerializeField] private float hitSquashDuration = 0.22f;
+        [Tooltip("피격 임팩트 스퀘시 강도. 타격 축으로 눌리고 수직 축으로 퍼진다.")]
+        [SerializeField] private float hitSquashStrength = 0.22f;
+        [Tooltip("피격 방향성 리코일(상체 꺾임) 지속시간(초).")]
+        [SerializeField] private float hitRecoilDuration = 0.18f;
+        [Tooltip("피격 리코일 최대 각도(도). 머리/상체가 타격 반대 방향으로 꺾인다.")]
+        [SerializeField] private float hitRecoilAngle = 22f;
 
         private Vector3 _bodyBasePos;
         private Quaternion _bodyBaseRot;
@@ -141,6 +166,20 @@ namespace Nyangrak
         private bool _isFuryMode;
         private bool _isFlashingHit;
         private float _hitFlashTimer;
+        private float _hitFlashTotal;
+        private int _hitFlashStage; // 0 = 꺼짐, 1 = 백열 코어, 2 = 적열
+        private float _hitVibTimer;
+        private float _hitVibDuration;
+        private float _hitVibAmp;
+        private float _hitVibPhase;
+        private float _hitVibElapsed;
+        private Vector3 _hitVibLocalDir = new Vector3(0f, 0f, -1f);
+        private float _hitImpactSquash;
+        private float _hitImpactPhase;
+        private float _hitRecoilTimer;
+        private float _hitRecoilDuration;
+        private float _hitRecoilStrength;
+        private Vector3 _hitRecoilLocalDir = new Vector3(0f, 0f, -1f);
         private float _bigRoarWeight;
 
         // Last values pushed into the fur MPB, so per-frame eye writes only happen on change
@@ -313,34 +352,130 @@ namespace Nyangrak
             ApplySurfaceTint();
         }
 
+        /// <summary>
+        /// 기존 호환 경로. 플레이어(PlayerController)처럼 플래시만 필요한 호출자를 위해 유지되며,
+        /// 내부적으로 가벼운 임팩트(0.65)로 TriggerHitImpact를 호출해 2단계 플래시 + 가벼운 진동 손맛을 함께 얻는다.
+        /// </summary>
         public void FlashHit()
         {
-            if (!gameObject.activeInHierarchy) return;
-            _isFlashingHit = true;
-            _hitFlashTimer = HitFlashDuration;
-            ApplySurfaceTint();
+            TriggerHitImpact(-transform.forward, 0.65f);
         }
 
         /// <summary>
-        /// Ticks the hit flash on unscaled time so a long HitStop still returns the coat to normal,
-        /// and short-circuits when nothing is flashing (zero per-frame cost in the common case).
+        /// 적/보스/플레이어 공용 피격 임팩트. 2단계 플래시(백열 코어 → 적열), HitStop 중에도 떨리는
+        /// 언스케일드 진동, 타격 축 탄성 스퀘시, Hit 포즈와 무관한 방향성 리코일을 시작한다.
+        /// 모든 타이머는 unscaled 시간으로 진행되므로 timeScale ≈ 0.025 히트스톱 중에도 그대로 읽힌다.
         /// </summary>
-        private void TickHitFlash()
+        public void TriggerHitImpact(Vector3 worldImpactDir, float intensity = 1f)
         {
-            if (_hitFlashTimer <= 0f) return;
+            if (!gameObject.activeInHierarchy) return;
 
-            _hitFlashTimer -= Time.unscaledDeltaTime;
-            if (_hitFlashTimer > 0f) return;
+            float power = Mathf.Clamp(intensity, 0.35f, 2.0f);
 
-            _hitFlashTimer = 0f;
-            _isFlashingHit = false;
+            // 타격 방향을 로컬 수평 방향으로 변환한다. 거의 0이면 정면에서 맞은 것(뒤로 밀림)으로 간주한다.
+            Vector3 localDir = transform.InverseTransformDirection(worldImpactDir);
+            localDir.y = 0f;
+            localDir = localDir.sqrMagnitude > 0.0001f ? localDir.normalized : new Vector3(0f, 0f, -1f);
+
+            // 1) 2단계 플래시: 백열 코어(hitWhiteCoreDuration) → 적열. 강할수록 플래시가 살짝 길게 유지된다.
+            _isFlashingHit = true;
+            _hitFlashTimer = hitFlashDuration * Mathf.Lerp(0.85f, 1.25f, Mathf.Clamp01((power - 0.4f) / 1.2f));
+            _hitFlashTotal = _hitFlashTimer;
+            _hitFlashStage = 1;
             ApplySurfaceTint();
+
+            // 2) 언스케일드 HitStop 진동: 히트스톱 동안에도 타격 방향축 + 수직축으로 부르르 떤다.
+            _hitVibTimer = hitVibrationDuration * Mathf.Clamp(power, 0.7f, 1.45f);
+            _hitVibDuration = _hitVibTimer;
+            _hitVibAmp = hitVibrationAmplitude * Mathf.Clamp(power, 0.55f, 1.55f);
+            _hitVibPhase = Random.value * Mathf.PI * 2f;
+            _hitVibElapsed = 0f;
+            _hitVibLocalDir = localDir;
+
+            // 3) 탄성 임팩트 스퀘시: 1프레임째부터 타격 축으로 눌렸다가 감쇠 코사인으로 튕겨 돌아온다.
+            _hitImpactSquash = Mathf.Clamp(power, 0.55f, 1.5f);
+            _hitImpactPhase = 0f;
+
+            // 4) 방향성 리코일: Hit 포즈가 아니어도(경미한 펀치, 보스 슈퍼아머) 상체/머리가 타격 반대편으로 꺾인다.
+            _hitRecoilTimer = hitRecoilDuration * Mathf.Clamp(power, 0.75f, 1.3f);
+            _hitRecoilDuration = _hitRecoilTimer;
+            _hitRecoilStrength = Mathf.Clamp(power, 0.55f, 1.45f);
+            _hitRecoilLocalDir = localDir;
+        }
+
+        /// <summary>
+        /// 피격 연출 타이머들을 unscaled 시간으로 진행한다. HitStop 중에도 플래시가 식고 진동이 잦아들며,
+        /// 일시정지 중에는 그대로 얼어 붙는다. 플래시 단계 전환(백열 → 적열 → 소등)에만 틴트를 다시 쓴다.
+        /// </summary>
+        private void TickHitFeelUnscaled()
+        {
+            if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Paused) return;
+
+            float udt = Time.unscaledDeltaTime;
+
+            // 2단계 플래시 타이머
+            if (_hitFlashTimer > 0f)
+            {
+                _hitFlashTimer -= udt;
+                if (_hitFlashTimer <= 0f)
+                {
+                    _hitFlashTimer = 0f;
+                    _isFlashingHit = false;
+                    _hitFlashStage = 0;
+                    ApplySurfaceTint();
+                }
+                else
+                {
+                    int stage = (_hitFlashTotal - _hitFlashTimer) < hitWhiteCoreDuration ? 1 : 2;
+                    if (stage != _hitFlashStage)
+                    {
+                        _hitFlashStage = stage;
+                        ApplySurfaceTint();
+                    }
+                }
+            }
+
+            // 언스케일드 진동 타이머
+            if (_hitVibTimer > 0f)
+            {
+                _hitVibTimer -= udt;
+                _hitVibElapsed += udt;
+                if (_hitVibTimer <= 0f)
+                {
+                    _hitVibTimer = 0f;
+                    _hitVibAmp = 0f;
+                }
+            }
+
+            // 임팩트 스퀘시 진행(언스케일드)
+            if (_hitImpactSquash > 0.001f)
+            {
+                _hitImpactPhase += udt;
+                if (_hitImpactPhase >= hitSquashDuration)
+                {
+                    _hitImpactSquash = 0f;
+                    _hitImpactPhase = 0f;
+                }
+            }
+
+            // 리코일 타이머
+            if (_hitRecoilTimer > 0f)
+            {
+                _hitRecoilTimer -= udt;
+                if (_hitRecoilTimer <= 0f) _hitRecoilTimer = 0f;
+            }
         }
 
         private void OnDisable()
         {
             _isFlashingHit = false;
             _hitFlashTimer = 0f;
+            _hitFlashStage = 0;
+            _hitVibTimer = 0f;
+            _hitVibAmp = 0f;
+            _hitImpactSquash = 0f;
+            _hitImpactPhase = 0f;
+            _hitRecoilTimer = 0f;
             ApplySurfaceTint();
         }
 
@@ -362,10 +497,18 @@ namespace Nyangrak
 
             if (_isFlashingHit)
             {
-                // Blend the flash over the fury tint rather than replacing it, so in Phase 2 the fur
-                // shells and embers never pop out for the duration of the flash.
-                Color flash = new Color(1.75f, 0.72f, 0.72f, 1f);
-                tint = _isFuryMode ? Color.Lerp(tint, flash, 0.75f) : flash;
+                // 플래시는 Fury 틴트를 대체하지 않고 위에 섞는다. Phase 2에서도 털 셸과 엠버가 튀지 않는다.
+                if (_hitFlashStage == 1)
+                {
+                    // 백열 코어: 순백 발광으로 덮고 엠버를 최소치까지 끌어올린다.
+                    tint = _isFuryMode ? Color.Lerp(tint, hitWhiteFlashColor, 0.85f) : hitWhiteFlashColor;
+                    ember = Mathf.Max(ember, hitWhiteFlashEmber);
+                }
+                else
+                {
+                    // 적열: 붉은 잔열. Fury 틴트 위로 자연스럽게 블렌딩되어 식는다.
+                    tint = _isFuryMode ? Color.Lerp(tint, hitRedFlashColor, 0.75f) : hitRedFlashColor;
+                }
             }
 
             for (int i = 0; i < _furRenderers.Count; i++)
@@ -385,7 +528,7 @@ namespace Nyangrak
             float dt = Time.deltaTime;
             _animTime += dt;
 
-            TickHitFlash();
+            TickHitFeelUnscaled();
 
             // Elastic impulse decay (phases drive damped cosine rings in LateUpdate)
             if (_landingSquash > 0f)
@@ -1539,6 +1682,19 @@ namespace Nyangrak
                 }
             }
 
+            // ---------- 피격 방향성 리코일 (Hit 포즈가 아니어도 상체가 타격 반대편으로 꺾인다) ----------
+            if (_hitRecoilTimer > 0f)
+            {
+                float remaining = Mathf.Clamp01(_hitRecoilTimer / Mathf.Max(0.0001f, _hitRecoilDuration));
+                // 빠른 스냅백: remaining^0.55. 분수 지수 Pow 앞의 0 하한 클램프는 NaN 방지 필수 조건.
+                float snap = Mathf.Pow(Mathf.Max(0f, remaining), 0.55f);
+                float recoilAmt = hitRecoilAngle * _hitRecoilStrength * snap;
+                float pitch = recoilAmt * _hitRecoilLocalDir.z;  // 정면 타격(로컬 -Z) → 뒤로 젖힘(음수 X)
+                float roll = -recoilAmt * _hitRecoilLocalDir.x;  // 측면 타격 → 밀린 쪽으로 기울임
+                torsoEuler += new Vector3(pitch * 0.72f, roll * 0.35f, roll * 0.55f);
+                headEuler += new Vector3(pitch, roll * 0.4f, roll * 0.7f);
+            }
+
             // ---------- Elastic squash & stretch rings (landing / takeoff / strike impact) ----------
             // Landing: boosted 0.24 elastic bounce with a damped-cosine ring so the cat visibly pancakes then rebounds.
             if (_landingSquash > 0.001f)
@@ -1576,6 +1732,28 @@ namespace Nyangrak
                     targetSquash.z + ring * 0.16f);
             }
 
+            // ---------- 피격 임팩트 스퀘시 (언스케일드, 타격 축 눌림 → 탄성 반동) ----------
+            // HitStop 중에도 1프레임째부터 몸이 타격 축으로 눌리고, 감쇠 코사인 링으로 탄성 있게 되돌아온다.
+            if (_hitImpactSquash > 0.001f)
+            {
+                float u = Mathf.Clamp01(_hitImpactPhase / Mathf.Max(0.01f, hitSquashDuration));
+                float decay = (1f - u) * (1f - u);
+                // u=0에서 최대 눌림 → 반동 스트레치 → 잔진동 후 진정.
+                float ring = Mathf.Cos(u * Mathf.PI * 2.5f) * decay;
+                float amp = _hitImpactSquash * hitSquashStrength * ring;
+                float fwd = Mathf.Abs(_hitVibLocalDir.z);
+                float side = Mathf.Abs(_hitVibLocalDir.x);
+                // 타격 축으로 눌리고 수직 축으로 퍼지며(와이드), 살짝 납작해진다.
+                Vector3 hitSquashDelta = new Vector3(
+                    amp * (0.65f * fwd - side),
+                    -amp * 0.35f,
+                    amp * (0.65f * side - fwd));
+                targetSquash = new Vector3(
+                    Mathf.Max(0.45f, targetSquash.x + hitSquashDelta.x),
+                    Mathf.Max(0.45f, targetSquash.y + hitSquashDelta.y),
+                    Mathf.Max(0.45f, targetSquash.z + hitSquashDelta.z));
+            }
+
             // ---------- Adaptive blend speeds: explosive on hits, weighty on locomotion ----------
             float poseRate = PoseBlendRate(action);
 
@@ -1595,14 +1773,20 @@ namespace Nyangrak
                 poseRate = Mathf.Min(78f, poseRate + maxDelta * 0.55f);
             }
 
-            float poseLerp = 1f - Mathf.Exp(-poseRate * dt);
+            // 피격 레이어가 살아 있는 동안에는 HitStop(timeScale ≈ 0) 중에도 포즈/스퀘시 블렌딩이
+            // unscaled 속도로 따라온다(일시정지 중에는 완전 동결). 피격 프레임 1부터 연출이 즉시 읽히게 하는 핵심 분기.
+            bool isPaused = GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Paused;
+            float feelDt = !isPaused && (_hitRecoilTimer > 0f || _hitImpactSquash > 0.001f)
+                ? Mathf.Max(dt, Time.unscaledDeltaTime)
+                : dt;
+            float poseLerp = 1f - Mathf.Exp(-poseRate * feelDt);
 
             float rootRate = smoothRoot ? 16f : 30f;
             if (IsStrikeAction(action) || impactDrive > 0.02f) rootRate = 36f;
-            float rootLerp = 1f - Mathf.Exp(-rootRate * dt);
+            float rootLerp = 1f - Mathf.Exp(-rootRate * feelDt);
 
             _curBodyOffset = Vector3.Lerp(_curBodyOffset, bodyOffset, rootLerp);
-            _curSquash = Vector3.Lerp(_curSquash, targetSquash, 1f - Mathf.Exp(-30f * dt));
+            _curSquash = Vector3.Lerp(_curSquash, targetSquash, 1f - Mathf.Exp(-30f * feelDt));
 
             _curHipsOffset = Vector3.Lerp(_curHipsOffset, hipsOffset, poseLerp);
             _curTorsoEuler = Vector3.Lerp(_curTorsoEuler, torsoEuler, poseLerp);
@@ -1651,9 +1835,22 @@ namespace Nyangrak
                 bodyRot = Quaternion.Euler(_curBodyEuler);
             }
 
+            // ---------- HitStop 중에도 떨리는 피격 진동(언스케일드, 2차 감쇠) ----------
+            // bodyRoot 위치에 직접 합성하고 _curBodyOffset에는 절대 섞지 않는다 → 진동 종료 시 드리프트 0.
+            Vector3 vibOffset = Vector3.zero;
+            if (_hitVibTimer > 0f && _hitVibAmp > 0f)
+            {
+                float rem = Mathf.Clamp01(_hitVibTimer / Mathf.Max(0.0001f, _hitVibDuration));
+                float decay = rem * rem; // 2차 감쇠: 끝으로 갈수록 빠르게 잦아든다
+                float angle = _hitVibPhase + _hitVibElapsed * hitVibrationFrequency * Mathf.PI * 2f;
+                Vector3 perpDir = new Vector3(-_hitVibLocalDir.z, 0f, _hitVibLocalDir.x);
+                vibOffset = (_hitVibLocalDir * Mathf.Sin(angle)
+                             + perpDir * Mathf.Sin(angle * 1.13f + 1.7f)) * (_hitVibAmp * decay);
+            }
+
             if (bodyRoot != null)
             {
-                bodyRoot.localPosition = _bodyBasePos + _curBodyOffset;
+                bodyRoot.localPosition = _bodyBasePos + _curBodyOffset + vibOffset;
                 bodyRoot.localRotation = _bodyBaseRot * bodyRot;
                 bodyRoot.localScale = Vector3.Scale(_bodyBaseScale, _curSquash);
             }

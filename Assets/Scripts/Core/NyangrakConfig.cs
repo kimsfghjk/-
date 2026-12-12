@@ -19,6 +19,12 @@ namespace Nyangrak
 
         public const string FurShellKeyword = "_FURSHELL";
 
+        /// <summary>URP 17.6 투명 표면 프래그먼트 배리언트 키워드. 빌드 스트리핑 방지를 위해 .mat 템플릿에 베이크한다.</summary>
+        public const string SurfaceTransparentKeyword = "_SURFACE_TYPE_TRANSPARENT";
+
+        /// <summary>URP 알파 클립(컷아웃) 키워드.</summary>
+        public const string AlphaTestKeyword = "_ALPHATEST_ON";
+
         /// <summary>CatFur.shader의 clip(0.3 - (_Char * 1.5 + ...)) 셸 소멸 임계값.</summary>
         public const float FurShellClipCharLimit = 0.20f;
 
@@ -39,6 +45,17 @@ namespace Nyangrak
         public static readonly int PropChar = Shader.PropertyToID("_Char");
         public static readonly int PropShellCount = Shader.PropertyToID("_ShellCount");
         public static readonly int PropFurLength = Shader.PropertyToID("_FurLength");
+
+        // URP 표면/블렌드 상태 프로퍼티 ID (투명 VFX 머티리얼 설정 공용)
+        public static readonly int PropSurface = Shader.PropertyToID("_Surface");
+        public static readonly int PropBlend = Shader.PropertyToID("_Blend");
+        public static readonly int PropSrcBlend = Shader.PropertyToID("_SrcBlend");
+        public static readonly int PropDstBlend = Shader.PropertyToID("_DstBlend");
+        public static readonly int PropSrcBlendAlpha = Shader.PropertyToID("_SrcBlendAlpha");
+        public static readonly int PropDstBlendAlpha = Shader.PropertyToID("_DstBlendAlpha");
+        public static readonly int PropZWrite = Shader.PropertyToID("_ZWrite");
+        public static readonly int PropCull = Shader.PropertyToID("_Cull");
+        public static readonly int PropAlphaClip = Shader.PropertyToID("_AlphaClip");
     }
 
     /// <summary>
@@ -107,6 +124,7 @@ namespace Nyangrak
         public const string HitStop = "HitStop";
         public const string BulletTime = "BulletTime";
         public const string Victory = "Victory";
+        public const string Pause = "Pause";
     }
 
     /// <summary>
@@ -158,6 +176,7 @@ namespace Nyangrak
         public const string KeyLabelHurricane = "V";
         public const string KeyLabelDodge = "Shift";
         public const string KeyLabelJump = "Space";
+        public const string KeyLabelPause = "ESC";
 
         /// <summary>
         /// 현재 콤보 수에 따른 데미지 배율. PlayerCombat과 HUDController가 함께 사용한다.

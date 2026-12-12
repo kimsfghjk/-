@@ -6,55 +6,38 @@ namespace Nyangrak
 {
     /// <summary>
     /// Neo-Seoul Street-Comic HUD (Hi-Fi Rush / ZZZ / Street Fighter 6 / Persona 5 inspired).
-    /// Legacy flat panels are hidden once and replaced with runtime-built skewed comic widgets,
-    /// while every existing GameManager event and serialized Inspector binding keeps working.
+    /// Builds all skewed comic HUD widgets cleanly inside hudRoot at Awake.
     /// </summary>
     public class HUDController : MonoBehaviour
     {
         [Header("Root")]
         public GameObject hudRoot;
 
-        [Header("Legacy Panels (직접 참조 모드)")]
-        /// <summary>숨길 레거시 패널 참조. 비어 있으면 이름 기반 폴백(LegacyPanelNames)을 사용한다.</summary>
-        [SerializeField] private GameObject[] legacyPanelRoots;
-
-        [Header("Player Vitals (Left Top)")]
-        public Image hpFill;
-        public Text hpText;
-        public Image staminaFill;
-        public Text staminaText;
-        public Text bottleCapText;
-
-        [Header("Skills (Right Bottom)")]
-        public Image qCooldownOverlay;
-        public Text qCooldownText;
-        public Image eCooldownOverlay;
-        public Text eCooldownText;
-        public Image rCooldownOverlay;
-        public Text rCooldownText;
-
-        [Header("Ultimate (F)")]
-        public Image fGaugeFill;
-        public Text fGaugeText;
-        public Image fReadyGlow;
-
-        [Header("Items")]
-        public Text tunaCanText;
-
-        [Header("Boss Bar (Top Center)")]
-        public GameObject bossBarRoot;
-        public Text bossNameText;
-        public Image bossHpFill;
-        public Text bossHpText;
-        public Text bossPhaseText;
-
-        [Header("Banner (Top Center)")]
-        public GameObject bannerRoot;
-        public Text bannerText;
-
-        [Header("Interact Prompt (Bottom Center)")]
-        public GameObject interactPromptRoot;
-        public Text interactPromptText;
+        // ── Runtime-built Neo-Seoul HUD widget bindings ──
+        [HideInInspector] public Image hpFill;
+        [HideInInspector] public Text hpText;
+        [HideInInspector] public Image staminaFill;
+        [HideInInspector] public Text staminaText;
+        [HideInInspector] public Text bottleCapText;
+        [HideInInspector] public Image qCooldownOverlay;
+        [HideInInspector] public Text qCooldownText;
+        [HideInInspector] public Image eCooldownOverlay;
+        [HideInInspector] public Text eCooldownText;
+        [HideInInspector] public Image rCooldownOverlay;
+        [HideInInspector] public Text rCooldownText;
+        [HideInInspector] public Image fGaugeFill;
+        [HideInInspector] public Text fGaugeText;
+        [HideInInspector] public Image fReadyGlow;
+        [HideInInspector] public Text tunaCanText;
+        [HideInInspector] public GameObject bossBarRoot;
+        [HideInInspector] public Text bossNameText;
+        [HideInInspector] public Image bossHpFill;
+        [HideInInspector] public Text bossHpText;
+        [HideInInspector] public Text bossPhaseText;
+        [HideInInspector] public GameObject bannerRoot;
+        [HideInInspector] public Text bannerText;
+        [HideInInspector] public GameObject interactPromptRoot;
+        [HideInInspector] public Text interactPromptText;
 
         [Header("Tuning")]
         public float barSmoothSpeed = 10f;
@@ -67,11 +50,6 @@ namespace Nyangrak
 
         // ── Build guard ──
         private bool _hudBuilt;
-        private static readonly string[] LegacyPanelNames =
-        {
-            "StatusPanel", "SkillBar", "BossHPBar", "BannerPanel",
-            "InteractPrompt", "ComboPanel", "KungFuSkillBar", "WallRunIndicator"
-        };
 
         // ── Display interpolation ──
         private float _displayHP;
@@ -208,8 +186,8 @@ namespace Nyangrak
 
         private void Awake()
         {
-            ApplyFonts();
             EnsureNeoSeoulHUD();
+            ApplyFonts();
             CacheTargets();
             ConfigureFillImages();
 
@@ -230,14 +208,11 @@ namespace Nyangrak
             if (hudRoot == null) return;
             if (!(hudRoot.transform is RectTransform)) return;
 
-            // Legacy flat panels get disabled so the old AI-slop boxes never show again.
-            HideLegacyPanels(hudRoot.transform);
-
             // Soft crimson vignette sits behind every panel.
             BuildLowHpPulse(hudRoot.transform);
 
             // Any ScreenFlashOverlay must stay the final sibling of the Canvas.
-            HideLegacyScreenFlash(hudRoot.transform);
+            CleanupExistingScreenFlash(hudRoot.transform);
 
             BuildHeroPlate(hudRoot.transform);
             BuildObjectiveCard(hudRoot.transform);
@@ -253,36 +228,6 @@ namespace Nyangrak
             _hudBuilt = true;
         }
 
-        private void HideLegacyPanels(Transform root)
-        {
-            // 직렬화된 레거시 패널 참조가 있으면 문자열 이름 탐색 없이 즉시 숨긴다. (데이터 주도 우선 경로)
-            if (legacyPanelRoots != null && legacyPanelRoots.Length > 0)
-            {
-                for (int i = 0; i < legacyPanelRoots.Length; i++)
-                {
-                    GameObject legacy = legacyPanelRoots[i];
-                    if (legacy != null && legacy.activeSelf) legacy.SetActive(false);
-                }
-                return;
-            }
-
-            // 폴백: 구형 씬처럼 참조가 비어 있을 때만 이름 기반 탐색을 수행한다.
-            for (int i = 0; i < LegacyPanelNames.Length; i++)
-            {
-                Transform legacy = root.Find(LegacyPanelNames[i]);
-                if (legacy != null && legacy.gameObject.activeSelf)
-                {
-                    legacy.gameObject.SetActive(false);
-                }
-            }
-        }
-
-        /// <summary>씬 빌더가 만든 레거시 패널 오브젝트들을 직접 주입한다.</summary>
-        public void SetLegacyPanelRoots(GameObject[] panels)
-        {
-            legacyPanelRoots = panels;
-        }
-
         /// <summary>현재 바인딩 기준 단축키 표시 라벨 (InputActionAsset → GameplayRules 상수 폴백).</summary>
         private static string GetKeyLabel(string actionName, string fallback)
         {
@@ -293,7 +238,7 @@ namespace Nyangrak
         /// Removes any stale flash overlay from earlier HUD builds. It is rebuilt on the
         /// Canvas and forced to the last sibling so damage flashes always paint on top.
         /// </summary>
-        private void HideLegacyScreenFlash(Transform hudTransform)
+        private void CleanupExistingScreenFlash(Transform hudTransform)
         {
             Transform parent = hudTransform.parent != null ? hudTransform.parent : hudTransform;
             for (int i = parent.childCount - 1; i >= 0; i--)
@@ -2251,7 +2196,10 @@ namespace Nyangrak
             if (_gm == null) return;
 
             GameState state = _gm.CurrentState;
-            bool visible = state == GameState.Playing || state == GameState.Shop || state == GameState.BossIntro;
+            bool visible = state == GameState.Playing
+                           || state == GameState.Shop
+                           || state == GameState.BossIntro
+                           || (state == GameState.Paused && _gm.StateBeforePause == GameState.Playing);
             if (_hudTarget != null && _hudTarget.IsVisible != visible) _hudTarget.Set(visible);
         }
 

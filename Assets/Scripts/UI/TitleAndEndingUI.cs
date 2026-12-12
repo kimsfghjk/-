@@ -6,25 +6,21 @@ namespace Nyangrak
     /// <summary>
     /// 타이틀 / 클리어 / 게임오버 화면을 GameManager 상태에 맞춰 전환한다.
     /// 네오서울 스트리트 코믹 스타일(페르소나5 · 하이파이 러시 · 스트리트 파이터6)로
-    /// Awake에서 한 번만 다시 그린다. 기존 직렬화 필드는 그대로 유지한다.
+    /// Awake에서 각 컨테이너 패널 내부를 동적 구축한다.
     /// </summary>
     public class TitleAndEndingUI : MonoBehaviour
     {
-        [Header("Title")]
+        [Header("Containers")]
         public GameObject titlePanel;
-        public Button startButton;
-
-        [Header("Victory")]
         public GameObject victoryPanel;
-        public Text victoryStatsText;
-        public Button victoryRestartButton;
-
-        [Header("Game Over")]
         public GameObject gameOverPanel;
-        public Button gameOverRestartButton;
+
+        // ── Runtime-built Neo-Seoul screen button bindings ──
+        [HideInInspector] public Button startButton;
+        [HideInInspector] public Button victoryRestartButton;
+        [HideInInspector] public Button gameOverRestartButton;
 
         [Header("Style")]
-        public Color victoryAccent = new Color(1f, 0.84f, 0.35f);
         public float statsCountUpDuration = 0.9f;
 
         private GameManager _gm;
@@ -250,22 +246,9 @@ namespace Nyangrak
             BuildGameOverScreen();
         }
 
-        private static void HideLegacyChildren(GameObject panel)
-        {
-            if (panel == null) return;
-            Transform t = panel.transform;
-            for (int i = 0; i < t.childCount; i++)
-            {
-                GameObject child = t.GetChild(i).gameObject;
-                if (child != null && child.activeSelf) child.SetActive(false);
-            }
-        }
-
         private void BuildTitleScreen()
         {
             if (titlePanel == null) return;
-
-            HideLegacyChildren(titlePanel);
 
             RectTransform panelRt = titlePanel.transform as RectTransform;
 
@@ -485,8 +468,6 @@ namespace Nyangrak
         {
             if (victoryPanel == null) return;
 
-            HideLegacyChildren(victoryPanel);
-
             RectTransform panelRt = victoryPanel.transform as RectTransform;
 
             Image panelBg = victoryPanel.GetComponent<Image>();
@@ -628,8 +609,6 @@ namespace Nyangrak
         private void BuildGameOverScreen()
         {
             if (gameOverPanel == null) return;
-
-            HideLegacyChildren(gameOverPanel);
 
             RectTransform panelRt = gameOverPanel.transform as RectTransform;
 
@@ -1028,22 +1007,10 @@ namespace Nyangrak
             int allies = Mathf.RoundToInt(_victoryAllies * progress);
             int kills = Mathf.RoundToInt(_victoryKills * progress);
 
-            bool hasNeoStatCards = _statTimeValue != null || _statCapsValue != null ||
-                                   _statKillValue != null || _statAllyValue != null;
-
             if (_statTimeValue != null) _statTimeValue.text = FormatClock(displayed);
             if (_statCapsValue != null) _statCapsValue.text = caps + "개";
             if (_statKillValue != null) _statKillValue.text = kills + "마리";
             if (_statAllyValue != null) _statAllyValue.text = allies + "마리";
-
-            // 네오서울 카드가 표시 중이면 숨겨진 레거시 텍스트는 매 프레임 갱신하지 않는다.
-            if (!hasNeoStatCards && victoryStatsText != null)
-            {
-                victoryStatsText.text =
-                    "골목대장 등극!\n클리어 " + FormatClock(displayed) +
-                    " · 병뚜껑 " + caps + "개 · 처치 " + kills + "마리 · 부하 " + allies + "마리";
-                victoryStatsText.color = Color.Lerp(Color.white, victoryAccent, 0.35f);
-            }
         }
 
         private static string FormatClock(float seconds)

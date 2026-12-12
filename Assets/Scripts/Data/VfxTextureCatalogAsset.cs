@@ -24,6 +24,16 @@ namespace Nyangrak
         public Shader urpParticlesUnlitShader;
         public Shader catFurShader;
 
+        [Header("투명 VFX 머티리얼 템플릿 (빌드 _SURFACE_TYPE_TRANSPARENT 배리언트 보존)")]
+        [Tooltip("URP/Particles/Unlit + Transparent Additive. 런타임 가산 파티클 VFX의 인스턴스 원본.")]
+        public Material particleAdditiveTemplate;
+        [Tooltip("URP/Particles/Unlit + Transparent Alpha. 런타임 알파 파티클 VFX의 인스턴스 원본.")]
+        public Material particleAlphaTemplate;
+        [Tooltip("URP/Unlit + Transparent Additive. 레이저 히스 빔 등 가산 라인/쿼드용.")]
+        public Material unlitAdditiveTemplate;
+        [Tooltip("URP/Unlit + Transparent Alpha. 보스 바닥 경고 표시 등 알파 오버레이용.")]
+        public Material unlitAlphaTemplate;
+
         [Header("VFX 텍스처 테이블")]
         public VfxTextureEntry[] textures = Array.Empty<VfxTextureEntry>();
 

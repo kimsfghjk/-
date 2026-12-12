@@ -26,6 +26,22 @@ namespace Nyangrak
         public float wallRunRollSmooth = 10f;
         public float speedFovSmooth = 8f;
 
+        [Header("Hit Impact Feel")]
+        [Tooltip("타격 셰이크 노이즈 주파수. 클수록 날카롭고 잘게 떨린다. (Hit shake noise frequency)")]
+        [SerializeField] private float shakeFrequency = 34f;
+        [Tooltip("타격 롤 임펄스가 0으로 복귀하는 속도. (Hit roll impulse return speed)")]
+        [SerializeField] private float hitRollSmooth = 18f;
+        [Tooltip("타격 롤 임펄스의 최대 각도(도). (Max hit roll impulse in degrees)")]
+        [SerializeField] private float maxHitRollDegrees = 4.5f;
+        [Tooltip("FOV 펀치가 목표로 꽂히는 공격 속도. (FOV punch attack speed)")]
+        [SerializeField] private float fovAttackSpeed = 34f;
+        [Tooltip("FOV 펀치가 원래 시야로 복귀하는 속도. (FOV punch return speed)")]
+        [SerializeField] private float fovReturnSpeed = 11f;
+        [Tooltip("카메라 킥 오프셋이 복귀하는 속도. (Camera kick return speed)")]
+        [SerializeField] private float kickReturnSpeed = 18f;
+        [Tooltip("카메라 킥 오프셋의 최대 크기(미터). (Max camera kick offset magnitude)")]
+        [SerializeField] private float maxKickOffset = 0.75f;
+
         private float _yaw;
         private float _pitch;
 
@@ -45,6 +61,9 @@ namespace Nyangrak
         private float _currentRoll;
         private float _targetSpeedFov;
         private float _speedFovOffset;
+
+        // 타격 롤 임펄스: 벽달리기 더치롤(_currentRoll)과 독립 스택으로 쌓여 서로 간섭 없이 합성된다.
+        private float _hitRollImpulse;
 
         private float _smoothedPivotY;
         private bool _pivotInitialized;
@@ -128,7 +147,29 @@ namespace Nyangrak
         /// <summary>Adds a clamped positional camera kick (world space), used by heavy hits.</summary>
         public void AddKick(Vector3 worldOffset)
         {
-            _kickOffset = Vector3.ClampMagnitude(_kickOffset + worldOffset, 0.7f);
+            _kickOffset = Vector3.ClampMagnitude(_kickOffset + worldOffset, maxKickOffset);
+        }
+
+        /// <summary>
+        /// 타격 전용 롤 임펄스를 더하고 ±maxHitRollDegrees로 클램프한다.
+        /// 벽달리기 더치롤과 별도 스택이라 두 효과가 자연스럽게 합성된다.
+        /// </summary>
+        public void AddHitRoll(float rollDegrees)
+        {
+            _hitRollImpulse = Mathf.Clamp(_hitRollImpulse + rollDegrees, -maxHitRollDegrees, maxHitRollDegrees);
+        }
+
+        /// <summary>
+        /// 타격감 원스톱 카메라 펀치: 킥 + FOV 펀치 + 히트 롤 + 셰이크를 한 번에 건다.
+        /// 0에 가까운 성분은 건너뛰어 기존 연출을 해치지 않는다.
+        /// </summary>
+        public void AddHitPunch(Vector3 worldKick, float fovDelta = 0f, float fovDuration = 0.14f,
+            float rollDegrees = 0f, float shakeDuration = 0f, float shakeMagnitude = 0f)
+        {
+            if (worldKick.sqrMagnitude > 0.000001f) AddKick(worldKick);
+            if (Mathf.Abs(fovDelta) > 0.01f) PulseFov(fovDelta, Mathf.Max(0.01f, fovDuration));
+            if (Mathf.Abs(rollDegrees) > 0.01f) AddHitRoll(rollDegrees);
+            if (shakeDuration > 0f && shakeMagnitude > 0f) Shake(shakeDuration, shakeMagnitude);
         }
 
         /// <summary>Sustained Dutch-angle roll (degrees) used while wall-running. Clamped to ±18°.</summary>
@@ -172,6 +213,10 @@ namespace Nyangrak
             _currentRoll = Mathf.Lerp(_currentRoll, _targetRoll, 1f - Mathf.Exp(-wallRunRollSmooth * dt));
             _speedFovOffset = Mathf.Lerp(_speedFovOffset, _targetSpeedFov, 1f - Mathf.Exp(-speedFovSmooth * dt));
 
+            // 타격 롤 임펄스는 지수 감쇠로 0으로 되돌린다. 미세 잔량은 즉시 스냅해 떨림을 막는다.
+            _hitRollImpulse = Mathf.Lerp(_hitRollImpulse, 0f, 1f - Mathf.Exp(-hitRollSmooth * dt));
+            if (Mathf.Abs(_hitRollImpulse) < 0.01f) _hitRollImpulse = 0f;
+
             UpdateFovAndKick();
 
             if (target == null) return;
@@ -183,13 +228,17 @@ namespace Nyangrak
             if (canRotate && Cursor.lockState == CursorLockMode.Locked)
             {
                 Vector2 delta = NyangrakInput.Look;
-                _yaw += delta.x * mouseSensitivity;
-                _pitch = Mathf.Clamp(_pitch - delta.y * mouseSensitivity, minPitch, maxPitch);
+                float effectiveSens = mouseSensitivity * GameSettings.MouseSensitivityScale;
+                _yaw += delta.x * effectiveSens;
+                _pitch = Mathf.Clamp(_pitch - delta.y * effectiveSens, minPitch, maxPitch);
 
                 // Any real mouse movement cancels the corner yaw assist for a short grace window.
                 if (delta.sqrMagnitude > 2.5f) _lastMouseMoveTime = Time.unscaledTime;
             }
-            else if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Title)
+            else if (GameManager.Instance != null &&
+                     (GameManager.Instance.CurrentState == GameState.Title ||
+                      (GameManager.Instance.CurrentState == GameState.Paused &&
+                       GameManager.Instance.StateBeforePause == GameState.Title)))
             {
                 _yaw += 12f * dt;
                 _pitch = 16f;
@@ -256,7 +305,7 @@ namespace Nyangrak
                 float remaining = _shakeDuration > 0.0001f ? Mathf.Clamp01(_shakeTimer / _shakeDuration) : 0f;
                 float amplitude = _shakeMagnitude * remaining * remaining; // quadratic decay: punch first, settle fast
 
-                float noiseT = Time.unscaledTime * 24f;
+                float noiseT = Time.unscaledTime * shakeFrequency;
                 float nx = Mathf.PerlinNoise(_shakeSeed, noiseT) * 2f - 1f;
                 float ny = Mathf.PerlinNoise(_shakeSeed + 17.3f, noiseT) * 2f - 1f;
                 float nz = Mathf.PerlinNoise(_shakeSeed + 41.7f, noiseT) * 2f - 1f;
@@ -273,9 +322,11 @@ namespace Nyangrak
             transform.LookAt(pivot + Vector3.up * 0.15f);
 
             // Dutch angle after LookAt so the roll is applied around the camera's own view axis.
-            if (Mathf.Abs(_currentRoll) > 0.01f)
+            // 벽달리기 롤과 타격 롤 임펄스를 합쳐 한 번에 적용한다.
+            float totalRoll = _currentRoll + _hitRollImpulse;
+            if (Mathf.Abs(totalRoll) > 0.01f)
             {
-                transform.rotation *= Quaternion.Euler(0f, 0f, _currentRoll);
+                transform.rotation *= Quaternion.Euler(0f, 0f, totalRoll);
             }
         }
 
@@ -298,12 +349,12 @@ namespace Nyangrak
             {
                 _fovTimer -= dt;
                 // Fast attack: snap most of the way to the target in the first frames.
-                _fovOffset = Mathf.Lerp(_fovOffset, _fovTarget, 1f - Mathf.Exp(-26f * dt));
+                _fovOffset = Mathf.Lerp(_fovOffset, _fovTarget, 1f - Mathf.Exp(-fovAttackSpeed * dt));
             }
             else
             {
                 // Smooth spring back to the neutral FOV.
-                _fovOffset = Mathf.Lerp(_fovOffset, 0f, 1f - Mathf.Exp(-9f * dt));
+                _fovOffset = Mathf.Lerp(_fovOffset, 0f, 1f - Mathf.Exp(-fovReturnSpeed * dt));
                 if (Mathf.Abs(_fovOffset) < 0.01f) _fovOffset = 0f;
             }
 
@@ -312,7 +363,7 @@ namespace Nyangrak
                 _cam.fieldOfView = _baseFov + _fovOffset + _speedFovOffset;
             }
 
-            _kickOffset = Vector3.Lerp(_kickOffset, Vector3.zero, 1f - Mathf.Exp(-14f * dt));
+            _kickOffset = Vector3.Lerp(_kickOffset, Vector3.zero, 1f - Mathf.Exp(-kickReturnSpeed * dt));
             if (_kickOffset.sqrMagnitude < 0.000001f) _kickOffset = Vector3.zero;
         }
     }
